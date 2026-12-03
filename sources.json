@@ -1,0 +1,103 @@
+{
+  "original": {
+    "archive": "killfield-main (1).zip",
+    "archive_sha256": "d142281706fe9fe220457764a04faa5115b45c00fe8b4c112169af701589a9a9",
+    "upstream_commit": "4afcebe48a115cd0fed2a5b06fc15673b7a7fcdd",
+    "source": "local original upstream ZIP, contents unchanged"
+  },
+  "modified": {
+    "source": "local modified release build",
+    "controllers": [
+      "T1.0 网络",
+      "T0.8r2 网络",
+      "T0.5 网络",
+      "R2.1 网络",
+      "V7.1 (9.25B)",
+      "Neon 3",
+      "Neon 3激进版",
+      "Neon 2",
+      "Prism 2",
+      "Neon 1.5",
+      "Neon 1",
+      "Anchor V3",
+      "Fable 5.2",
+      "HybridNight 2",
+      "Anchor2",
+      "Hybrid (源版)",
+      "HybridNight",
+      "Anchor",
+      "Hybrid",
+      "Killfield",
+      "Laika"
+    ],
+    "additional_model_source": "modified/viewer/assets",
+    "tas": true,
+    "fable": {
+      "repository": "https://github.com/hu2148284557-debug/fable-challenge",
+      "commit": "01e7d6c2f91f76a37879b5025d518b454b608500",
+      "search_budget": "1024 steps, deterministic"
+    },
+    "merged_from": "Killfield-TAS",
+    "external_controllers": {
+      "T1.0 网络": {
+        "source_html": "KillfieldBot-T1.0-33.6B-bf16.html",
+        "wasm": "modified/viewer/assets/t10/kfbot.wasm",
+        "weights": "modified/viewer/assets/t10/kfnet.bin",
+        "notes": "内置自包含观测式网络（KFR2 v3 bf16），权重已完整分离嵌入本地 assets/t10，默认开启结算搜索与安全层并使用确定性时钟；观看、对战与 TAS 可用"
+      },
+      "T0.8r2 网络": {
+        "wasm": "modified/viewer/assets/t08r2/kfbot.wasm",
+        "weights": "modified/viewer/assets/t08r2/kfnet.bin",
+        "notes": "内置自包含观测式网络（KFR2 v4），支持 18 动作策略头与 WDL 局势评估；观看、对战与 TAS 可用"
+      },
+      "T0.5 网络": {
+        "source_html": "KillfieldBot-T0.5.html",
+        "sha256": "28a98546c7e2bffbf9af067d7a7071d6768c3f24be8aeb4daf40debddb84ef79",
+        "wasm": "modified/viewer/assets/t05/kfbot.wasm",
+        "weights": "modified/viewer/assets/t05/kfnet.bin",
+        "notes": "自包含观测式网络（KFR2 v3），默认开启结算搜索与安全层并使用确定性时钟以保证 TAS 回档一致；观看、对战与 TAS 可用"
+      },
+      "R2.1 网络": {
+        "source_html": "KillfieldBot-R2.1.html",
+        "sha256": "833cacced8e39a414da7c1759e5ee1acc1cf1b4c1dfee5f9373e62d7040e395d",
+        "wasm": "modified/viewer/assets/r21/kfbot.wasm",
+        "weights": "modified/viewer/assets/r21/kfnet.bin",
+        "notes": "自包含观测式网络，权重魔数 KFR2；观看、对战与 TAS 可用"
+      },
+      "V7.1 (9.25B)": {
+        "source_html": "killfield_v7_1_9_25b_showcase.html",
+        "sha256": "4dd9bf9f75ffa08ba98674db4aed16024542a0494638e9408e010843fad2d3c0",
+        "runtime": "modified/viewer/assets/kfv7-runtime.wasm",
+        "weights": "modified/viewer/assets/v71.kfv7",
+        "notes": "引擎级搜索网络，权重魔数 KFV7；需要独立运行时，仅观看与对战可用"
+      }
+    },
+    "original_recording_build": {
+      "engine": "7aea2a29bef93c63",
+      "policy": "96d48cdfcd9a86e6"
+    }
+  },
+  "excluded_from_modified": [
+    ".git",
+    "__pycache__",
+    "data",
+    "node_modules",
+    "outputs",
+    "target",
+    "training",
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".jsonl",
+    ".jsonl.gz",
+    ".pyc",
+    ".bak"
+  ],
+  "launcher_runtime": {
+    "project": "CPython",
+    "version": "3.13.17",
+    "architecture": "Windows x64",
+    "source": "https://www.python.org/downloads/release/python-31317/",
+    "sha256": "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
+  }
+}

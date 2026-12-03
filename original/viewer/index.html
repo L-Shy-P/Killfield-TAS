@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="killfield-submit-endpoint" content="https://killfield-leaderboard-submit.2665318958.workers.dev/submit">
+<meta name="killfield-turnstile-sitekey" content="0x4AAAAAAEx3XzNil8HxSk6H">
+<meta name="theme-color" content="#f7f7f5">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Hybrid</title>
+<meta name="application-name" content="Hybrid">
+<meta name="apple-mobile-web-app-title" content="Hybrid">
+<meta name="description" content="Hybrid — a maze of decisions. Play against intelligent agents or watch Hybrid, Laika, and Killfield duel.">
+<meta property="og:title" content="Hybrid">
+<meta property="og:site_name" content="Hybrid">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cichlider.github.io/killfield/viewer/">
+<meta property="og:image" content="https://cichlider.github.io/killfield/viewer/assets/brand/hybrid-512.png">
+<meta property="og:image:alt" content="Hybrid's two complementary geometric forms">
+<meta property="og:description" content="A maze of decisions. Play against intelligent agents or watch them duel.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Hybrid">
+<meta name="twitter:image" content="https://cichlider.github.io/killfield/viewer/assets/brand/hybrid-512.png">
+<link rel="canonical" href="https://cichlider.github.io/killfield/viewer/">
+<meta name="twitter:description" content="A maze of decisions. Play against intelligent agents or watch them duel.">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/brand/hybrid-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="assets/brand/hybrid-16.png">
+<link rel="icon" type="image/svg+xml" sizes="any" href="assets/brand/hybrid.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/brand/hybrid-180.png">
+<link rel="manifest" href="manifest.webmanifest?v=hybrid-1">
+<link rel="stylesheet" href="style.css?v=89b58606">
+</head>
+<body>
+<main>
+  <header>
+    <a id="ranked-board" class="board-link" href="leaderboard.html">
+      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 13.2h12M4.2 13V7.4M8 13V3.2M11.8 13v-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span id="ranked-board-label">Leaderboard</span>
+    </a>
+    <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
+  </header>
+
+  <nav class="mode-switch" aria-label="Mode">
+    <button id="mode-watch" type="button" class="mode-btn active">Watch</button>
+    <button id="mode-play" type="button" class="mode-btn">Play</button>
+    <button id="mode-replay" type="button" class="mode-btn">Replay</button>
+  </nav>
+
+  <section class="config-row watch-config" id="watch-config" aria-label="Watch match">
+    <div class="controller-picker role-red" data-theme-picker data-select-id="controller-0" data-label-id="watch-left-label">
+      <span id="watch-left-label">Left</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Hybrid</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="hybrid" aria-selected="true">Hybrid</button>
+        <button type="button" role="option" data-value="laika" aria-selected="false">Laika</button>
+        <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+      </div>
+      <select id="controller-0" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="hybrid" selected>Hybrid</option><option value="laika">Laika</option><option value="killfield">Killfield</option></select>
+    </div>
+    <span class="versus">vs</span>
+    <div class="controller-picker role-black" data-theme-picker data-select-id="controller-1" data-label-id="watch-right-label">
+      <span id="watch-right-label">Right</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Laika</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="laika" aria-selected="true">Laika</button>
+        <button type="button" role="option" data-value="hybrid" aria-selected="false">Hybrid</button>
+        <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+      </div>
+      <select id="controller-1" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika" selected>Laika</option><option value="hybrid">Hybrid</option><option value="killfield">Killfield</option></select>
+    </div>
+  </section>
+
+  <section class="replay-loader" id="replay-loader" hidden>
+    <input id="replay-file" type="file" accept="application/json,.json" hidden>
+    <button id="replay-drop" type="button" class="replay-drop">
+      <strong id="replay-drop-title">Drop a replay JSON here</strong>
+      <span id="replay-drop-body">or choose a downloaded replay</span>
+    </button>
+    <p id="replay-message" class="replay-message" role="status"></p>
+  </section>
+
+  <section class="stage" id="stage">
+    <div class="stage-overlay">
+      <div class="scoreboard">
+        <div class="side"><span class="swatch" id="swatch-0"></span><span class="side-name" id="name-0">Hybrid</span><strong class="side-score" id="score-0">0</strong></div>
+        <span class="vs">vs</span>
+        <div class="side side-right"><strong class="side-score" id="score-1">0</strong><span class="side-name" id="name-1">Laika</span><span class="swatch" id="swatch-1"></span></div>
+      </div>
+      <p class="roundline" id="roundline">round 1</p>
+      <p class="streakline" id="streakline">win streak 0 · best 0</p>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="screen" width="712" height="500"></canvas>
+      <div class="stage-toolbar" aria-label="Game controls">
+        <button id="touch-visibility" type="button" class="icon-btn" aria-label="Hide touch controls" hidden>CTRL</button>
+        <button id="sound" type="button" class="icon-btn" aria-label="Mute sound"></button>
+        <button id="pause" type="button" class="icon-btn" aria-label="Pause"></button>
+        <button id="fullscreen" type="button" class="icon-btn" aria-label="Fullscreen">⛶</button>
+      </div>
+    </div>
+    <div id="touch-controls" class="touch-controls" hidden>
+      <div class="touch-left-control">
+        <div id="touch-joystick" class="touch-joystick" role="application" aria-label="128-direction movement joystick">
+          <span id="touch-knob" class="touch-knob"></span>
+        </div>
+      </div>
+      <button id="touch-fire" type="button" class="touch-fire">FIRE</button>
+    </div>
+    <div id="orientation-hint" class="orientation-hint" role="status" hidden>
+      <span class="orientation-phone" aria-hidden="true"></span>
+      <strong id="orientation-title">Rotate your phone</strong>
+      <span id="orientation-body">Turn off portrait lock, then rotate to landscape.</span>
+    </div>
+  </section>
+
+  <section class="replay-progress" id="replay-progress" hidden aria-label="Replay progress">
+    <input id="replay-seek" type="range" min="0" max="1" step="1" value="0">
+    <output id="replay-time" for="replay-seek">0:00 / 0:00</output>
+    <div class="replay-controls">
+      <button id="replay-back-15" type="button" class="replay-btn" aria-label="Back 15 seconds">−15s</button>
+      <button id="replay-forward-15" type="button" class="replay-btn" aria-label="Forward 15 seconds">+15s</button>
+      <button id="replay-speed" type="button" class="replay-btn replay-speed" aria-label="Playback speed">1x</button>
+    </div>
+  </section>
+
+  <section class="config-row play-config" id="play-config" hidden aria-label="Player match settings">
+    <div class="controller-picker role-black" data-theme-picker data-select-id="play-opponent" data-label-id="play-opponent-label">
+      <span id="play-opponent-label">Opponent</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Hybrid</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="laika" aria-selected="false">Laika</button>
+        <button type="button" role="option" data-value="hybrid" aria-selected="true">Hybrid</button>
+        <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+      </div>
+      <select id="play-opponent" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika">Laika</option><option value="hybrid" selected>Hybrid</option><option value="killfield">Killfield</option></select>
+    </div>
+    <button id="instant-turn" type="button" aria-pressed="false" class="toggle">No turn-rate limit: off</button>
+    <label class="range-field"><span id="forward-alignment-label">Wheel forward region</span><input id="forward-alignment" type="range" min="0" max="360" step="2.8125" value="360"><output id="forward-alignment-value" for="forward-alignment">360° / 360°</output></label>
+    <div class="controller-picker" id="reaction-delay-field" data-theme-picker data-select-id="reaction-delay" data-label-id="reaction-delay-label">
+      <span id="reaction-delay-label">Opponent delay</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>0 frames</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="0" aria-selected="true">0 frames</button>
+        <button type="button" role="option" data-value="1" aria-selected="false">1 frame</button>
+        <button type="button" role="option" data-value="2" aria-selected="false">2 frames</button>
+        <button type="button" role="option" data-value="3" aria-selected="false">3 frames</button>
+      </div>
+      <select id="reaction-delay" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="0">0 frames</option><option value="1">1 frame</option><option value="2">2 frames</option><option value="3">3 frames</option></select>
+    </div>
+    <label class="range-field" id="opening-delay-field"><span id="opening-delay-label">Opening pause</span><input id="opening-delay" type="range" min="0" max="3" step="0.1" value="0.5"><output id="opening-delay-value" for="opening-delay">0.5 s</output></label>
+  </section>
+
+  <section class="ranked" id="ranked-row" hidden aria-label="Ranked run">
+    <div class="ranked-head">
+      <div class="ranked-figure">
+        <strong class="ranked-score" id="ranked-score">0</strong>
+        <span class="ranked-unit" id="ranked-unit">wins</span>
+      </div>
+      <p class="ranked-status" id="ranked-status" role="status"></p>
+      <button id="ranked-start" type="button" class="toggle ranked-toggle">Ranked run</button>
+    </div>
+    <div class="ranked-submit" id="ranked-submit" hidden>
+      <label class="ranked-field">
+        <span id="ranked-name-label">Your name</span>
+        <input id="ranked-name" type="text" maxlength="24" autocomplete="off" spellcheck="false" required placeholder="Your name" aria-labelledby="ranked-name-label">
+      </label>
+      <label class="ranked-field">
+        <span id="ranked-github-label">GitHub (optional)</span>
+        <input id="ranked-github" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="GitHub (optional)" aria-labelledby="ranked-github-label">
+      </label>
+      <button id="ranked-upload" type="button" class="solid-btn">Submit</button>
+      <button id="ranked-watch" type="button" class="solid-btn">Submit &amp; watch</button>
+      <button id="ranked-download" type="button" class="ghost-btn">Download replay</button>
+      <button id="ranked-github-fallback" type="button" class="ghost-btn" hidden>Submit with GitHub</button>
+      <div id="ranked-turnstile" class="ranked-turnstile"></div>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button id="reroll" type="button" class="ghost-btn">New maze</button>
+    <button id="reset-score" type="button" class="ghost-btn">Reset score</button>
+    <div id="controls-help" class="controls-help" hidden>
+      <button id="controls-help-trigger" type="button" class="ghost-btn" aria-describedby="controls-help-card">Controls</button>
+      <div id="controls-help-card" class="controls-help-card" role="tooltip">
+        <strong id="controls-help-title">Desktop controls</strong>
+        <div class="controls-help-grid">
+          <span><kbd>↑</kbd><kbd>W</kbd></span><span id="control-forward">Forward</span>
+          <span><kbd>↓</kbd><kbd>S</kbd></span><span id="control-backup">Reverse</span>
+          <span><kbd>←</kbd><kbd>A</kbd></span><span id="control-left">Turn left</span>
+          <span><kbd>→</kbd><kbd>D</kbd></span><span id="control-right">Turn right</span>
+          <span><kbd>Space</kbd><kbd>Q</kbd><kbd>M</kbd></span><span id="control-fire">Fire</span>
+        </div>
+        <p id="controls-help-shortcuts"><kbd>R</kbd> <span id="control-reroll">new maze</span> <span aria-hidden="true">·</span> <kbd>P</kbd> <span id="control-pause">pause</span></p>
+      </div>
+    </div>
+  </div>
+  <footer class="site-footer"><a href="https://github.com/Cichlider/killfield" target="_blank" rel="noreferrer">github.com/Cichlider/killfield</a><span>© 2026 Cichlider. All rights reserved.</span></footer>
+</main>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>
+<script type="module" src="viewer.js?v=6ff13c3c"></script>
+</body>
+</html>

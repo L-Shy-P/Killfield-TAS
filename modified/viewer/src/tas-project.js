@@ -1,0 +1,2071 @@
+/** Independent per-map input tapes over the game's real round transitions.
+ * The underlying TasSession remains the actual global-frame simulator.
+ * No later map's input is ever used to finish an earlier map.
+ */
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled } from './tas.js?v=ux9-release-20261202';
+import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=ux9-release-20261202';
+
+const ADVISORY_CHECKPOINT_INTERVAL = 10;
+const ADVISORY_MAX_CHECKPOINTS = 32;
+const isScorablePolicy = (source) =>
+  isObserverController(source) || (isPolicyController(source) && !isStatefulController(source));
+const isStatefulAdvisorySource = (source, actor) =>
+  (source !== actor || isObserverController(source)) && (isStatefulController(source) || source === 'fable');
+const normalizeIntentResult = (source, result) => {
+  if (result === null) return null;
+  if (typeof result === 'number') return { source, mask: result };
+  const entry = { source, mask: result.mask };
+  if (result.logits) entry.logits = result.logits;
+  if (result.eval) entry.eval = result.eval;
+  if (result.searchOverride) entry.searchOverride = true;
+  return entry;
+};
+
+export const TAS_PROJECT_VERSION = 4;
+export const RANKED_REPLAY_PROJECT_VERSION = 5;
+const GENERATOR_PROJECT_VERSION = 6;
+/** Watch/Play recordings with analog strengths, trigger edges or an
+ *  instant-turn snap. Superset of the override format. */
+export const RECORDED_PROJECT_VERSION = 7;
+const SEEDED_MAP_VERSION = 3;
+const LEGACY_MAP_VERSION = 2;
+const MAP_VERSIONS = [LEGACY_MAP_VERSION, SEEDED_MAP_VERSION, TAS_PROJECT_VERSION, RANKED_REPLAY_PROJECT_VERSION, GENERATOR_PROJECT_VERSION, RECORDED_PROJECT_VERSION];
+export function mapSeed(config, index) {
+  if (!config.mapSeeds) return index === 0 ? config.seed : null;
+  // An odd stride visits unique u32 values. The engine diffuses each seed.
+  return config.mapSeeds[index] ?? ((config.seed + Math.imul(index, 0x9e3779b9)) >>> 0);
+}
+const copy = value => JSON.parse(JSON.stringify(value));
+const pair = input => inputValue(input, TAS_GENERATOR_INPUT_MASK);
+const canonicalObject = value => JSON.stringify(Object.fromEntries(
+  Object.entries(value ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+));
+function sameFullInput(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  if (a[0] !== b[0] || a[1] !== b[1] || a[3] !== b[3]) return false;
+  if (a[2] === b[2]) return true;
+  return Array.isArray(a[2]) && Array.isArray(b[2]) &&
+    a[2].length === b[2].length && a[2].every((value, i) => value === b[2][i]);
+}
+function firstGeneratorDiff(oldMap, newMap) {
+  let diff = Infinity;
+  for (let seat = 0; seat < 2; seat++) {
+    const a = oldMap.generators?.[seat] ?? [];
+    const b = newMap.generators?.[seat] ?? [];
+    const n = Math.min(a.length, b.length);
+    let k = 0;
+    while (k < n && a[k][0] === b[k][0] && a[k][1] === b[k][1]) k++;
+    if (k < a.length || k < b.length) {
+      const fa = k < a.length ? a[k][0] : Infinity;
+      const fb = k < b.length ? b[k][0] : Infinity;
+      diff = Math.min(diff, fa, fb);
+    }
+  }
+  return diff;
+}
+// 128-bit chained FNV-1a mix for validating cached per-map simulated actions.
+function hashUpdate(lanes, text) {
+  let [h0, h1, h2, h3] = lanes;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h0 = Math.imul(h0 ^ c, 16777619) >>> 0;
+    h1 = Math.imul(h1 ^ ((c + i) & 0xffff), 2166136261) >>> 0;
+    h2 = Math.imul(h2 ^ (c ^ (i >>> 1)), 2246822519) >>> 0;
+    h3 = Math.imul(h3 ^ (c + 0x9e37), 3266489917) >>> 0;
+  }
+  lanes[0] = h0; lanes[1] = h1; lanes[2] = h2; lanes[3] = h3;
+  return lanes.map(v => v.toString(16).padStart(8, '0')).join('');
+}
+function usedIdentityForProject(identity, config, maps) {
+  const used = {};
+  if (identity?.engine !== undefined) used.engine = identity.engine;
+  const ids = new Set(config?.controllers ?? []);
+  for (const item of maps ?? []) {
+    for (const track of item?.generators ?? []) {
+      for (const entry of track ?? []) {
+        if (Array.isArray(entry) && entry[1]) ids.add(entry[1]);
+      }
+    }
+  }
+  if (config?.ranked?.opponent) ids.add(config.ranked.opponent);
+  for (const id of ids) {
+    if (identity && Object.hasOwn(identity, id)) used[id] = identity[id];
+  }
+  return used;
+}
+function mapActionCacheKeys(identity, config, maps) {
+  const lanes = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
+  hashUpdate(lanes, JSON.stringify([
+    canonicalObject(usedIdentityForProject(identity, config, maps)),
+    config.seed,
+    config.controllers,
+    config.ranked ?? null,
+    Boolean(config.mapSeeds),
+  ]));
+  return maps.map((item, index) => hashUpdate(lanes, JSON.stringify([
+    index,
+    mapSeed(config, index),
+    item.inputs,
+    item.generators ?? null,
+  ])));
+}
+function encodeActionCache(actions, cachedActions) {
+  const len = Math.max(actions?.length ?? 0, cachedActions?.length ?? 0);
+  if (!len) return null;
+  const bytes = new Uint8Array(len * 2);
+  const directLen = actions?.length ?? 0;
+  for (let i = 0; i < len; i++) {
+    const v = i < directLen ? (actions[i] ?? 0xffff) : (cachedActions[i] ?? 0xffff);
+    bytes[i * 2] = v & 255;
+    bytes[i * 2 + 1] = (v >>> 8) & 255;
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return { frames: len, data: btoa(bin) };
+}
+function decodeActionCache(data, frames) {
+  if (typeof data !== 'string' || !Number.isInteger(frames) || frames <= 0 || frames > TAS_MAX_FRAMES + 4096) {
+    return null;
+  }
+  let bin;
+  try { bin = atob(data); } catch { return null; }
+  if (bin.length !== frames * 2) return null;
+  const out = new Uint16Array(frames);
+  for (let i = 0; i < frames; i++) {
+    out[i] = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+  }
+  return out;
+}
+function applySyncMask(packed, syncMask) {
+  if (packed === undefined || !syncMask) return packed;
+  let value = packed;
+  if (syncMask & 1) value = (value & 0xff00) | 0xff;
+  if (syncMask & 2) value = (value & 0x00ff) | 0xff00;
+  return value === 0xffff ? undefined : value;
+}
+function projectVersion({ config, maps, slots = [] }) {
+  if (maps.some(map => map.generators || map.inputs.some(input => (input[0] | input[1]) & TAS_RANKED_EDIT_BIT))
+      || slots.some(({ project }) => project.version === GENERATOR_PROJECT_VERSION)) return GENERATOR_PROJECT_VERSION;
+  if (config.ranked) return RANKED_REPLAY_PROJECT_VERSION;
+  if (maps.some(map => map.inputs.some(input => input.length > 2))
+      || slots.some(({ project }) => project.version === RECORDED_PROJECT_VERSION)) return RECORDED_PROJECT_VERSION;
+  const usesOverrides = maps.some(map => map.inputs.some(input => (input[0] | input[1]) & TAS_OVERRIDE_BIT))
+    || slots.some(({ project }) => project.version === TAS_PROJECT_VERSION);
+  if (usesOverrides) return TAS_PROJECT_VERSION;
+  return config.mapSeeds ? SEEDED_MAP_VERSION : LEGACY_MAP_VERSION;
+}
+const same = (a, b) => a?.[0] === b[0] && a?.[1] === b[1];
+const sizedMap = (value, actions = [], cachedActions = null, syncMasks = new Map()) => Object.defineProperties(value, {
+  length: { get() { return this.inputs.length; }, enumerable: true, configurable: true },
+  markers: { value: { deaths: [null, null], settlement: null, end: null } },
+  actions: { value: actions },
+  _cachedActions: { value: cachedActions, writable: true },
+  _syncMasks: { value: syncMasks },
+});
+const map = index => sizedMap({ id: `map-${index + 1}`, inputs: [], frame: 0, completed: false, endFrame: null, paddingFrames: 0 });
+// NewRound belongs to frame zero of the following map.
+const lastLocalFrame = (m, recordedTail = false) => {
+  if (m.completed && m.endFrame !== null) return m.endFrame - 1;
+  const length = m.inputs.length + m.paddingFrames;
+  const end = m.markers?.end ?? length;
+  return recordedTail ? Math.min(length, end) : end;
+};
+
+export class TasProject {
+  constructor(adapter, config, identity, options = {}) {
+    this.adapter = adapter;
+    this.options = { ...options, allowOverrides: true, allowStrengths: true, frameControllers: frame => {
+      const current = this.activeMapIndex;
+      const index = this._starts[current] <= frame && frame < (this._starts[current + 1] ?? Infinity)
+        ? current : this._starts.findLastIndex(start => start <= frame);
+      return this.controllersAt(frame - this._starts[index], index);
+    }, recordedActionsAt: frame => {
+      const current = this.activeMapIndex;
+      const index = this._starts[current] <= frame && frame < (this._starts[current + 1] ?? Infinity)
+        ? current : this._starts.findLastIndex(start => start <= frame);
+      const item = this.maps[index];
+      if (!item) return undefined;
+      const local = frame - this._starts[index];
+      const raw = item.actions[local] ?? (item._cachedActions && local < item._cachedActions.length ? item._cachedActions[local] : undefined);
+      return applySyncMask(raw, item._syncMasks?.get(local) ?? 0);
+    } };
+    this.identity = copy(identity);
+    this._core = new TasSession(adapter, config, identity, this.options);
+    this.maps = [map(0)];
+    this.activeMapIndex = 0;
+    this._starts = [0];
+    this._slots = new Map();
+    this._slotCaches = new Map();
+    this._undo = [];
+    this._redo = [];
+    this._transaction = null;
+    this.busy = false;
+    this.disposed = false;
+    // Resource limits, not game rules. Exceeding either is visible and atomic.
+    this.maxPaddingFrames = options.maxPaddingFrames ?? 3000;
+    this.historyBudget = options.historyBudgetBytes ?? 32 * 1024 * 1024;
+    this.historyTrimmed = 0;
+    this.cursorClamped = null;
+    // Operation-assist probes keyed by map:frame:seat:source. Stateful advisory
+    // sources (T0.5, R2.1, Neon, Prism 2, Fable) keep isolated continuous
+    // round observers walked forward from frame 0 with actual executed actions.
+    this.intentSources = ['follow', 'follow'];
+    this.intentEnabled = false;
+    this.intentMode = 'frame'; // 'frame' | 'rollout'
+    this.rolloutAnchorMode = 'first_diff'; // 'first_diff' | 'cursor'
+    this.rolloutManualAnchor = null; // { mapId, frame }
+    this.rolloutHorizon = 60;
+    this.intentTracks = new Map();
+    this.rolloutTracks = new Map(); // mapId -> [rollout0, rollout1]
+    this.intentVersion = 0;
+    this._advisoryState = [null, null];
+    this._advisoryCheckpoints = [new Map(), new Map()];
+  }
+
+  get config() { return this._core.config; }
+  get frame() { return this.maps[this.activeMapIndex].frame; }
+  get length() { return this.inputs.length; }
+  get cachedFrame() { return this._core.length; }
+  get inputs() { return this.maps[this.activeMapIndex].inputs; }
+  get canUndo() { return this._undo.length > 0; }
+  get canRedo() { return this._redo.length > 0; }
+  get totalFrames() { return this.maps.reduce((n, m) => n + m.inputs.length, 0); }
+  get totalPaddingFrames() { return this.maps.reduce((n, m) => n + m.paddingFrames, 0); }
+  get playableLength() { return lastLocalFrame(this.maps[this.activeMapIndex], this._recordedTail(this.activeMapIndex)); }
+  get markers() { return this.maps[this.activeMapIndex].markers; }
+  get ammo() { return this.adapter.ammo?.() ?? []; }
+  get roundEnded() { return !!this.adapter.roundEnded?.(); }
+  get canStepIntoNextMap() {
+    return !this.disposed && !this.busy && this.frame === this.markers.end && this.roundEnded;
+  }
+  currentInput() { return this._replayInput().slice(0, 2); }
+  _replayInput() { return this.inputs[this.frame] ?? [0, 0]; }
+  _recordedTail(index) { return !!this.config.ranked && index === this.maps.length - 1; }
+
+  get hasGeneratorChanges() { return this.maps.some(item => !!item.generators); }
+
+  controllersAt(frame = this.frame, index = this.activeMapIndex) {
+    const tracks = this.maps[index].generators;
+    if (!tracks) return this.config.controllers;
+    return tracks.map((entries, seat) => {
+      let lo = 0, hi = entries.length;
+      while (lo < hi) {
+        const middle = (lo + hi) >>> 1;
+        if (entries[middle][0] <= frame) lo = middle + 1;
+        else hi = middle;
+      }
+      return entries[lo - 1]?.[1] ?? this.config.controllers[seat];
+    });
+  }
+
+  setControllersAtCursor(controllers) {
+    this._ready();
+    if (!Array.isArray(controllers) || controllers.length !== 2 ||
+        controllers.some(controller => !TAS_CONTROLLER_IDS.includes(controller) ||
+          (isPolicyController(controller) && !this.identity[controller]))) throw new Error('Invalid TAS controllers');
+    const previous = this.controllersAt();
+    if (same(previous, controllers)) return;
+    return this._syncEdit('switch input generator', () => {
+      const index = this.activeMapIndex, frame = this.frame, item = this.maps[index];
+      this._invalidate(index, frame);
+      const tracks = controllers.map((controller, seat) => {
+        const track = item.generators?.[seat] ?? [];
+        if (controller === previous[seat]) return track;
+        const entries = [...track.filter(([at]) => at < frame), [frame, controller], ...track.filter(([at]) => at > frame)];
+        return entries.filter(([, value], i) => value !== (entries[i - 1]?.[1] ?? this.config.controllers[seat]));
+      });
+      if (tracks.some(track => track.length)) item.generators = tracks;
+      else delete item.generators;
+    });
+  }
+
+  frameActions(frame, { preview = false } = {}) {
+    const item = this.maps[this.activeMapIndex], cached = item.actions[frame];
+    if (cached !== undefined || !preview || frame !== this.frame || this.busy || this.roundEnded || !this.adapter.frameActions) return cached;
+    if (this.actionPreview?.item === item && this.actionPreview.frame === frame) return this.actionPreview.actions;
+    const snapshot = this.adapter.capture();
+    try {
+      const flags = this.adapter.step([...this._replayInput()], { silent: true, background: true, controllers: this.controllersAt() });
+      const actions = flags & 1 ? 0xffff : this.adapter.frameActions();
+      const syncMask = this.adapter.frameSyncMask?.() ?? 0;
+      this.actionPreview = { item, frame, actions, syncMask };
+      return actions;
+    } finally {
+      try { this.adapter.restore(snapshot, { background: true }); }
+      finally { this.adapter.release(snapshot); }
+    }
+  }
+
+  naturalFrameAction(frame, seat, candidate) {
+    if (frame !== this.frame || this.busy || this.disposed || this.roundEnded || !this.adapter.frameActions) return null;
+    const current = this._replayInput();
+    const other = 1 - seat;
+    if (!(current[seat] & TAS_OVERRIDE_BIT) && candidate[other] === current[other]) {
+      const packed = this.frameActions(frame, { preview: true });
+      if (packed === undefined) return null;
+      const mask = (packed >>> (seat * 8)) & 255;
+      return mask === 255 ? null : mask;
+    }
+    const input = mergeReplayDetails(current, [...candidate]);
+    input[seat] &= ~TAS_OVERRIDE_BIT & ~TAS_RANKED_EDIT_BIT;
+    const saved = this.adapter.capture();
+    try {
+      const flags = this.adapter.step(input, { silent: true, background: true, controllers: this.controllersAt() });
+      const mask = (this.adapter.frameActions() >>> (seat * 8)) & 255;
+      return (flags & 1) || mask === 255 ? null : mask;
+    } finally {
+      try { this.adapter.restore(saved, { background: true }); }
+      finally { this.adapter.release(saved); }
+    }
+  }
+
+  intentAt(frame, seat) {
+    const mapId = this.maps[this.activeMapIndex]?.id;
+    if (!mapId) return undefined;
+    if (this.intentMode === 'rollout') {
+      const rollout = this.rolloutTracks.get(mapId)?.[seat];
+      if (rollout && frame >= rollout.anchorFrame && rollout.entries.has(frame)) {
+        return rollout.entries.get(frame);
+      }
+    }
+    return this.intentTracks.get(mapId)?.[seat]?.[frame];
+  }
+
+  _releaseRolloutObj(rollout, seat) {
+    if (!rollout) return;
+    if (rollout.worldSnap != null) {
+      try { this.adapter.release(rollout.worldSnap); } catch {}
+      rollout.worldSnap = null;
+    }
+    if (rollout.advisorySnap != null) {
+      try { this.adapter.releaseAdvisorySeat?.(seat, rollout.advisorySnap); } catch {}
+      rollout.advisorySnap = null;
+    }
+  }
+
+  _clearRollouts(mapIdFilter = null, seatFilter = undefined) {
+    const ids = mapIdFilter === null ? [...this.rolloutTracks.keys()] : (this.rolloutTracks.has(mapIdFilter) ? [mapIdFilter] : []);
+    for (const id of ids) {
+      const pair = this.rolloutTracks.get(id);
+      if (!pair) continue;
+      for (const seat of seatFilter === undefined ? [0, 1] : [seatFilter]) {
+        if (pair[seat]) {
+          this._releaseRolloutObj(pair[seat], seat);
+          pair[seat] = null;
+        }
+      }
+      if (!pair[0] && !pair[1]) this.rolloutTracks.delete(id);
+    }
+  }
+
+  setIntentMode(mode = 'frame', anchorMode = this.rolloutAnchorMode) {
+    const nextMode = mode === 'rollout' ? 'rollout' : 'frame';
+    const nextAnchor = anchorMode === 'cursor' ? 'cursor' : 'first_diff';
+    if (this.intentMode === nextMode && this.rolloutAnchorMode === nextAnchor) return;
+    this.intentMode = nextMode;
+    this.rolloutAnchorMode = nextAnchor;
+    this.rolloutManualAnchor = null;
+    this._clearRollouts();
+    this.intentVersion++;
+    this.intentScan = null;
+  }
+
+  setRolloutAnchorFrame(frame) {
+    const item = this.maps[this.activeMapIndex];
+    if (!item) return;
+    const clamped = Math.max(0, Math.min(Math.floor(frame ?? 0), Math.max(item.actions.length, item.frame)));
+    this.rolloutManualAnchor = { mapId: item.id, frame: clamped };
+    this._clearRollouts(item.id);
+    this.intentVersion++;
+    this.intentScan = null;
+  }
+
+  rolloutAnchorFor(index = this.activeMapIndex, seat = 0) {
+    if (this.intentMode !== 'rollout') return null;
+    const item = this.maps[index];
+    const mapStart = this._starts[index];
+    if (!item || mapStart === undefined) return null;
+    const settlement = item.markers.settlement ?? Infinity;
+    const maxSeekable = Math.max(0, this._core.length - mapStart);
+    const limit = Math.min(Math.max(item.actions.length, item.frame + (this.roundEnded ? 0 : 1)), settlement, maxSeekable);
+    const existing = this.rolloutTracks.get(item.id)?.[seat];
+    if (this.rolloutAnchorMode === 'cursor') {
+      if (!this.rolloutManualAnchor || this.rolloutManualAnchor.mapId !== item.id) {
+        this.rolloutManualAnchor = { mapId: item.id, frame: Math.min(item.frame, maxSeekable, settlement) };
+      }
+      const target = Math.max(0, Math.min(this.rolloutManualAnchor.frame, settlement, maxSeekable));
+      return existing && existing.anchorFrame === target ? existing.anchorFrame : target;
+    }
+    // Automatic first-divergence anchor: preserve an active rollout's advanced anchor, else scan prefix 0..limit.
+    if (existing && existing.anchorFrame <= maxSeekable) return existing.anchorFrame;
+    const track = this.intentTracks.get(item.id)?.[seat];
+    if (!track) return limit === 0 ? 0 : null;
+    for (let f = 0; f < limit; f++) {
+      const base = track[f];
+      if (base === undefined) return null; // Prefix not yet evaluated up to frame f.
+      if (base === null) continue;
+      const act = item.actions[f];
+      const rawInput = item.inputs[f]?.[seat] ?? 0;
+      const actual = act === undefined ? (rawInput & 31) : ((act >>> (8 * seat)) & 255);
+      if (actual !== 255 && actual !== (base.mask & 31)) return f;
+    }
+    return Math.min(item.frame, limit);
+  }
+
+  mapCacheKey(index = this.activeMapIndex) {
+    if (!this.maps?.[index]) return null;
+    const prefix = this.maps.slice(0, index + 1);
+    const identityKey = JSON.stringify(canonicalObject(usedIdentityForProject(this.identity, this.config, prefix)));
+    const cached = this._mapCacheKeys?.get(index);
+    if (cached?.config === this.config && cached.revision === this._mapCacheRevision &&
+        cached.identityKey === identityKey && prefix.every((entry, i) => entry === cached.maps[i] &&
+          entry.inputs.length === cached.lengths[i] && entry.generators === cached.generators[i])) return cached.key;
+    const key = mapActionCacheKeys(this.identity, this.config, prefix)[index] ?? null;
+    this._mapCacheKeys ??= new Map();
+    this._mapCacheKeys.set(index, { config: this.config, revision: this._mapCacheRevision, identityKey,
+      maps: prefix, lengths: prefix.map(item => item.inputs.length), generators: prefix.map(item => item.generators), key });
+    return key;
+  }
+
+  resolvedIntentSource(seat, frame = this.frame, index = this.activeMapIndex) {
+    const configured = this.intentSources[seat];
+    if (configured !== 'follow') return configured;
+    const actor = this.controllersAt(frame, index)[seat];
+    return actor === 'manual' ? 'hybrid' : actor;
+  }
+
+  hydrateIntents(index, seat, source, entries) {
+    const item = this.maps[index];
+    if (!item || !Array.isArray(entries) || !entries.length) return 0;
+    let tracks = this.intentTracks.get(item.id);
+    if (!tracks) this.intentTracks.set(item.id, tracks = [[], []]);
+    const track = tracks[seat];
+    const maxRecorded = item.actions.length;
+    const limit = Math.min(entries.length, Math.max(maxRecorded, item.frame + 1));
+    let filled = 0;
+    for (let f = 0; f < limit; f++) {
+      if (track[f] !== undefined || entries[f] === undefined) continue;
+      if (this.resolvedIntentSource(seat, f, index) !== source) continue;
+      const entry = entries[f];
+      track[f] = entry === null ? null : normalizeIntentResult(source, entry);
+      filled++;
+    }
+    if (filled) {
+      this.intentVersion++;
+      this.intentScan = null;
+    }
+    return filled;
+  }
+
+  setIntentResult(mapId, seat, frame, entry, expectedSource = null) {
+    const index = this.maps.findIndex(m => m.id === mapId);
+    if (index < 0) return false;
+    const item = this.maps[index];
+    if (!Number.isInteger(frame) || frame < 0 || frame > Math.max(item.actions.length, item.frame)) return false;
+    const source = expectedSource ?? entry?.source ?? null;
+    if (source && this.resolvedIntentSource(seat, frame, index) !== source) return false;
+    let tracks = this.intentTracks.get(mapId);
+    if (!tracks) this.intentTracks.set(mapId, tracks = [[], []]);
+    tracks[seat][frame] = entry === null ? null : normalizeIntentResult(source ?? entry.source, entry);
+    this.intentVersion++;
+    return true;
+  }
+
+  /** Extract lightweight public-frame snapshots for an entire map so a background
+   *  Web Worker can run heavy observer AIs (T0.5 / R2.1) off the main UI thread. */
+  extractMapPublicFrames(index = this.activeMapIndex, upToFrame = null) {
+    return this.extractMapPublicFrameSlices(index, upToFrame, Infinity).next().value;
+  }
+
+  *extractMapPublicFrameSlices(index, upToFrame, budgetMs = 4) {
+    if (this.busy || this.disposed || !this.adapter.readRender) return null;
+    const item = this.maps[index];
+    const mapStart = this._starts[index];
+    if (!item || mapStart === undefined) return null;
+    const core = this._core;
+    const maxCompiledLocal = Math.max(0, core.length - mapStart);
+    const settlementCap = item.markers.settlement ?? Infinity;
+    const targetLocal = Math.min(
+      upToFrame ?? Math.max(item.actions.length, item.frame),
+      maxCompiledLocal,
+      settlementCap,
+    );
+    const mapKey = this.mapCacheKey(index);
+    let walls = null;
+    let round = 0, mazeW = 0, mazeH = 0;
+    const frames = [];
+    const sampleCurrent = (local) => {
+      const buf = this.adapter.readRender();
+      const wallCount = buf[5] | 0;
+      const base = 138 + 4 * wallCount;
+      if (walls === null) {
+        round = buf[9];
+        mazeW = buf[0];
+        mazeH = buf[1];
+        walls = Array.from({ length: wallCount }, (_, i) => [
+          buf[138 + 4 * i], buf[139 + 4 * i], buf[140 + 4 * i], buf[141 + 4 * i],
+        ]);
+      }
+      const tanks = [
+        buf[base], buf[base + 1], buf[base + 2], buf[base + 3],
+        buf[base + 6], buf[base + 7], buf[base + 8], buf[base + 9],
+      ];
+      const bulletCount = buf[7] | 0;
+      const bullets = new Array(bulletCount * 2);
+      for (let i = 0; i < bulletCount * 2; i++) bullets[i] = buf[base + 12 + i];
+      const act = item.actions[local];
+      frames.push({
+        frame: buf[8],
+        frozen: buf[14] > 0.5,
+        tanks,
+        bullets,
+        executedMasks: act === undefined ? [255, 255] : [act & 255, (act >>> 8) & 255],
+      });
+    };
+    let local = 0;
+    let replay = null;
+    let replayFrame = null;
+    let rewind = core._seekFrames(mapStart, { background: true });
+    try {
+      while (local <= targetLocal) {
+        if (this.busy || this.disposed || this._core !== core || this.mapCacheKey(index) !== mapKey) return null;
+        const liveFrame = core.frame;
+        const live = this.adapter.capture();
+        const deadline = performance.now() + budgetMs;
+        try {
+          if (replay) {
+            this.adapter.restore(replay, { background: true });
+            core.frame = replayFrame;
+            this.adapter.release(replay);
+            replay = null;
+          }
+          do {
+            if (rewind) {
+              if (!rewind.next().done) continue;
+              rewind = null;
+            } else {
+              core._runFrame(core.inputs[core.frame], true, true, core.recordedActionsAt?.(core.frame));
+            }
+            sampleCurrent(local++);
+          } while (local <= targetLocal && performance.now() < deadline);
+          if (local <= targetLocal) {
+            replay = this.adapter.capture();
+            replayFrame = core.frame;
+          }
+        } finally {
+          try { this.adapter.restore(live, { background: true }); }
+          finally { core.frame = liveFrame; this.adapter.release(live); }
+        }
+        if (local <= targetLocal) yield local;
+      }
+      return { mapId: item.id, mapKey, round, mazeW, mazeH, walls, frames };
+    } finally {
+      if (replay) this.adapter.release(replay);
+    }
+  }
+
+  setIntentSource(seat, source) {
+    if (!['follow', 'off'].includes(source) && (source === 'manual' || !TAS_CONTROLLER_IDS.includes(source) ||
+        (isPolicyController(source) && !this.identity[source]))) throw new Error('Invalid TAS intent source');
+    if (this.intentSources[seat] === source) return;
+    this.intentSources[seat] = source;
+    for (const tracks of this.intentTracks.values()) tracks[seat].length = 0;
+    this._clearRollouts(null, seat);
+    this._resetAdvisory(seat);
+    this.intentVersion++;
+    this.intentVersion++;
+    this.intentScan = null;
+  }
+
+  setIntentEnabled(enabled) {
+    if (this.intentEnabled === enabled) return;
+    this.intentEnabled = enabled;
+    if (enabled) this.intentScan = null;
+    else this._releaseIntentCheckpoint();
+  }
+
+  resetIntents() {
+    this._releaseIntentCheckpoint();
+    this._clearRollouts();
+    this.intentTracks.clear();
+    this._resetAdvisory();
+    this.intentVersion++;
+    this.intentVersion++;
+    this.intentScan = null;
+  }
+
+  _releaseAdvisoryCheckpoints(seat, mapId = null, fromFrame = 0) {
+    const store = this._advisoryCheckpoints[seat];
+    const mapIds = mapId === null ? [...store.keys()] : (store.has(mapId) ? [mapId] : []);
+    for (const id of mapIds) {
+      const list = store.get(id);
+      const kept = [];
+      for (const cp of list) {
+        if (cp.frame >= fromFrame) this.adapter.releaseAdvisorySeat?.(seat, cp.snap);
+        else kept.push(cp);
+      }
+      if (kept.length) store.set(id, kept);
+      else store.delete(id);
+    }
+  }
+
+  _resetAdvisory(seatFilter) {
+    const seats = seatFilter === undefined ? [0, 1] : [seatFilter];
+    for (const seat of seats) {
+      this._releaseAdvisoryCheckpoints(seat, null, 0);
+      this._advisoryState[seat] = null;
+      this.adapter.resetAdvisorySeat?.(seat);
+    }
+  }
+
+  _saveAdvisoryCheckpoint(seat, mapId, source, frame) {
+    if (!this.adapter.captureAdvisorySeat) return;
+    const store = this._advisoryCheckpoints[seat];
+    let list = store.get(mapId);
+    if (!list) store.set(mapId, list = []);
+    if (list.some(cp => cp.frame === frame && cp.source === source)) return;
+    list.push({ frame, source, snap: this.adapter.captureAdvisorySeat(seat) });
+    list.sort((a, b) => a.frame - b.frame);
+    while (list.length > ADVISORY_MAX_CHECKPOINTS) {
+      const dropIndex = list.length > 2 ? 1 : 0;
+      const [removed] = list.splice(dropIndex, 1);
+      this.adapter.releaseAdvisorySeat?.(seat, removed.snap);
+    }
+  }
+
+  intentStats() {
+    const item = this.maps[this.activeMapIndex];
+    if (!item) return { computed: 0, total: 0, activeSeats: 0, rolloutAnchor: null, rolloutCount: 0 };
+    const activeSeats = this.intentSources.filter(source => source !== 'off').length;
+    if (!activeSeats) return { computed: 0, total: 0, activeSeats: 0, rolloutAnchor: null, rolloutCount: 0 };
+    // Use the full planned map frame count capped at settlement (not just warmed item.actions.length),
+    // so progress counts smoothly toward the real target instead of chasing n/n one frame at a time.
+    const rawTotal = Math.max(item.inputs.length, item.actions.length, this.frame + (this.roundEnded ? 0 : 1));
+    const settlement = item.markers?.settlement;
+    const total = settlement != null ? Math.min(rawTotal, settlement) : rawTotal;
+    const tracks = this.intentTracks.get(item.id);
+    const rollouts = this.intentMode === 'rollout' ? this.rolloutTracks.get(item.id) : null;
+    const activeRollout = rollouts?.[0] ?? rollouts?.[1] ?? null;
+    const rolloutAnchor = activeRollout?.anchorFrame ?? null;
+    const rolloutCount = activeRollout ? activeRollout.entries.size : 0;
+    if (!tracks && !rollouts) return { computed: 0, total, activeSeats, rolloutAnchor, rolloutCount };
+    let computed = 0;
+    for (let f = 0; f < total; f++) {
+      let ready = true;
+      for (let seat = 0; seat < 2; seat++) {
+        if (this.intentSources[seat] !== 'off' && this.intentAt(f, seat) === undefined) {
+          ready = false;
+          break;
+        }
+      }
+      if (ready) computed++;
+    }
+    return { computed, total, activeSeats, rolloutAnchor, rolloutCount };
+  }
+
+  _releaseIntentCheckpoint() {
+    if (!this.intentCheckpoint) return;
+    this.adapter.release(this.intentCheckpoint.snapshot);
+    this.intentCheckpoint = null;
+  }
+
+  _tryPreserveRolloutsOnWrite(mapIndex, frame, nextInput) {
+    if (this.intentMode !== 'rollout') return null;
+    const item = this.maps[mapIndex];
+    if (!item) return null;
+    const rollouts = this.rolloutTracks.get(item.id);
+    if (!rollouts) return null;
+    const prevInput = item.inputs[frame] ?? [0, 0];
+    const controllers = this.controllersAt(frame, mapIndex);
+    let preserved = null;
+    for (let seat = 0; seat < 2; seat++) {
+      const r = rollouts[seat];
+      if (!r || r.anchorFrame !== frame) continue;
+      const predicted = r.entries.get(frame);
+      if (!predicted) continue;
+      const other = 1 - seat;
+      if ((prevInput[other] ?? 0) !== (nextInput[other] ?? 0)) continue;
+      let effectiveMask;
+      if (controllers[seat] === 'manual' || (nextInput[seat] & TAS_OVERRIDE_BIT)) {
+        effectiveMask = nextInput[seat] & 31;
+      } else if (controllers[seat] === predicted.source) {
+        effectiveMask = predicted.mask & 31;
+      } else {
+        continue;
+      }
+      if (effectiveMask !== (predicted.mask & 31)) continue;
+      // Exact rollout match! Promote frame into permanent intentTracks and shift anchor forward with ZERO recomputation!
+      let tracks = this.intentTracks.get(item.id);
+      if (!tracks) this.intentTracks.set(item.id, tracks = [[], []]);
+      const promoted = { ...predicted };
+      delete promoted.rollout;
+      delete promoted.rolloutAnchor;
+      tracks[seat][frame] = promoted;
+      r.entries.delete(frame);
+      r.anchorFrame = frame + 1;
+      if (this.rolloutManualAnchor?.mapId === item.id && this.rolloutManualAnchor.frame === frame) {
+        this.rolloutManualAnchor.frame = frame + 1;
+      }
+      preserved ??= new Set();
+      preserved.add(seat);
+    }
+    return preserved;
+  }
+
+  _invalidateIntents(index, frame, { keepBoundary = false, preservedRolloutSeats = null } = {}) {
+    this._releaseIntentCheckpoint();
+    const cut = keepBoundary ? frame + 1 : frame;
+    for (let i = index; i < this.maps.length; i++) {
+      const id = this.maps[i].id;
+      if (i > index) {
+        this.intentTracks.delete(id);
+        this._clearRollouts(id);
+        for (const seat of [0, 1]) {
+          this._releaseAdvisoryCheckpoints(seat, id, 0);
+          if (this._advisoryState[seat]?.mapId === id) this._advisoryState[seat] = null;
+        }
+      } else {
+        for (const track of this.intentTracks.get(id) ?? []) track.length = Math.min(track.length, cut);
+        if (this.rolloutManualAnchor?.mapId === id && frame < this.rolloutManualAnchor.frame) {
+          this.rolloutManualAnchor = null;
+        }
+        const rollouts = this.rolloutTracks.get(id);
+        for (const seat of [0, 1]) {
+          if (rollouts?.[seat] && !preservedRolloutSeats?.has(seat) && frame < rollouts[seat].frontierFrame) {
+            this._releaseRolloutObj(rollouts[seat], seat);
+            rollouts[seat] = null;
+          }
+          // A checkpoint at frame f includes actions[f] applied; editing frame f invalidates cp.frame >= f.
+          this._releaseAdvisoryCheckpoints(seat, id, frame);
+          const st = this._advisoryState[seat];
+          if (st?.mapId !== id) continue;
+          if (keepBoundary && st.frame === frame) st.applied = false;
+          else if (st.frame >= frame) this._advisoryState[seat] = null;
+        }
+        if (rollouts && !rollouts[0] && !rollouts[1]) this.rolloutTracks.delete(id);
+      }
+    }
+    this.intentVersion++;
+    this.intentScan = null;
+  }
+
+  _intentWork(index, frame, useRollout = false) {
+    const item = this.maps[index];
+    const rollouts = useRollout ? this.rolloutTracks.get(item.id) : null;
+    const controllers = this.controllersAt(frame, index);
+    const actual = item.actions[frame];
+    const input = item.inputs[frame] ?? [0, 0];
+    let tracks = this.intentTracks.get(item.id);
+    if (!tracks) this.intentTracks.set(item.id, tracks = [[], []]);
+    const branches = [];
+    let worked = 0;
+    for (const [seat, track] of tracks.entries()) {
+      if (track[frame] !== undefined || rollouts?.[seat]?.entries.has(frame)) continue;
+      const configured = this.intentSources[seat];
+      const actor = controllers[seat];
+      const source = configured === 'follow' ? (actor === 'manual' ? 'hybrid' : actor) : configured;
+      const resolved = actual === undefined ? undefined : (actual >>> (8 * seat)) & 255;
+      if (source === 'off' || resolved === 255 || frame >= (item.markers.settlement ?? Infinity)) {
+        track[frame] = null;
+      } else if (source === actor && !(input[seat] & TAS_OVERRIDE_BIT) && resolved !== undefined && !isScorablePolicy(source)) {
+        track[frame] = { source, mask: resolved };
+      } else {
+        branches.push({ seat, source, actor, track });
+        continue;
+      }
+      worked++;
+    }
+    return { controllers, input, branches, worked };
+  }
+
+  _sampleIntent(seat, source, controllers, input) {
+    const snapshot = this.adapter.capture();
+    try {
+      controllers = [...controllers];
+      controllers[seat] = source;
+      input = [...input];
+      input[seat] = 0;
+      const flags = this.adapter.step(input, { silent: true, background: true, controllers, intentSeat: seat });
+      const mask = (this.adapter.frameActions() >>> (8 * seat)) & 255;
+      return (flags & 1) || mask === 255 ? null : {
+        source, mask, pose: mask ? this.adapter.intentPose?.(seat) : null,
+      };
+    } finally {
+      try { this.adapter.restore(snapshot, { background: true }); }
+      finally { this.adapter.release(snapshot); }
+    }
+  }
+
+  _hasRolloutWork(index = this.activeMapIndex) {
+    if (this.intentMode !== 'rollout') return false;
+    const item = this.maps[index];
+    if (!item) return false;
+    const settlement = item.markers.settlement ?? Infinity;
+    for (let seat = 0; seat < 2; seat++) {
+      const source = this.resolvedIntentSource(seat, this.frame, index);
+      if (!source || source === 'off') continue;
+      const anchor = this.rolloutAnchorFor(index, seat);
+      if (anchor === null) continue;
+      if (anchor >= settlement) continue;
+      const r = this.rolloutTracks.get(item.id)?.[seat];
+      if (!r) return true;
+      if (r.source !== source) return true;
+      const goal = Math.min(r.anchorFrame + this.rolloutHorizon, settlement);
+      if (!r.done && r.frontierFrame < goal) return true;
+    }
+    return false;
+  }
+
+  hasIntentWork(currentOnly, { skipSources = null } = {}) {
+    if (!this.intentEnabled || !this.adapter.frameActions || this.busy || this.disposed) return false;
+    if (this._hasRolloutWork(this.activeMapIndex)) return true;
+    const seatNeeds = (seat) => {
+      if (this.intentAt(this.frame, seat) !== undefined) return false;
+      const src = this.resolvedIntentSource(seat, this.frame, this.activeMapIndex);
+      if (skipSources?.has(src) && isStatefulAdvisorySource(src, this.controllersAt()[seat]) &&
+          (this.intentMode !== 'rollout' || this.rolloutAnchorFor(this.activeMapIndex, seat) === null)) return false;
+      return true;
+    };
+    if (seatNeeds(0) || seatNeeds(1)) return true;
+    if (currentOnly) return false;
+    // If every active intent seat is handled by skipSources (e.g., background worker), main thread has no scan work.
+    if (skipSources?.size) {
+      const anyLocal = [0, 1].some(seat => {
+        const src = this.resolvedIntentSource(seat, this.frame, this.activeMapIndex);
+        return src !== 'off' && !(skipSources.has(src) && isStatefulAdvisorySource(src, this.controllersAt()[seat]));
+      });
+      if (!anyLocal) return false;
+    }
+    const scan = this.intentScan;
+    return scan?.map !== this.activeMapIndex || scan.cursor !== this.frame ||
+      scan.ranges.length > 0 || scan.available !== `${this._core.length}/${this._starts.length}`;
+  }
+
+  updateIntents({ budgetMs = 3, currentOnly = false, fastOnly = false, visible = null, skipSources = null } = {}) {
+    if (!this.intentEnabled || !this.adapter.frameActions || this.busy || this.disposed) return 0;
+    const core = this._core;
+    const cursor = this.frame, currentMap = this.activeMapIndex, liveFrame = core.frame;
+    const deadline = performance.now() + budgetMs;
+    let live = null;
+    let worked = 0;
+    const seekEngineTo = (absolute) => {
+      if (core.frame === absolute) return true;
+      live ??= this.adapter.capture();
+      const resume = this.intentCheckpoint;
+      if (resume && resume.frame <= absolute && resume.frame > core._seekStart(absolute)) {
+        this.adapter.restore(resume.snapshot, { background: true });
+        core.frame = resume.frame;
+      }
+      for (const _ of core._seekFrames(absolute, { background: true })) {
+        if (core.frame < absolute && performance.now() >= deadline) return false;
+      }
+      return true;
+    };
+    // The worker can compute ordinary advice while the first-divergence
+    // prefix is pending. A ready rollout still belongs to this seat locally.
+    const localRolloutSeats = this.intentMode === 'rollout' && skipSources?.size
+      ? [0, 1].map(seat => this.rolloutAnchorFor(currentMap, seat) !== null)
+      : [false, false];
+    const visit = (index, frame, useRollout = false) => {
+      const item = this.maps[index];
+      const mapId = item.id;
+      const tracks = this.intentTracks.get(mapId);
+      if (tracks && tracks[0][frame] !== undefined && tracks[1][frame] !== undefined) return true;
+      const plan = this._intentWork(index, frame, useRollout);
+      worked += plan.worked;
+      if (!plan.branches.length) return true;
+      const advisoryBranches = [];
+      const directBranches = [];
+      for (const branch of plan.branches) {
+        if (this.adapter.evaluateAdvisoryPolicy && isStatefulAdvisorySource(branch.source, branch.actor)) {
+          if (!skipSources?.has(branch.source) || (index === currentMap && localRolloutSeats[branch.seat])) {
+            advisoryBranches.push(branch);
+          }
+        } else {
+          directBranches.push(branch);
+        }
+      }
+      let deferred = false;
+      if (advisoryBranches.length) {
+        if (fastOnly) {
+          deferred = true;
+        } else {
+          const starts = [];
+          for (const { seat, source } of advisoryBranches) {
+            const st = this._advisoryState[seat];
+            if (st && st.mapId === mapId && st.source === source && st.frame >= 0 && st.frame < frame) {
+              if (!st.applied) {
+                const prevAct = item.actions[st.frame];
+                const prevMask = prevAct === undefined ? 255 : (prevAct >>> (8 * seat)) & 255;
+                if (prevMask !== 255) this.adapter.applyAdvisoryAction?.(seat, prevMask);
+                st.applied = true;
+                if (st.frame > 0 && st.frame % ADVISORY_CHECKPOINT_INTERVAL === 0) {
+                  this._saveAdvisoryCheckpoint(seat, mapId, source, st.frame);
+                }
+              }
+              starts.push(st.frame + 1);
+            } else if (st && st.mapId === mapId && st.source === source && st.frame === frame && !st.applied) {
+              starts.push(frame);
+            } else {
+              const list = this._advisoryCheckpoints[seat].get(mapId) ?? [];
+              let best = null;
+              for (const cp of list) {
+                if (cp.source === source && cp.frame < frame) best = cp;
+              }
+              if (best) {
+                this.adapter.restoreAdvisorySeat?.(seat, best.snap);
+                this._advisoryState[seat] = { mapId, source, frame: best.frame, applied: true };
+                starts.push(best.frame + 1);
+              } else {
+                this.adapter.resetAdvisorySeat?.(seat);
+                this._advisoryState[seat] = { mapId, source, frame: -1, applied: true };
+                starts.push(0);
+              }
+            }
+          }
+          const walkStart = Math.min(...starts);
+          for (let f = walkStart; f <= frame; f++) {
+            if (!seekEngineTo(this._starts[index] + f)) return false;
+            const controllersAtF = this.controllersAt(f, index);
+            for (const { seat, source, track } of advisoryBranches) {
+              const st = this._advisoryState[seat];
+              if (st.frame > f || (st.frame === f && f < frame)) continue;
+              if (f === frame) {
+                const res = this.adapter.evaluateAdvisoryPolicy(seat, source, controllersAtF[1 - seat]);
+                track[f] = normalizeIntentResult(source, res);
+                worked++;
+                this._advisoryState[seat] = { mapId, source, frame: f, applied: false };
+              } else {
+                const maybeRes = this.adapter.observeAdvisoryPolicy
+                  ? this.adapter.observeAdvisoryPolicy(seat, source, controllersAtF[1 - seat])
+                  : this.adapter.evaluateAdvisoryPolicy(seat, source, controllersAtF[1 - seat]);
+                if (maybeRes !== undefined && track[f] === undefined) {
+                  track[f] = normalizeIntentResult(source, maybeRes);
+                  worked++;
+                }
+                const actAtF = item.actions[f];
+                const actualMask = actAtF === undefined ? 255 : (actAtF >>> (8 * seat)) & 255;
+                if (actualMask !== 255) this.adapter.applyAdvisoryAction?.(seat, actualMask);
+                this._advisoryState[seat] = { mapId, source, frame: f, applied: true };
+                if (f > 0 && f % ADVISORY_CHECKPOINT_INTERVAL === 0) {
+                  this._saveAdvisoryCheckpoint(seat, mapId, source, f);
+                }
+              }
+            }
+            if (f < frame && performance.now() >= deadline) return false;
+          }
+        }
+      }
+      if (directBranches.length) {
+        const runnable = fastOnly
+          ? directBranches.filter(({ source }) => source !== 'killfield' && !isStatefulController(source) && source !== 'fable')
+          : directBranches;
+        if (runnable.length < directBranches.length) deferred = true;
+        if (runnable.length) {
+          if (!seekEngineTo(this._starts[index] + frame)) return false;
+          for (const { seat, source, track } of runnable) {
+            if (this.adapter.evaluateDirectPolicy && isPolicyController(source) &&
+                !isStatefulController(source) && source !== 'fable') {
+              const res = this.adapter.evaluateDirectPolicy(seat, source, plan.controllers[1 - seat]);
+              track[frame] = normalizeIntentResult(source, res);
+            } else {
+              track[frame] = this._sampleIntent(seat, source, plan.controllers, plan.input);
+            }
+            worked++;
+          }
+        }
+      }
+      return !deferred;
+    };
+    let cursorDone = true;
+    try {
+      // Publish advice for the actual cursor state while a longer branch is
+      // waiting on history. An existing branch entry already covers the cursor.
+      cursorDone = visit(currentMap, cursor, this.intentMode === 'rollout');
+      if (!cursorDone || performance.now() >= deadline) return worked;
+      if (this.intentMode === 'rollout' && !fastOnly) {
+        const item = this.maps[currentMap];
+        const mapId = item.id;
+        const settlement = item.markers.settlement ?? Infinity;
+        for (let seat = 0; seat < 2; seat++) {
+          if (performance.now() >= deadline) break;
+          const source = this.resolvedIntentSource(seat, cursor, currentMap);
+          if (!source || source === 'off') continue;
+          const anchor = this.rolloutAnchorFor(currentMap, seat);
+          if (anchor === null) {
+            if (skipSources?.has(source)) continue;
+            // In 'first_diff' mode, evaluate prefix frames from 0 upward until first divergence appears.
+            const maxCheck = Math.min(Math.max(item.actions.length, item.frame + (this.roundEnded ? 0 : 1)), settlement);
+            for (let f = 0; f < maxCheck && performance.now() < deadline; f++) {
+              if (this.intentTracks.get(mapId)?.[seat]?.[f] === undefined) {
+                if (!visit(currentMap, f)) break;
+              }
+              if (this.rolloutAnchorFor(currentMap, seat) !== null) break;
+            }
+            continue;
+          }
+          if (anchor >= settlement) continue;
+          const maxSeekable = Math.max(0, core.length - this._starts[currentMap]);
+          if (anchor > maxSeekable) continue;
+          let pair = this.rolloutTracks.get(mapId);
+          if (!pair) this.rolloutTracks.set(mapId, pair = [null, null]);
+          let r = pair[seat];
+          if (r && r.source !== source) {
+            this._releaseRolloutObj(r, seat);
+            r = pair[seat] = null;
+          }
+          const isHeavy = isStatefulController(source) || source === 'fable' || source === 'killfield';
+          const needsAdvisory = !!(this.adapter.evaluateAdvisoryPolicy && isStatefulAdvisorySource(source, this.controllersAt(anchor, currentMap)[seat]));
+          if (!r) {
+            if (!seekEngineTo(this._starts[currentMap] + anchor)) continue;
+            let advisorySnap = null;
+            if (needsAdvisory) {
+              // Align advisory observer cleanly from frame 0 (or nearest checkpoint) up to anchor!
+              const list = this._advisoryCheckpoints[seat].get(mapId) ?? [];
+              let best = null;
+              for (const cp of list) if (cp.source === source && cp.frame < anchor) best = cp;
+              let walkStart = 0;
+              const state = this._advisoryState[seat];
+              if (state?.mapId === mapId && state.source === source && state.applied &&
+                  state.frame < anchor && (!best || best.frame <= state.frame)) {
+                walkStart = state.frame + 1;
+              } else if (best) {
+                this.adapter.restoreAdvisorySeat?.(seat, best.snap);
+                this._advisoryState[seat] = { mapId, source, frame: best.frame, applied: true };
+                walkStart = best.frame + 1;
+              } else {
+                this.adapter.resetAdvisorySeat?.(seat);
+                this._advisoryState[seat] = { mapId, source, frame: -1, applied: true };
+              }
+              let aligned = true;
+              for (let f = walkStart; f < anchor; f++) {
+                if (!seekEngineTo(this._starts[currentMap] + f)) { aligned = false; break; }
+                const ctrlF = this.controllersAt(f, currentMap);
+                if (this.adapter.observeAdvisoryPolicy) {
+                  this.adapter.observeAdvisoryPolicy(seat, source, ctrlF[1 - seat]);
+                } else {
+                  this.adapter.evaluateAdvisoryPolicy(seat, source, ctrlF[1 - seat]);
+                }
+                const actF = item.actions[f];
+                const maskF = actF === undefined ? ((item.inputs[f]?.[seat] ?? 0) & 31) : ((actF >>> (8 * seat)) & 255);
+                if (maskF !== 255) this.adapter.applyAdvisoryAction?.(seat, maskF);
+                this._advisoryState[seat] = { mapId, source, frame: f, applied: true };
+                if (f > 0 && f % ADVISORY_CHECKPOINT_INTERVAL === 0) this._saveAdvisoryCheckpoint(seat, mapId, source, f);
+                if (performance.now() >= deadline) { aligned = false; break; }
+              }
+              if (!aligned || !seekEngineTo(this._starts[currentMap] + anchor)) continue;
+              advisorySnap = this.adapter.captureAdvisorySeat?.(seat) ?? null;
+            }
+            live ??= this.adapter.capture();
+            r = pair[seat] = {
+              source,
+              anchorFrame: anchor,
+              initialAnchor: anchor,
+              frontierFrame: anchor,
+              done: false,
+              entries: new Map(),
+              worldSnap: this.adapter.capture(),
+              advisorySnap,
+            };
+          }
+          const goal = Math.min(r.anchorFrame + this.rolloutHorizon, settlement);
+          if (r.done || r.frontierFrame >= goal || !r.worldSnap) continue;
+          live ??= this.adapter.capture();
+          let stepped = 0;
+          const maxStepsThisSlice = isHeavy ? 1 : 8;
+          while (!r.done && r.frontierFrame < goal && stepped < maxStepsThisSlice) {
+            const f = r.frontierFrame;
+            const controllersAtF = this.controllersAt(f, currentMap);
+            this.adapter.restore(r.worldSnap, { background: true });
+            if (needsAdvisory && r.advisorySnap != null) this.adapter.restoreAdvisorySeat?.(seat, r.advisorySnap);
+            let entry;
+            if (needsAdvisory) {
+              const res = this.adapter.evaluateAdvisoryPolicy(seat, source, controllersAtF[1 - seat]);
+              entry = normalizeIntentResult(source, res);
+            } else if (this.adapter.evaluateDirectPolicy && isPolicyController(source) &&
+                !isStatefulController(source) && source !== 'fable') {
+              const res = this.adapter.evaluateDirectPolicy(seat, source, controllersAtF[1 - seat]);
+              entry = normalizeIntentResult(source, res);
+            } else {
+              entry = this._sampleIntent(seat, source, controllersAtF, item.inputs[f] ?? [0, 0]);
+            }
+            if (!entry) {
+              this._releaseRolloutObj(r, seat);
+              r.done = true;
+              break;
+            }
+            const stepInput = [...(item.inputs[f] ?? [0, 0])];
+            stepInput[seat] = controllersAtF[seat] !== 'manual' ? (entry.mask | TAS_OVERRIDE_BIT) : (entry.mask & 31);
+            const flags = this.adapter.step(stepInput, { silent: true, background: true, controllers: controllersAtF });
+            const pose = entry.mask ? this.adapter.intentPose?.(seat) : null;
+            const rolloutEntry = { ...entry, ...(pose ? { pose } : {}), rollout: true, rolloutAnchor: r.initialAnchor };
+            r.entries.set(f, rolloutEntry);
+            if (needsAdvisory) this.adapter.applyAdvisoryAction?.(seat, entry.mask & 31);
+            this._releaseRolloutObj(r, seat);
+            r.frontierFrame = f + 1;
+            worked++;
+            stepped++;
+            if ((flags & (1 | 64)) || this.adapter.roundEnded?.()) {
+              r.done = true;
+            } else {
+              r.worldSnap = this.adapter.capture();
+              if (needsAdvisory) r.advisorySnap = this.adapter.captureAdvisorySeat?.(seat) ?? null;
+            }
+            if (performance.now() >= deadline) break;
+          }
+          if (needsAdvisory) this._advisoryState[seat] = null;
+          // core.frame tracks the real tape, not the speculative world.
+          // The other seat and ordinary advice must start from the real state.
+          this.adapter.restore(live, { background: true });
+          core.frame = liveFrame;
+        }
+      }
+      if (currentOnly || performance.now() >= deadline) return worked;
+      // Visit the visible map's forward tape first, then remaining maps and history.
+      const available = `${core.length}/${this._starts.length}`;
+      if (this.intentScan?.map !== currentMap || this.intentScan.cursor !== cursor ||
+          (this.intentScan.ranges.length === 0 && this.intentScan.available !== available)) {
+        const ranges = [[currentMap, cursor + 1, Infinity]];
+        for (let i = currentMap + 1; i < this._starts.length; i++) ranges.push([i, 0, Infinity]);
+        ranges.push([currentMap, 0, cursor]);
+        for (let i = currentMap - 1; i >= 0; i--) ranges.push([i, 0, Infinity]);
+        this.intentScan = { map: currentMap, cursor, available, ranges };
+      }
+      // Scrolling through history does not move the cursor. Fill the displayed
+      // rows before continuing farther down the project in idle time.
+      if (visible?.map === this.maps[currentMap]) {
+        const end = Math.min(visible.end, visible.map.actions.length);
+        for (let frame = visible.start; frame < end; frame++) {
+          if (performance.now() >= deadline || !visit(currentMap, frame)) return worked;
+        }
+      }
+      const { ranges } = this.intentScan;
+      while (ranges.length && performance.now() < deadline) {
+        const range = ranges[0];
+        const [index, frame, end] = range;
+        if (frame >= Math.min(end, this.maps[index].actions.length)) ranges.shift();
+        else if (visit(index, frame)) range[1]++;
+        else break;
+      }
+      return worked;
+    } finally {
+      if (worked) this.intentVersion++;
+      // Retain resume progress whenever cursor seek timed out OR background ranges remain;
+      // otherwise a multi-frame seek before intentScan initializes would livelock forever.
+      const keepCheckpoint = (!fastOnly && !cursorDone) || !!this.intentScan?.ranges.length;
+      if (live !== null) {
+        try {
+          if (keepCheckpoint && this.intentCheckpoint?.frame !== core.frame) {
+            this._releaseIntentCheckpoint();
+            this.intentCheckpoint = { frame: core.frame, snapshot: this.adapter.capture() };
+          }
+        } finally {
+          try { this.adapter.restore(live, { background: true }); }
+          finally { core.frame = liveFrame; this.adapter.release(live); }
+        }
+      }
+      if (!fastOnly && !keepCheckpoint) this._releaseIntentCheckpoint();
+    }
+  }
+
+  globalTimeline() {
+    let length = 0;
+    let provisional = false;
+    const segments = this.maps.map((m, mapIndex) => {
+      const start = length;
+      const hasNext = mapIndex < this.maps.length - 1;
+      let duration = lastLocalFrame(m, this._recordedTail(mapIndex));
+      if (hasNext) {
+        if (m.completed && m.endFrame !== null) duration = m.endFrame;
+        else {
+          provisional = true;
+          duration = Math.max(1, duration); // Even empty tapes need a real transition to the next map.
+        }
+      }
+      length += duration;
+      return { mapIndex, start, length: duration };
+    });
+    return { segments, length, frame: this._core.frame, provisional };
+  }
+
+  async seekGlobalAsync(frame, options) {
+    this._ready();
+    throwIfSeekCancelled(options?.signal);
+    const { segments, length } = this.globalTimeline();
+    if (!Number.isInteger(frame) || frame < 0 || frame > length) throw new Error('Global frame out of range');
+    // Resolve the map the user actually clicked. Editing an earlier tape can
+    // change its physical duration while we rebuild the path to that map.
+    const segment = segments.findLast(item => item.start <= frame);
+    await this._navigate(segment.mapIndex, frame - segment.start, { ...options, estimatedTarget: frame });
+    return this._core.frame;
+  }
+
+  _ready() {
+    if (this.disposed) throw new Error('TAS project is closed');
+    if (this.busy) throw new Error('TAS operation in progress / 正在重放，请稍候');
+  }
+
+  _data(withSlots = true) {
+    const data = {
+      format: TAS_FORMAT, fps: TAS_FPS,
+      identity: copy(this.identity), config: copy(this.config),
+      activeMapIndex: this.activeMapIndex,
+      maps: this.maps.map(m => ({ ...m, inputs: m.inputs.map(v => [...v]),
+        ...(m.generators && { generators: copy(m.generators) }) })),
+    };
+    if (withSlots) data.slots = [...this._slots].map(([name, project]) => ({ name, project: copy(project) }));
+    data.version = projectVersion(data);
+    return data;
+  }
+
+  exportProject({ withSlots = true } = {}) { this._ready(); return this._data(withSlots); }
+
+  exportActionCache() {
+    if (!this.maps?.length) return null;
+    const keys = mapActionCacheKeys(this.identity, this.config, this.maps);
+    let any = false;
+    const maps = this.maps.map((item, index) => {
+      const encoded = encodeActionCache(item.actions, item._cachedActions);
+      if (!encoded) return null;
+      any = true;
+      const sync = [...(item._syncMasks?.entries() ?? [])]
+        .filter(([frame, mask]) => frame >= 0 && frame < encoded.frames && (mask & 3))
+        .sort((a, b) => a[0] - b[0]);
+      return {
+        key: keys[index], frames: encoded.frames, data: encoded.data,
+        ...(sync.length ? { sync } : {}),
+      };
+    });
+    return any ? { version: 2, maps } : null;
+  }
+
+  _attachActionCache(maps, config, actionCache) {
+    if (!actionCache || actionCache.version !== 2 || !Array.isArray(actionCache.maps)) return;
+    const keys = mapActionCacheKeys(this.identity, config, maps);
+    const limit = Math.min(maps.length, actionCache.maps.length);
+    for (let i = 0; i < limit; i++) {
+      const entry = actionCache.maps[i];
+      if (!entry || entry.key !== keys[i]) continue;
+      const decoded = decodeActionCache(entry.data, entry.frames);
+      if (!decoded) continue;
+      maps[i]._cachedActions = decoded;
+      if (Array.isArray(entry.sync)) {
+        for (const pairEntry of entry.sync) {
+          if (Array.isArray(pairEntry) && Number.isInteger(pairEntry[0]) && Number.isInteger(pairEntry[1])) {
+            maps[i]._syncMasks.set(pairEntry[0], pairEntry[1] & 3);
+          }
+        }
+      }
+    }
+  }
+
+  _content(data) {
+    // Navigation is not an edit. Keep its position in the saved pre-edit state,
+    // but do not create undo records merely because a user browsed a frame.
+    return JSON.stringify({ config: data.config,
+      maps: data.maps.map(({ id, inputs, generators }) => ({ id, inputs, generators })), slots: data.slots });
+  }
+
+  beginTransaction(label = 'edit') {
+    this._ready();
+    if (this._transaction) { this._transaction.depth++; return; }
+    this._transaction = { label, before: this._data(), beforeCache: this.exportActionCache(), depth: 1 };
+  }
+
+  endTransaction() {
+    this._ready();
+    const tx = this._transaction;
+    if (!tx) return;
+    if (--tx.depth > 0) return;
+    this._transaction = null;
+    const after = this._data();
+    if (tx.force ? JSON.stringify(tx.before) === JSON.stringify(after) : this._content(tx.before) === this._content(after)) return;
+    this._undo.push({ label: tx.label, text: JSON.stringify(tx.before), cache: tx.beforeCache });
+    this._redo = [];
+    let bytes = this._undo.reduce((n, item) => n + item.text.length * 2, 0);
+    while (this._undo.length > 1 && (this._undo.length > 50 || bytes > this.historyBudget)) {
+      bytes -= this._undo.shift().text.length * 2;
+      this.historyTrimmed++;
+    }
+  }
+
+  async cancelTransaction() {
+    this._ready();
+    const tx = this._transaction;
+    if (!tx) return;
+    this._transaction = null;
+    await this._applyData(tx.before, { actionCache: tx.beforeCache });
+  }
+
+  _syncEdit(label, fn) {
+    this._ready();
+    const own = !this._transaction;
+    if (own) this.beginTransaction(label);
+    const restore = own ? {
+      snapshot: this.adapter.capture(), data: this._transaction.before,
+      inputs: this._core.inputs.map(v => [...v]), frame: this._core.frame, starts: [...this._starts],
+      markers: this.maps.map(m => copy(m.markers)),
+      actions: this.maps.map(m => m.actions.slice()),
+      cachedActions: this.maps.map(m => m._cachedActions),
+      syncMasks: this.maps.map(m => new Map(m._syncMasks)),
+    } : null;
+    try { const result = fn(); if (own) this.endTransaction(); return result; }
+    catch (error) {
+      if (own) {
+        this._transaction = null;
+        this._core._invalidate(0);
+        this._core.inputs = restore.inputs;
+        this._core.frame = restore.frame;
+        this.maps = copy(restore.data.maps).map((entry, i) => {
+          const restored = sizedMap(entry, restore.actions[i], restore.cachedActions[i], restore.syncMasks[i]);
+          Object.assign(restored.markers, restore.markers[i]);
+          return restored;
+        });
+        this.activeMapIndex = restore.data.activeMapIndex;
+        this._starts = restore.starts;
+        this._slots = new Map(restore.data.slots.map(s => [s.name, s.project]));
+        this.adapter.restore(restore.snapshot);
+      }
+      throw error;
+    } finally { if (restore) this.adapter.release(restore.snapshot); }
+  }
+
+  async _asyncEdit(label, fn) {
+    this._ready();
+    const own = !this._transaction;
+    if (own) this.beginTransaction(label);
+    this._transaction.force = true; // Replacement operations also restore the old cursor on undo.
+    try { const result = await fn(); if (own) this.endTransaction(); return result; }
+    catch (error) { if (own) this._transaction = null; throw error; }
+  }
+
+  _invalidate(index, localFrame, { keepBoundaryIntent = false, preservedRolloutSeats = null } = {}) {
+    this.actionPreview = null;
+    this._mapCacheRevision = (this._mapCacheRevision ?? 0) + 1;
+    this._mapCacheKeys?.clear();
+    this._invalidateIntents(index, localFrame, { keepBoundary: keepBoundaryIntent, preservedRolloutSeats });
+    const absolute = this._starts[index] + localFrame;
+    // State at the edited boundary itself remains valid. Discard only future
+    // simulation caches; map input tapes are separate and remain untouched.
+    this._core._invalidate(absolute);
+    if (this._core.frame > absolute) this._core.seek(absolute);
+    this._core.inputs.length = Math.min(this._core.length, absolute);
+    this._starts.length = index + 1;
+    for (let i = index; i < this.maps.length; i++) {
+      this.maps[i].actions.length = i === index ? Math.min(localFrame, this.maps[i].actions.length) : 0;
+      if (i > index) {
+        this.maps[i]._cachedActions = null;
+        this.maps[i]._syncMasks.clear();
+      } else {
+        if (this.maps[i]._cachedActions && this.maps[i]._cachedActions.length > localFrame) {
+          this.maps[i]._cachedActions = localFrame > 0 ? this.maps[i]._cachedActions.subarray(0, localFrame) : null;
+        }
+        for (const frame of this.maps[i]._syncMasks.keys()) {
+          if (frame >= localFrame) this.maps[i]._syncMasks.delete(frame);
+        }
+      }
+      this.maps[i].completed = false;
+      this.maps[i].endFrame = null;
+      this.maps[i].paddingFrames = i === index ? 0 : Math.max(0, this.maps[i].frame - this.maps[i].inputs.length);
+      const marks = this.maps[i].markers;
+      const boundary = i === index ? localFrame : -1;
+      marks.deaths = marks.deaths.map(frame => frame !== null && frame <= boundary ? frame : null);
+      if (marks.settlement !== null && marks.settlement > boundary) {
+        marks.settlement = null;
+        marks.end = null;
+      }
+    }
+    this.maps[index].frame = Math.min(this.maps[index].frame, localFrame);
+  }
+
+  _advance(input, silent = true, padding = false, background = false, cachedAction = undefined) {
+    const index = this.activeMapIndex;
+    const current = this.maps[index];
+    const local = current.frame;
+    const rawHint = cachedAction !== undefined
+      ? cachedAction
+      : (current.actions[local] !== undefined
+        ? current.actions[local]
+        : (current._cachedActions && local < current._cachedActions.length ? current._cachedActions[local] : undefined));
+    const hint = applySyncMask(rawHint, current._syncMasks?.get(local) ?? 0);
+    const flags = this._core.step(input, { silent, background, recordedActions: hint });
+    if (background && (flags & 1) && !this.maps[index + 1]) return flags;
+    if (this.adapter.frameActions) current.actions[local] = flags & 1 ? 0xffff : this.adapter.frameActions();
+    const syncMask = this.adapter.frameSyncMask?.() ?? 0;
+    if (syncMask) current._syncMasks.set(local, (current._syncMasks.get(local) ?? 0) | syncMask);
+    if (flags & 16) {
+      for (const seat of this.adapter.deadSeats?.() ?? []) current.markers.deaths[seat] ??= local + 1;
+    }
+    if (flags & 64) {
+      current.markers.settlement = local + 1;
+      const tail = this.adapter.roundTail?.();
+      if (tail > 0) current.markers.end = local + tail;
+    }
+    if (padding) current.paddingFrames = Math.max(current.paddingFrames, local - current.inputs.length + 1);
+    if (flags & 1) {
+      current.completed = true;
+      current.endFrame = local + 1;
+      current.markers.end = local;
+      current.paddingFrames = Math.max(0, current.endFrame - current.inputs.length);
+      current.frame = Math.min(local, current.inputs.length); // Padding is metadata, not a later map's tape.
+      const next = index + 1;
+      if (!this.maps[next]) {
+        const following = map(next), controllers = this.controllersAt(local, index);
+        if (!same(controllers, this.config.controllers)) following.generators = controllers.map((controller, seat) =>
+          controller === this.config.controllers[seat] ? [] : [[0, controller]]);
+        this.maps.push(following);
+      }
+      this._starts[next] = this._core.frame;
+      this.activeMapIndex = next;
+      this.maps[next].frame = 0;
+      if (!background) this._core._checkpoint(true);
+    } else current.frame++;
+    return flags;
+  }
+
+  _canWarm(index, frame) {
+    const item = this.maps[index];
+    if (index === this.maps.length - 1) return frame < Math.min(item.inputs.length, lastLocalFrame(item));
+    // Neutral intermissions may be needed to reach an existing map. Speculate
+    // only across a recorded boundary or a tail the engine has already marked.
+    return frame < item.inputs.length || ((item.completed || item.markers.end !== null) &&
+      frame - item.inputs.length < this.maxPaddingFrames);
+  }
+
+  warmCacheSlice({ budgetMs = 4 } = {}) {
+    if (this.disposed || this.busy || this._transaction) return { worked: 0, done: this.disposed };
+    const core = this._core;
+    const frontier = core.length;
+    const index = this._starts.length - 1;
+    if (!this._canWarm(index, frontier - this._starts[index])) return { worked: 0, done: true };
+    const previousFrame = core.frame, previousIndex = this.activeMapIndex, previousStarts = this._starts.length;
+    const deadline = performance.now() + budgetMs;
+    const savedWorld = this.adapter.capture();
+    const journal = new Map();
+    let worked = 0;
+    let rollback = false;
+    const remember = item => {
+      if (item && !journal.has(item)) journal.set(item, {
+        frame: item.frame, completed: item.completed, endFrame: item.endFrame, paddingFrames: item.paddingFrames,
+        actionsLength: item.actions.length,
+        markers: { ...item.markers, deaths: [...item.markers.deaths] },
+      });
+    };
+    try {
+      for (const _ of core._seekFrames(frontier, { background: true })) {
+        if (performance.now() >= deadline) {
+          core._pinWarmCheckpoint();
+          return { worked: 0, done: false };
+        }
+      }
+      remember(this.maps[index]);
+      this._absolutePosition(frontier);
+      while (this._canWarm(this.activeMapIndex, this.frame)) {
+        const mapIndex = this.activeMapIndex;
+        remember(this.maps[mapIndex]);
+        remember(this.maps[mapIndex + 1]);
+        const padding = this.frame >= this.length;
+        const flags = this._advance(this._replayInput(), true, padding, true);
+        if ((flags & 1) && this.activeMapIndex === mapIndex) {
+          rollback = true;
+          return { worked: 0, done: true };
+        }
+        worked++;
+        if (performance.now() >= deadline) break;
+      }
+      if (worked) core._pinWarmCheckpoint();
+      const timelineChanged = [...journal].some(([item, saved]) =>
+        item.completed !== saved.completed || item.endFrame !== saved.endFrame ||
+        item.paddingFrames !== saved.paddingFrames || item.markers.end !== saved.markers.end);
+      return { worked, done: !this._canWarm(this.activeMapIndex, this.frame), ...(timelineChanged && { timelineChanged }) };
+    } catch (error) {
+      rollback = true;
+      throw error;
+    } finally {
+      if (rollback) {
+        core._invalidate(frontier);
+        core.inputs.length = frontier;
+        this._starts.length = previousStarts;
+      }
+      for (const [item, saved] of journal) {
+        item.frame = saved.frame;
+        if (rollback) {
+          item.completed = saved.completed;
+          item.endFrame = saved.endFrame;
+          item.paddingFrames = saved.paddingFrames;
+          item.actions.length = saved.actionsLength;
+          Object.assign(item.markers, saved.markers);
+        }
+      }
+      this.activeMapIndex = previousIndex;
+      core.frame = previousFrame;
+      try { this.adapter.restore(savedWorld, { background: true }); }
+      finally { this.adapter.release(savedWorld); }
+    }
+  }
+
+  step(masks, { silent = false } = {}) {
+    const input = pair(masks ?? this.currentInput());
+    return this._syncEdit('record frame', () => {
+      const index = this.activeMapIndex;
+      const current = this.maps[index];
+      const local = this.frame;
+      let previewHint;
+      if (this.actionPreview?.item === current && this.actionPreview.frame === local &&
+          this.actionPreview.actions !== 0xffff) {
+        const prev = this.inputs[local] ?? [0, 0];
+        if (prev[3] === undefined) {
+          const act = this.actionPreview.actions;
+          const prevSync = this.actionPreview.syncMask ?? 0;
+          const b0 = (((prev[0] | input[0]) & TAS_OVERRIDE_BIT) || (prevSync & 1)) ? 255 : (act & 255);
+          const b1 = (((prev[1] | input[1]) & TAS_OVERRIDE_BIT) || (prevSync & 2)) ? 255 : ((act >>> 8) & 255);
+          if (b0 !== 255 || b1 !== 255) previewHint = b0 | (b1 << 8);
+        }
+      }
+      if (!same(this.inputs[local], input)) {
+        this._writeInput(index, local, input);
+      }
+      return this._advance(this._replayInput(), silent, false, false, previewHint);
+    });
+  }
+
+  replayStep({ roundOnly = false } = {}) {
+    this._ready();
+    const current = this.maps[this.activeMapIndex];
+    if (roundOnly && (this.roundEnded ||
+        (current.completed && this.frame >= current.endFrame - 1))) return false;
+    const padding = this.frame >= this.length;
+    if (this.activeMapIndex + 1 >= this.maps.length &&
+        (this._recordedTail(this.activeMapIndex) && padding ||
+         (current.markers.end === null ? padding : this.frame >= current.markers.end))) return false;
+    if (padding && this.frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，请检查本图操作。');
+    this._advance(this._replayInput(), false, padding);
+    return true;
+  }
+
+  stepFrozenFrame() {
+    this._ready();
+    if (!this.roundEnded) return false;
+    const { frame, markers } = this;
+    const input = this._replayInput();
+    if (markers.end === null) {
+      const tail = this.adapter.roundTail?.();
+      if (tail > 0) markers.end = frame + tail - 1;
+      else {
+        // Older adapters cannot report the tail. Test the boundary without
+        // committing the next map, consuming its input, or altering the tape.
+        const snapshot = this.adapter.capture();
+        let flags;
+        try { flags = this.adapter.step([...input], { silent: true }); }
+        finally {
+          try { this.adapter.restore(snapshot); }
+          finally { this.adapter.release(snapshot); }
+        }
+        if (flags & 1) markers.end = frame;
+      }
+    }
+    if (markers.end !== null && frame >= markers.end) return false;
+    const padding = frame >= this.length;
+    if (padding && frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，请检查本图操作。');
+    this._advance(input, true, padding);
+    return true;
+  }
+
+  async stepIntoNextMap(options) {
+    this._ready();
+    if (!this.canStepIntoNextMap) return false;
+    const index = this.activeMapIndex + 1;
+    if (index < this.maps.length) await this.seekMapStart(index, options);
+    else await this.advanceToNextMap();
+    return true;
+  }
+
+  async advanceToNextMap() {
+    this._ready();
+    if (!this.roundEnded || this.activeMapIndex !== this.maps.length - 1)
+      throw new Error('请先定位到最后一张地图的已结算结尾。');
+    return this._syncEdit('advance after round end', () => {
+      const index = this.activeMapIndex;
+      while (this.activeMapIndex === index) {
+        if (this.frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，未能进入下一张地图。');
+        this._advance([0, 0], true, true);
+      }
+      return this.activeMapIndex;
+    });
+  }
+
+  _writeInput(mapIndex, frame, input) {
+    const added = Math.max(0, frame + 1 - this.length);
+    if (this.totalFrames + added > TAS_MAX_FRAMES) throw new Error('TAS frame limit reached');
+    const preservedRolloutSeats = this._tryPreserveRolloutsOnWrite(mapIndex, frame, input);
+    this._invalidate(mapIndex, frame, { keepBoundaryIntent: true, preservedRolloutSeats });
+    // An explicit edit inside neutral padding materializes that prefix only.
+    while (this.inputs.length < frame) this.inputs.push([0, 0]);
+    this.inputs[frame] = mergeReplayDetails(this.inputs[frame], input);
+  }
+
+  edit(index, masks) {
+    this._ready();
+    if (!Number.isInteger(index) || index < 0 || index > Math.max(this.length, this.playableLength)) throw new Error('Frame out of range');
+    const input = pair(masks);
+    if (same(this.inputs[index], input)) return;
+    return this._syncEdit('edit frame', () => this._writeInput(this.activeMapIndex, index, input));
+  }
+
+  _absolutePosition(absolute) {
+    let index = 0;
+    for (let i = 1; i < this._starts.length; i++) if (this._starts[i] <= absolute) index = i;
+    this.activeMapIndex = index;
+    this.maps[index].frame = absolute - this._starts[index];
+  }
+
+  async seekAsync(target, options) {
+    this._ready();
+    if (!Number.isInteger(target) || target < 0 || target > Math.max(this.length, this.playableLength)) throw new Error('Frame out of range');
+    return this._navigate(this.activeMapIndex, target, options);
+  }
+
+  async selectMap(index, options) {
+    this._ready();
+    if (!Number.isInteger(index) || index < 0 || index >= this.maps.length) throw new Error('Map out of range');
+    const item = this.maps[index];
+    const frame = Math.min(item.frame, lastLocalFrame(item, this._recordedTail(index)));
+    return this._navigate(index, frame, options);
+  }
+
+  async seekMapStart(index, options) {
+    this._ready();
+    if (!Number.isInteger(index) || index < 0 || index >= this.maps.length) throw new Error('Map out of range');
+    return this._navigate(index, 0, options);
+  }
+
+  async _navigate(index, target, options) {
+    const { signal, estimatedTarget } = options ?? {};
+    throwIfSeekCancelled(signal);
+    const item = this.maps[index];
+    const previousClamp = this.cursorClamped;
+    if (this._starts[index + 1] !== undefined && item.endFrame !== null && target >= item.endFrame) {
+      const actual = Math.max(0, item.endFrame - 1);
+      this.cursorClamped = { mapIndex: index, requested: target, actual };
+      target = actual;
+    }
+    const absolute = this._starts[index] === undefined ? Infinity : this._starts[index] + target;
+    if (absolute === this._core.frame) {
+      this._absolutePosition(absolute);
+      return this.frame;
+    }
+
+    const frontier = this._core.length;
+    const oldFrame = this._core.frame;
+    const extending = absolute > frontier;
+    const old = { maps: this.maps, starts: this._starts, active: this.activeMapIndex };
+    const snapshot = this.adapter.capture();
+    this.busy = true;
+    try {
+      if (extending) {
+        // Only metadata changes during replay. Keep the original metadata for
+        // rollback and share the immutable input tapes while navigation is busy.
+        this.cursorClamped = null;
+        this.maps = old.maps.map(item => {
+          const compiled = sizedMap({ ...item }, item.actions.slice(), item._cachedActions, new Map(item._syncMasks));
+          Object.assign(compiled.markers, copy(item.markers));
+          return compiled;
+        });
+        this._starts = [...old.starts];
+        await this._core.seekAsync(frontier, { signal });
+        this._absolutePosition(frontier);
+        const selected = this.maps[index];
+        // A known frozen tail may outlast the recorded input tape.
+        if (selected.markers.end !== null && target <= selected.markers.end) {
+          selected.paddingFrames = Math.max(selected.paddingFrames, target - selected.inputs.length);
+        }
+        await this._compileTo(index, target, options);
+        throwIfSeekCancelled(signal);
+        this.maps.forEach((item, i) => {
+          if (i !== this.activeMapIndex) item.frame = Math.min(old.maps[i]?.frame ?? 0, lastLocalFrame(item, this._recordedTail(i)));
+        });
+      } else {
+        const replayed = absolute - this._core._seekStart(absolute);
+        await this._core.seekAsync(absolute, options);
+        throwIfSeekCancelled(signal);
+        // A small change to the global slider may still rewind to a distant
+        // checkpoint. Preserve such destinations based on replay work too.
+        if (Math.abs(absolute - oldFrame) >= this._core.checkpointInterval * 2 ||
+            (estimatedTarget !== undefined && replayed >= this._core.checkpointInterval)) this._core._checkpoint(true);
+        this._absolutePosition(absolute);
+      }
+    } catch (error) {
+      if (extending) {
+        this._core._invalidate(frontier);
+        this._core.inputs.length = frontier;
+        this.maps = old.maps;
+        this._starts = old.starts;
+        this.activeMapIndex = old.active;
+      }
+      this.adapter.restore(snapshot);
+      this._core.frame = oldFrame;
+      this.cursorClamped = previousClamp;
+      throw error;
+    } finally {
+      this.adapter.release(snapshot);
+      this.busy = false;
+    }
+    return this.frame;
+  }
+
+  _validate(data) {
+    const generators = data?.version === GENERATOR_PROJECT_VERSION;
+    const ranked = !!data?.config?.ranked;
+    const recorded = data?.version === RECORDED_PROJECT_VERSION;
+    const allowOverrides = generators || ranked || data?.version === TAS_PROJECT_VERSION || recorded;
+    const allowStrengths = ranked || recorded;
+    if (!data || data.format !== TAS_FORMAT || !MAP_VERSIONS.includes(data.version)
+        || (!generators && (data.version === RANKED_REPLAY_PROJECT_VERSION) !== ranked)
+        || (!allowOverrides && (data.version === SEEDED_MAP_VERSION) !== Array.isArray(data.config?.mapSeeds))
+        || data.fps !== TAS_FPS || !Array.isArray(data.maps) || !data.maps.length) throw new Error('Invalid TAS map project');
+    const flat = data.maps.flatMap(m => Array.isArray(m.inputs) ? m.inputs : [null]);
+    this._core._validateProject({ format: TAS_FORMAT, version: 1, fps: TAS_FPS, identity: data.identity, config: data.config, inputs: flat, frame: 0 },
+      { allowOverrides, allowReplay: ranked, allowGeneratorInputs: generators, allowStrengths });
+    if (!Number.isInteger(data.activeMapIndex) || data.activeMapIndex < 0 || data.activeMapIndex >= data.maps.length) throw new Error('Invalid active map');
+    const ids = new Set();
+    const maps = data.maps.map((m, index) => {
+      if (typeof m.id !== 'string' || !m.id || ids.has(m.id) || !Number.isInteger(m.frame) || m.frame < 0) throw new Error('Invalid map input tape or cursor');
+      ids.add(m.id);
+      const endFrame = m.endFrame ?? null;
+      const paddingFrames = m.paddingFrames ?? 0;
+      if (endFrame !== null && (!Number.isInteger(endFrame) || endFrame < 1 || endFrame > TAS_MAX_FRAMES)) throw new Error('Invalid map boundary');
+      if (!Number.isInteger(paddingFrames) || paddingFrames < 0 || paddingFrames > TAS_MAX_FRAMES) throw new Error('Invalid map padding count');
+      if (m.frame > m.inputs.length + paddingFrames) throw new Error('Invalid map cursor');
+      if (m.generators !== undefined && (!generators || !Array.isArray(m.generators) || m.generators.length !== 2 ||
+          !m.generators.every(track => Array.isArray(track) && track.length <= TAS_MAX_FRAMES && track.every((entry, i) =>
+            Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && entry[0] >= 0 &&
+            entry[0] <= TAS_MAX_FRAMES && (!i || entry[0] > track[i - 1][0]) &&
+            TAS_CONTROLLER_IDS.includes(entry[1]) && (!isPolicyController(entry[1]) || data.identity[entry[1]]))))) {
+        throw new Error('Invalid TAS generator switches');
+      }
+      return Object.assign(map(index), { id: m.id, frame: m.frame, ...(m.generators && { generators: copy(m.generators) }),
+        inputs: m.inputs.map(input => inputValue(input, generators ? TAS_GENERATOR_INPUT_MASK : TAS_INPUT_MASK, ranked, allowStrengths)),
+        completed: m.completed === true, endFrame, paddingFrames });
+    });
+    const slots = new Map();
+    for (const slot of data.slots ?? []) {
+      if (typeof slot.name !== 'string' || !slot.name || slot.name.length > 64 || slots.has(slot.name) || slots.size >= 8) throw new Error('Invalid save slot');
+      this._validate({ ...slot.project, slots: [] });
+      slots.set(slot.name, { ...copy(slot.project), slots: [] });
+    }
+    return { ...data, config: copy(data.config), maps, slots: [...slots].map(([name, project]) => ({ name, project })) };
+  }
+
+  async _compileTo(index, target, { onProgress, signal, estimatedTarget } = {}) {
+    throwIfSeekCancelled(signal);
+    const startingFrame = this._core.frame;
+    const estimate = onProgress && (estimatedTarget ?? (this.globalTimeline().segments[index].start + target));
+    let batchStart = performance.now();
+    while (this.activeMapIndex < index || this.frame < target) {
+      const current = this.maps[this.activeMapIndex];
+      const padding = current.frame >= current.inputs.length;
+      if (padding && this.activeMapIndex === index && current.frame >= lastLocalFrame(current, this._recordedTail(index))) throw new Error('Frame exceeds this map input tape');
+      if (padding && current.frame - current.inputs.length >= this.maxPaddingFrames) throw new Error(`地图 ${this.activeMapIndex + 1} 输入结束后，中性补帧 ${this.maxPaddingFrames} 帧仍未结算；未使用后图输入，原工程已保留。`);
+      this._advance(padding ? [0, 0] : current.inputs[current.frame], true, padding);
+      if (this.activeMapIndex > index) {
+        const actual = Math.max(0, current.endFrame - 1);
+        this.cursorClamped = { mapIndex: index, requested: target, actual };
+        await this._core.seekAsync(this._starts[index] + actual, { signal });
+        this.activeMapIndex = index;
+        this.maps[index].frame = actual;
+        break;
+      }
+      if (performance.now() - batchStart >= 12) {
+        if (onProgress) {
+          const frame = this._core.frame;
+          const goal = this._starts[index] === undefined ? Math.max(estimate, frame + 1) : this._starts[index] + target;
+          onProgress(frame, goal);
+        }
+        throwIfSeekCancelled(signal);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        throwIfSeekCancelled(signal);
+        batchStart = performance.now();
+      }
+    }
+    if (this._core.frame - startingFrame >= this._core.checkpointInterval * 2) this._core._checkpoint(true);
+    onProgress?.(this._core.frame, this._core.frame);
+    throwIfSeekCancelled(signal);
+  }
+
+  _computeCommonPrefix(normalized) {
+    if (!this._core || this._core.disposed) return null;
+    if (canonicalObject(normalized.config) !== canonicalObject(this.config)) return null;
+    let commonMap = 0;
+    let commonLocal = 0;
+    let commonAbs = 0;
+    const compiledTotal = this._core.length;
+    for (let i = 0; i < this.maps.length && i < normalized.maps.length && this._starts[i] !== undefined; i++) {
+      const oldM = this.maps[i];
+      const newM = normalized.maps[i];
+      if (oldM.id !== newM.id) break;
+      const mapStart = this._starts[i];
+      const nextStart = this._starts[i + 1];
+      const compiledLocal = nextStart !== undefined
+        ? Math.min(nextStart - mapStart, compiledTotal - mapStart)
+        : Math.max(0, compiledTotal - mapStart);
+      if (compiledLocal <= 0) {
+        commonMap = i;
+        commonLocal = 0;
+        commonAbs = mapStart;
+        break;
+      }
+      const genDiff = firstGeneratorDiff(oldM, newM);
+      const isLastNewMap = i === normalized.maps.length - 1;
+      let maxAllowed = Math.min(compiledLocal, genDiff);
+      if (isLastNewMap || nextStart === undefined) {
+        maxAllowed = Math.min(maxAllowed, newM.inputs.length + newM.paddingFrames);
+        if (isLastNewMap && !newM.completed && oldM.completed && oldM.endFrame !== null) {
+          maxAllowed = Math.min(maxAllowed, oldM.endFrame - 1);
+        }
+      }
+      let match = 0;
+      while (match < maxAllowed) {
+        const oldIn = match < oldM.inputs.length ? oldM.inputs[match] : [0, 0];
+        const newIn = match < newM.inputs.length ? newM.inputs[match] : [0, 0];
+        if (!sameFullInput(oldIn, newIn)) break;
+        match++;
+      }
+      if (!isLastNewMap && nextStart !== undefined && oldM.completed && match === compiledLocal && compiledLocal === nextStart - mapStart) {
+        commonMap = i + 1;
+        commonLocal = 0;
+        commonAbs = nextStart;
+      } else {
+        commonMap = i;
+        commonLocal = match;
+        commonAbs = mapStart + match;
+        break;
+      }
+    }
+    return commonAbs > 0 ? { map: commonMap, local: commonLocal, abs: commonAbs } : null;
+  }
+
+  async _stage(fn) {
+    const old = {
+      core: this._core, maps: this.maps, active: this.activeMapIndex,
+      starts: this._starts, slots: this._slots, slotCaches: new Map(this._slotCaches),
+      clamp: this.cursorClamped,
+    };
+    const rollback = this.adapter.capture();
+    const state = { prefixStage: null, intentCut: null };
+    this.busy = true;
+    try {
+      await fn(state);
+      if (state.prefixStage) {
+        this._core._commitPrefixStage(state.prefixStage);
+      } else if (this._core !== old.core) {
+        old.core.dispose();
+      }
+      this.actionPreview = null;
+      if (state.intentCut) {
+        this._invalidateIntents(state.intentCut.map, state.intentCut.frame, { keepBoundary: true });
+      } else {
+        this.resetIntents();
+      }
+    } catch (error) {
+      if (this._core !== old.core) this._core.dispose();
+      else if (state.prefixStage) this._core._rollbackPrefixStage(state.prefixStage);
+      this._core = old.core;
+      this.maps = old.maps;
+      this.activeMapIndex = old.active;
+      this._starts = old.starts;
+      this._slots = old.slots;
+      this._slotCaches = old.slotCaches;
+      this.cursorClamped = old.clamp;
+      this.adapter.restore(rollback);
+      throw error;
+    } finally { this.adapter.release(rollback); this.busy = false; }
+  }
+
+  async _applyData(data, options) {
+    const normalized = this._validate(data);
+    this._attachActionCache(normalized.maps, normalized.config, options?.actionCache);
+    const prefix = options?.forceRebuild ? null : this._computeCommonPrefix(normalized);
+    await this._stage(async (stage) => {
+      this.cursorClamped = null;
+      const index = normalized.activeMapIndex;
+      const target = normalized.maps[index].frame;
+      const cursors = normalized.maps.map(m => m.frame);
+      if (prefix) {
+        const oldMaps = this.maps;
+        const oldStarts = this._starts;
+        stage.prefixStage = this._core._beginPrefixStage(prefix.abs);
+        stage.intentCut = { map: prefix.map, frame: prefix.local };
+        this.maps = normalized.maps;
+        this.maps.forEach(m => { m.frame = 0; });
+        this._starts = oldStarts.slice(0, prefix.map + 1);
+        for (let i = 0; i < prefix.map; i++) {
+          const src = oldMaps[i], dst = this.maps[i];
+          dst.completed = src.completed;
+          dst.endFrame = src.endFrame;
+          dst.paddingFrames = src.paddingFrames;
+          dst.actions.push(...src.actions);
+          for (const [f, mask] of src._syncMasks) dst._syncMasks.set(f, mask);
+          Object.assign(dst.markers, copy(src.markers));
+        }
+        if (prefix.map < this.maps.length) {
+          const src = oldMaps[prefix.map], dst = this.maps[prefix.map];
+          dst.actions.push(...src.actions.slice(0, prefix.local));
+          for (const [f, mask] of src._syncMasks) {
+            if (f < prefix.local) dst._syncMasks.set(f, mask);
+          }
+          dst.completed = false;
+          dst.endFrame = null;
+          dst.paddingFrames = Math.max(dst.paddingFrames, Math.max(0, prefix.local - dst.inputs.length));
+          dst.markers.deaths = src.markers.deaths.map(frame => frame !== null && frame <= prefix.local ? frame : null);
+          if (src.markers.settlement !== null && src.markers.settlement <= prefix.local) {
+            dst.markers.settlement = src.markers.settlement;
+            if (src.markers.end !== null && (this.adapter.roundTail || src.markers.end < prefix.local)) {
+              dst.markers.end = src.markers.end;
+            }
+          }
+        }
+        this._slots = new Map(normalized.slots.map(s => [s.name, s.project]));
+        if (index < prefix.map || (index === prefix.map && target <= prefix.local)) {
+          let actual = target;
+          if (index < prefix.map && this.maps[index].endFrame !== null && target >= this.maps[index].endFrame) {
+            actual = Math.max(0, this.maps[index].endFrame - 1);
+            this.cursorClamped = { mapIndex: index, requested: target, actual };
+          }
+          const targetAbs = this._starts[index] + actual;
+          await this._core.seekAsync(targetAbs, options);
+          this._absolutePosition(targetAbs);
+        } else {
+          await this._core.seekAsync(prefix.abs, { signal: options?.signal });
+          this._absolutePosition(prefix.abs);
+          await this._compileTo(index, target, options);
+        }
+      } else {
+        this._core = new TasSession(this.adapter, normalized.config, this.identity, this.options);
+        this.maps = normalized.maps;
+        this.maps.forEach(m => { m.frame = 0; });
+        this.activeMapIndex = 0;
+        this._starts = [0];
+        this._slots = new Map(normalized.slots.map(s => [s.name, s.project]));
+        await this._compileTo(index, target, options);
+      }
+      this.maps.forEach((m, i) => {
+        if (i !== this.activeMapIndex) m.frame = Math.min(cursors[i] ?? 0, lastLocalFrame(m, this._recordedTail(i)));
+      });
+    });
+  }
+
+  async importProjectAsync(data, options) {
+    return this._asyncEdit('import project', async () => {
+      if (MAP_VERSIONS.includes(data?.version)) return this._applyData(data, options);
+      const legacy = this._core._validateProject(data);
+      await this._stage(async () => {
+        this._core = new TasSession(this.adapter, legacy.config, this.identity, this.options);
+        this.maps = [map(0)]; this.activeMapIndex = 0; this._starts = [0]; this._slots = new Map();
+        let batchStart = performance.now();
+        for (let i = 0; i < legacy.inputs.length; i++) {
+          this.inputs.push(legacy.inputs[i]);
+          this._advance(legacy.inputs[i], true);
+          if (performance.now() - batchStart >= 12) {
+            options?.onProgress?.(i + 1, legacy.inputs.length);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            batchStart = performance.now();
+          }
+        }
+        await this._core.seekAsync(legacy.frame, options);
+        this._absolutePosition(legacy.frame);
+      });
+    });
+  }
+
+  async reconfigure(config, options) {
+    return this._asyncEdit('change project seed/controllers', async () => {
+      const actionCache = options?.actionCache ?? this.exportActionCache();
+      const data = this._data(); data.config = copy(config);
+      data.version = projectVersion(data);
+      data.maps.forEach(m => {
+        m.completed = false;
+        m.endFrame = null;
+        // Recompute from scratch, retaining the neutral prefix needed to
+        // restore a physical cursor previously positioned in a transition.
+        m.paddingFrames = Math.max(0, m.frame - m.inputs.length);
+      });
+      await this._applyData(data, { ...options, actionCache, forceRebuild: true });
+    });
+  }
+
+  async setMapSeed(seed, options) {
+    if (!isTasSeed(seed)) throw new Error('Invalid map seed');
+    const mapSeeds = [...(this.config.mapSeeds ?? [])];
+    while (mapSeeds.length <= this.activeMapIndex) mapSeeds.push(null);
+    mapSeeds[this.activeMapIndex] = seed;
+    return this.reconfigure({ ...this.config, mapSeeds }, options);
+  }
+
+  async newProject(config, options) {
+    return this._asyncEdit('new project', async () => {
+      const data = this._data();
+      data.config = copy(config); data.maps = [map(0)]; data.activeMapIndex = 0;
+      if (options?.clearSlots) { data.slots = []; this._slotCaches.clear(); }
+      data.version = projectVersion(data);
+      await this._applyData(data, options);
+    });
+  }
+
+  resetHistory() {
+    this._ready();
+    if (this._transaction) throw new Error('Finish editing before resetting history');
+    this._undo.length = 0;
+    this._redo.length = 0;
+    this.historyTrimmed = 0;
+  }
+
+  saveSlot(name = 'quick') {
+    if (typeof name !== 'string' || !name || name.length > 64) throw new Error('Invalid slot name');
+    if (!this._slots.has(name) && this._slots.size >= 8) throw new Error('At most eight save slots');
+    const cache = this.exportActionCache();
+    return this._syncEdit('save slot', () => {
+      this._slots.set(name, { ...this._data(false), slots: [] });
+      if (cache) this._slotCaches.set(name, cache);
+      else this._slotCaches.delete(name);
+    });
+  }
+  hasSlot(name = 'quick') { return this._slots.has(name); }
+  async loadSlot(name = 'quick', options) {
+    const slot = this._slots.get(name);
+    if (!slot) throw new Error('Empty save slot');
+    return this._asyncEdit('load slot', async () => {
+      const data = copy(slot); data.slots = this._data().slots;
+      await this._applyData(data, { ...options, actionCache: options?.actionCache ?? this._slotCaches.get(name) });
+    });
+  }
+
+  async undo(options) {
+    this._ready();
+    if (this._transaction) throw new Error('Finish recording before undo');
+    const entry = this._undo.at(-1);
+    if (!entry) return false;
+    const current = JSON.stringify(this._data());
+    const currentCache = this.exportActionCache();
+    await this._applyData(JSON.parse(entry.text), { ...options, actionCache: entry.cache });
+    this._undo.pop(); this._redo.push({ label: entry.label, text: current, cache: currentCache });
+    return true;
+  }
+
+  async redo(options) {
+    this._ready();
+    if (this._transaction) throw new Error('Finish recording before redo');
+    const entry = this._redo.at(-1);
+    if (!entry) return false;
+    const current = JSON.stringify(this._data());
+    const currentCache = this.exportActionCache();
+    await this._applyData(JSON.parse(entry.text), { ...options, actionCache: entry.cache });
+    this._redo.pop(); this._undo.push({ label: entry.label, text: current, cache: currentCache });
+    return true;
+  }
+
+  dispose() { this._ready(); this.resetIntents(); this._core.dispose(); this._slots.clear(); this._slotCaches.clear(); this.disposed = true; }
+}

@@ -1,0 +1,5 @@
+# Preserve exact byte-for-byte line endings so verify.py (files.sha256.json) passes 100% on any OS
+* -text
+
+# Store large separated neural network weights (>40 MB) in Git LFS
+modified/viewer/assets/*/kfnet.bin filter=lfs diff=lfs merge=lfs -text

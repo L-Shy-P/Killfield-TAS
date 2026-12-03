@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7f7f5">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Killfield</title>
+<meta name="description" content="Watch or play T1.0, T0.8r2, T0.5, R2.1, V7.1, Neon, Prism 2, Anchor V3, Fable, HybridNight 2, Hybrid, Killfield, and Laika, with a frame-by-frame TAS editor and portable AI model library.">
+<link rel="icon" type="image/png" sizes="48x48" href="assets/brand/favicon-48.png">
+<link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css?v=ux9-release-20261202">
+</head>
+<body>
+<main>
+  <div class="viewer-toolbar">
+    <header>
+      <h1>killfield</h1>
+      <nav class="mode-switch" aria-label="Mode">
+        <button id="mode-watch" type="button" class="mode-btn active">Watch</button>
+        <button id="mode-play" type="button" class="mode-btn">Play</button>
+        <button id="mode-tas" type="button" class="mode-btn">TAS</button>
+      </nav>
+      <div class="viewer-utilities" id="viewer-utilities">
+        <div class="record-group">
+          <button id="match-record" type="button" class="quiet record-button" aria-keyshortcuts="J" hidden>
+            <span id="record-indicator" class="record-indicator" aria-hidden="true"></span>
+            <span id="record-label" class="record-label"></span>
+          </button>
+          <label id="auto-record-field" class="record-auto" hidden>
+            <input id="auto-record" type="checkbox">
+            <span id="auto-record-label"></span>
+          </label>
+        </div>
+        <div class="utility-group">
+          <button id="model-library" type="button" class="quiet" aria-haspopup="dialog"></button>
+          <button id="help-toggle" type="button" class="quiet" aria-haspopup="dialog" aria-controls="help-dialog"></button>
+          <button id="tas-help" type="button" class="quiet" aria-haspopup="dialog" hidden></button>
+          <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
+        </div>
+        <div id="record-notice" class="record-notice" hidden>
+          <span id="record-notice-text" class="record-notice-text"></span>
+          <div class="record-notice-actions">
+            <button id="record-notice-open" type="button"></button>
+            <button id="record-notice-delete" type="button"></button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="tas-project-tools" class="tas-tools" hidden></section>
+    <section id="tas-config" class="tas-config" hidden aria-label="TAS project settings"></section>
+  </div>
+
+  <!-- Options are populated from src/controllers.js before picker mounting. -->
+  <section class="config-row watch-config" id="watch-config" aria-label="Watch match">
+    <div class="watch-pickers">
+      <div class="controller-picker role-red" data-theme-picker data-select-id="controller-0" data-label-id="watch-left-label">
+        <span id="watch-left-label">Left</span>
+        <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Hybrid</span><i aria-hidden="true"></i></button>
+        <div class="controller-menu" role="listbox" aria-hidden="true">
+          <button type="button" role="option" data-value="hybrid" aria-selected="true">Hybrid</button>
+          <button type="button" role="option" data-value="laika" aria-selected="false">Laika</button>
+          <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+        </div>
+        <select id="controller-0" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="hybrid" selected>Hybrid</option><option value="laika">Laika</option><option value="killfield">Killfield</option></select>
+      </div>
+      <span class="versus">vs</span>
+      <div class="controller-picker role-black" data-theme-picker data-select-id="controller-1" data-label-id="watch-right-label">
+        <span id="watch-right-label">Right</span>
+        <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Laika</span><i aria-hidden="true"></i></button>
+        <div class="controller-menu" role="listbox" aria-hidden="true">
+          <button type="button" role="option" data-value="laika" aria-selected="true">Laika</button>
+          <button type="button" role="option" data-value="hybrid" aria-selected="false">Hybrid</button>
+          <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+        </div>
+        <select id="controller-1" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika" selected>Laika</option><option value="hybrid">Hybrid</option><option value="killfield">Killfield</option></select>
+      </div>
+    </div>
+    <div id="watch-eval-card" class="watch-eval-card" aria-live="polite">
+      <div class="watch-eval-head">
+        <div class="watch-eval-meta">
+          <span id="watch-eval-title" class="watch-eval-title"></span>
+          <span id="watch-eval-source" class="watch-eval-source"></span>
+        </div>
+        <div class="watch-eval-controls">
+          <select id="watch-eval-model" class="watch-eval-select" aria-label="Evaluation model"></select>
+          <button id="watch-eval-toggle" type="button" class="watch-eval-toggle" aria-pressed="false"></button>
+        </div>
+      </div>
+      <div class="watch-eval-bar" aria-hidden="true">
+        <i id="watch-eval-red" class="watch-eval-red" style="width:50%"></i>
+        <i id="watch-eval-draw" class="watch-eval-draw" style="width:0%"></i>
+        <i id="watch-eval-black" class="watch-eval-black" style="width:50%"></i>
+      </div>
+      <div class="watch-eval-nums">
+        <span id="watch-eval-left" class="watch-eval-left"></span>
+        <span id="watch-eval-mid" class="watch-eval-mid"></span>
+        <span id="watch-eval-right" class="watch-eval-right"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="config-row play-config" id="play-config" hidden aria-label="Player match settings">
+    <div class="controller-picker role-black" data-theme-picker data-select-id="play-opponent" data-label-id="play-opponent-label">
+      <span id="play-opponent-label">Opponent</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Hybrid</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="laika" aria-selected="false">Laika</button>
+        <button type="button" role="option" data-value="hybrid" aria-selected="true">Hybrid</button>
+        <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
+      </div>
+      <select id="play-opponent" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika">Laika</option><option value="hybrid" selected>Hybrid</option><option value="killfield">Killfield</option></select>
+    </div>
+    <button id="instant-turn" type="button" aria-pressed="false" class="toggle">No turn-rate limit: off</button>
+    <div class="controller-picker" id="reaction-delay-field" data-theme-picker data-select-id="reaction-delay" data-label-id="reaction-delay-label">
+      <span id="reaction-delay-label">Opponent delay</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>0 frames</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true">
+        <button type="button" role="option" data-value="0" aria-selected="true">0 frames</button>
+        <button type="button" role="option" data-value="1" aria-selected="false">1 frame</button>
+        <button type="button" role="option" data-value="2" aria-selected="false">2 frames</button>
+        <button type="button" role="option" data-value="3" aria-selected="false">3 frames</button>
+      </div>
+      <select id="reaction-delay" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="0">0 frames</option><option value="1">1 frame</option><option value="2">2 frames</option><option value="3">3 frames</option></select>
+    </div>
+    <label class="range-field"><span id="forward-alignment-label">Wheel forward region</span><input id="forward-alignment" type="range" min="0" max="360" step="2.8125" value="270"><output id="forward-alignment-value" for="forward-alignment">270°</output></label>
+    <label class="range-field" id="opening-delay-field"><span id="opening-delay-label">Opening pause</span><input id="opening-delay" type="range" min="0" max="3" step="0.1" value="0.5"><output id="opening-delay-value" for="opening-delay">0.5 s</output></label>
+  </section>
+
+  <section class="stage" id="stage">
+    <div class="stage-overlay">
+      <div class="stage-hud-left">
+        <div class="scoreboard">
+          <div class="side"><span class="swatch" id="swatch-0"></span><span class="side-name" id="name-0">Hybrid</span><strong class="side-score" id="score-0">0</strong></div>
+          <span class="vs">vs</span>
+          <div class="side side-right"><strong class="side-score" id="score-1">0</strong><span class="side-name" id="name-1">Laika</span><span class="swatch" id="swatch-1"></span></div>
+        </div>
+        <div class="stage-meta-lines">
+          <p class="roundline" id="roundline">round 1</p>
+          <p class="streakline" id="streakline">win streak 0 · best 0</p>
+        </div>
+      </div>
+      <div class="stage-hud-right" id="stage-hud-right">
+        <div id="tas-ammo" class="tas-ammo" hidden></div>
+        <div class="actions stage-match-actions">
+          <button id="reroll" type="button" class="stage-action-btn" aria-keyshortcuts="R">New maze (R)</button>
+          <button id="reset-score" type="button" class="stage-action-btn" aria-keyshortcuts="C">Reset score (C)</button>
+        </div>
+        <div class="stage-toolbar" aria-label="Game controls">
+          <button id="touch-visibility" type="button" class="icon-btn" aria-label="Hide touch controls" hidden>CTRL</button>
+          <button id="sound" type="button" class="icon-btn" aria-label="Mute sound"></button>
+          <button id="pause" type="button" class="icon-btn" aria-label="Pause" aria-keyshortcuts="G"></button>
+          <button id="fullscreen" type="button" class="icon-btn" aria-label="Fullscreen" aria-keyshortcuts="F">⛶</button>
+        </div>
+      </div>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="screen" width="712" height="500" data-tas-zone="game"></canvas>
+      <div id="stage-loader" class="stage-loader" role="status" aria-live="polite" hidden>
+        <div class="stage-loader-card">
+          <div class="stage-loader-head">
+            <span class="boot-spinner" aria-hidden="true"></span>
+            <strong id="stage-loader-title"></strong>
+          </div>
+          <p id="stage-loader-detail" class="stage-loader-detail"></p>
+          <div class="stage-loader-bar" id="stage-loader-bar"><i id="stage-loader-fill"></i></div>
+          <p id="stage-loader-hint" class="stage-loader-hint"></p>
+          <div class="stage-loader-actions" id="stage-loader-actions" hidden>
+            <button id="stage-loader-projects" type="button" hidden></button>
+            <button id="stage-loader-cancel" type="button" hidden></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <section id="tas-global" class="tas-global" data-tas-zone="global"></section>
+    <div id="touch-controls" class="touch-controls" hidden>
+      <div class="touch-left-control">
+        <div id="touch-joystick" class="touch-joystick" role="application" aria-label="128-direction movement joystick">
+          <span id="touch-knob" class="touch-knob"></span>
+        </div>
+      </div>
+      <button id="touch-fire" type="button" class="touch-fire">FIRE</button>
+    </div>
+    <div id="orientation-hint" class="orientation-hint" role="status" hidden>
+      <span class="orientation-phone" aria-hidden="true"></span>
+      <strong id="orientation-title">Rotate your phone</strong>
+      <span id="orientation-body">Turn off portrait lock, then rotate to landscape.</span>
+    </div>
+  </section>
+
+  <section id="tas-panel" class="tas-panel" hidden aria-label="TAS editor"></section>
+
+  <footer class="site-footer"><a href="https://github.com/Cichlider/killfield" target="_blank" rel="noreferrer">github.com/Cichlider/killfield</a><span>© 2026 Cichlider. All rights reserved.</span></footer>
+</main>
+
+<dialog id="help-dialog" class="tas-dialog help-dialog" aria-labelledby="help-title">
+  <div class="tas-help-heading">
+    <h2 id="help-title">Keyboard shortcuts</h2>
+    <form method="dialog"><button type="submit" id="help-close" aria-label="Close shortcuts" autofocus>×</button></form>
+  </div>
+  <div class="tas-help-sections" id="help-rows"></div>
+</dialog>
+
+<div id="boot-overlay" class="boot-overlay" role="status" aria-live="polite">
+  <div class="boot-card">
+    <span class="boot-spinner" aria-hidden="true"></span>
+    <strong id="boot-title">Killfield</strong>
+    <span id="boot-text">正在加载引擎…</span>
+    <div class="stage-loader-bar"><i id="boot-fill" style="width:18%"></i></div>
+  </div>
+</div>
+
+  <script type="module" src="viewer.js?v=ux9-release-20261202"></script>
+</body>
+</html>

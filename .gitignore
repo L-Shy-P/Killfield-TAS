@@ -1,0 +1,15 @@
+# Personal user projects, drafts, and locally imported models (never commit/push)
+userdata/
+
+# Python bytecode & local temp artifacts
+__pycache__/
+*.pyc
+*.pyo
+.screenshots/
+.trae-html-share-packages/
+scratch*
+*.log
+
+# Rust build artifacts
+modified/engine/target/
+original/engine/target/
