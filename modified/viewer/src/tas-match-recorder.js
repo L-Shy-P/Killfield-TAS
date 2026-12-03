@@ -16,8 +16,8 @@
  * Frames are grouped into one map per engine round, exactly like TasProject:
  * the frame that reports NewRound is the last frame of the previous map.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT } from './tas.js?v=ux9-release-20261202';
-import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=ux9-release-20261202';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT } from './tas.js?v=ux9-perf-20261203';
+import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=ux9-perf-20261203';
 import { rankedAction } from './tas-ranked-replay.js?v=record-20261126';
 
 export const NO_ACTION = 255;

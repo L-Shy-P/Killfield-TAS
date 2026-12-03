@@ -1,14 +1,14 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
 import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=t05-score-20261128';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=ux9-release-20261202';
-import { mapSeed } from './tas-project.js?v=ux9-release-20261202';
-import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=ux9-release-20261202';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=ux9-perf-20261203';
+import { mapSeed } from './tas-project.js?v=ux9-perf-20261203';
+import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=ux9-perf-20261203';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=record-20261126';
 import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
-} from './tas-scoring.js?v=ux9-release-20261202';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=ux9-release-20261202';
+} from './tas-scoring.js?v=ux9-perf-20261203';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=ux9-perf-20261203';
 
 const SCORABLE_SOURCES = new Set([
   't10', 't08r2', 't05', 'r21', 'fable', 'prism2',
@@ -1458,6 +1458,10 @@ export class TasUI {
     this.$('tas-ammo').hidden = !active;
     if (!active) {
       this._lastWrapHeight = 0;
+      if (this._repeatRefreshRaf) {
+        cancelAnimationFrame(this._repeatRefreshRaf);
+        this._repeatRefreshRaf = 0;
+      }
       this.clearPlayheadMorph?.();
       this.cancelSmoothTimelineScroll?.();
       this.cancelScrollSeek?.();
@@ -2479,6 +2483,20 @@ export class TasUI {
     } else this.playbackDirty = true;
   }
 
+  scheduleRepeatFrameView() {
+    if (typeof requestAnimationFrame !== 'function') {
+      this.refreshFrameView(true);
+      return;
+    }
+    if (this._repeatRefreshRaf) return;
+    this._repeatRefreshRaf = requestAnimationFrame(() => {
+      this._repeatRefreshRaf = 0;
+      if (this.active && this.session && !this.busy) {
+        this.refreshFrameView(true);
+      }
+    });
+  }
+
   stepFrame(direction, zone = 'timeline', { keepFrameQueue = false, repeat = false } = {}) {
     if (!this.session || this.busy) return;
     this.cancelScrollSeek?.();
@@ -2487,6 +2505,26 @@ export class TasUI {
     }
     if (direction < 0) {
       if (zone === 'global') return this.seekGlobal(Math.max(0, this.session.globalTimeline().frame - 1));
+      if (this.session.frame <= 0) return;
+      if (this.recording || !this.hooks.paused()) this.stopRecording({ keepKeys: zone === 'game', keepFrameQueue });
+      // Fast synchronous backward step (zero busy flicker, zero dropped canvas draws, O(1) via rolling rewind cache).
+      if (typeof this.session.stepBack === 'function' && this.session.stepBack({ roundOnly: true })) {
+        this.resetFrameOverwriteEdit?.();
+        this.mousePad = null;
+        if (zone !== 'game') this.clearKeyboard({ keepFrameQueue: true });
+        if (this.centerFollow !== true) this.clearPlayheadMorph?.();
+        this.timelineFollow = true;
+        if (repeat) {
+          this.hooks.renderDirty?.();
+          this.scheduleRepeatFrameView();
+        } else {
+          this.hooks.resetClock?.();
+          this.autoSave();
+          this.refresh();
+          this.hooks.intentWake?.();
+        }
+        return;
+      }
       return this.seek(Math.max(0, this.session.frame - 1), { keepKeys: zone === 'game', keepFrameQueue });
     }
     if (this.frameChord) return; // A held editing chord advances only on its final release.
@@ -2497,7 +2535,7 @@ export class TasUI {
       this.timelineFollow = true;
       if (repeat) {
         this.hooks.renderDirty?.();
-        this.refreshFrameView(true);
+        this.scheduleRepeatFrameView();
       } else {
         this.autoSave();
         this.refresh();
@@ -2520,10 +2558,10 @@ export class TasUI {
       if (this.session.frame < this.session.length) this.mousePad = null;
       this.timelineFollow = true;
       if (repeat) {
-        // Fast repeat path for holding >: skip full-DOM refresh, autoSave, and worker restarts
-        // so sustained stepping stays locked at 60 FPS with zero dropped frames!
+        // Fast repeat path for holding >: skip full-DOM refresh, autoSave, and worker restarts,
+        // and coalesce DOM updates to 1x/rAF so sustained stepping stays locked at 60 FPS!
         this.hooks.renderDirty?.();
-        this.refreshFrameView(true);
+        this.scheduleRepeatFrameView();
       } else {
         this.autoSave();
         this.refresh();
@@ -2539,7 +2577,7 @@ export class TasUI {
     if (repeat) {
       this.unsaved = true;
       this.hooks.renderDirty?.();
-      this.refreshFrameView(true);
+      this.scheduleRepeatFrameView();
     } else {
       this.changed();
     }
@@ -2787,6 +2825,25 @@ export class TasUI {
         // navigation belong to its destination, even across multiple back-steps.
         this.frameChord = null;
         this.frameInputGeneration = (this.frameInputGeneration ?? 0) + 1;
+        if (!this.frameQueue && !this.busy && zone !== 'global') {
+          try {
+            const res = this.stepFrame(-1, zone, { keepFrameQueue: true, repeat: !!event.repeat });
+            if (res && typeof res.then === 'function') {
+              const pending = res.catch(error => {
+                console.error('TAS back-step failed', error);
+                this.status(error.message ?? String(error), true);
+              });
+              this.frameQueue = pending;
+              const clear = () => { if (this.frameQueue === pending) this.frameQueue = null; };
+              pending.then(clear, clear);
+              return pending;
+            }
+          } catch (error) {
+            console.error('TAS back-step failed', error);
+            this.status(error.message ?? String(error), true);
+          }
+          return;
+        }
         return this.frameAction(() => this.stepFrame(-1, zone, { keepFrameQueue: true, repeat: !!event.repeat }));
       }
       if (!this.frameQueue && !this.busy) {
@@ -2802,6 +2859,7 @@ export class TasUI {
             this.frameQueue = pending;
             const clear = () => { if (this.frameQueue === pending) this.frameQueue = null; };
             pending.then(clear, clear);
+            return pending;
           }
         } catch (error) {
           console.error('TAS step failed', error);
@@ -2839,7 +2897,12 @@ export class TasUI {
     if (this._stepKeyRepeating && (event.code === 'Period' || event.code === 'Comma' ||
         event.key === '.' || event.key === '>' || event.key === ',' || event.key === '<')) {
       this._stepKeyRepeating = false;
+      if (this._repeatRefreshRaf) {
+        cancelAnimationFrame(this._repeatRefreshRaf);
+        this._repeatRefreshRaf = 0;
+      }
       if (this.active && this.session && !this.busy) {
+        this.hooks.resetClock?.();
         this.autoSave();
         this.refresh();
         this.hooks.intentWake?.();
@@ -3454,8 +3517,9 @@ export class TasUI {
     const ghosts = [];
     const frame = session.frame, input = this.frameInput(frame);
     const idleLabel = this.language === 'zh' ? '无操作' : 'Idle';
+    const allowPreview = this.hooks.paused() && !this.busy && !this._stepKeyRepeating;
     for (let seat = 0; seat < 2; seat++) {
-      const intent = this.visibleIntent(frame, seat, this.resolvedMask(input[seat], seat, frame, this.hooks.paused()));
+      const intent = this.visibleIntent(frame, seat, this.resolvedMask(input[seat], seat, frame, allowPreview));
       if (!intent) continue;
       ghosts.push({
         seat,
@@ -4332,16 +4396,30 @@ export class TasUI {
     const matrix = this.$('tas-move-matrix');
     if (matrix) {
       matrix.dataset.scored = split ? '1' : '0';
-      matrix.querySelectorAll('[data-move-combo]').forEach(button => {
-        const idx = Number(button.dataset.moveCombo);
+      if (this._moveMatrixEl !== matrix) {
+        this._moveMatrixEl = matrix;
+        this._moveMatrixButtons = [...matrix.querySelectorAll('[data-move-combo]')].map(button => ({
+          button,
+          idx: Number(button.dataset.moveCombo),
+          wordEl: button.querySelector('.tas-move-tier-word'),
+          scoreEl: button.querySelector('.tas-move-score'),
+          fireReqEl: button.querySelector('.tas-move-fire-req'),
+        }));
+        this._padBitButtons = [...this.panelRoot.querySelectorAll('[data-pad-bit]')].map(button => ({
+          button,
+          bit: Number(button.dataset.padBit),
+        }));
+        this._seatSelectButtons = [...this.panelRoot.querySelectorAll('[data-seat-select]')].map(button => ({
+          button,
+          target: Number(button.dataset.seatSelect),
+        }));
+      }
+      for (const { button, idx, wordEl, scoreEl, fireReqEl } of this._moveMatrixButtons) {
         const combo = split?.move?.combos?.[idx] ?? null;
         const def = MOVE_COMBOS[idx];
         const pressed = idx === actualMove;
         button.disabled = moveDisabled;
         button.setAttribute('aria-pressed', String(pressed));
-        const wordEl = button.querySelector('.tas-move-tier-word');
-        const scoreEl = button.querySelector('.tas-move-score');
-        const fireReqEl = button.querySelector('.tas-move-fire-req');
         if (combo) {
           const fireMismatch = !!(combo.score >= 40 && combo.fireStrong && combo.preferredFire !== actualFire);
           button.dataset.moveTier = String(combo.tier);
@@ -4388,7 +4466,7 @@ export class TasUI {
           button.dataset.tipHead = zh ? def.zh : def.en;
           button.dataset.tipBody = '';
         }
-      });
+      }
     }
     const moveSummary = this.$('tas-move-summary');
     if (moveSummary) {
@@ -4555,20 +4633,24 @@ export class TasUI {
 
     // 4) Sync any [data-pad-bit] buttons (unit tests / accessibility).
     const fireSuggestFlip = !!(split?.fire && split.fire.preferred !== actualFire && split.fire.score < 85);
-    this.panelRoot.querySelectorAll('[data-pad-bit]').forEach(button => {
-      const bit = Number(button.dataset.padBit);
+    const padBits = this._padBitButtons ?? [...this.panelRoot.querySelectorAll('[data-pad-bit]')].map(button => ({
+      button, bit: Number(button.dataset.padBit),
+    }));
+    for (const { button, bit } of padBits) {
       button.disabled = moveDisabled;
       button.setAttribute('aria-pressed', String(!!(mask & bit)));
       const suggested = bit === 16 && split?.fire
         ? fireSuggestFlip
         : (intent?.kind === 'hint' && !!(intent.mask & bit));
       button.classList.toggle('tas-assist-ghost', suggested);
-    });
-    this.panelRoot.querySelectorAll('[data-seat-select]').forEach(button => {
-      const target = Number(button.dataset.seatSelect);
+    }
+    const seatBtns = this._seatSelectButtons ?? [...this.panelRoot.querySelectorAll('[data-seat-select]')].map(button => ({
+      button, target: Number(button.dataset.seatSelect),
+    }));
+    for (const { button, target } of seatBtns) {
       button.disabled = this.busy || !session;
       button.setAttribute('aria-pressed', String(target === seat));
-    });
+    }
   }
 
   discoverDrafts() {
@@ -4679,9 +4761,12 @@ export class TasUI {
       ammo.innerHTML = red == null ? '' : `<span class="tas-ammo-label">${label}</span>${renderSide(red, true)}<span class="tas-ammo-sep" aria-hidden="true"></span>${renderSide(black, false)}`;
     }
     const host = this.$('tas-milestones');
-    const marks = this.roundMarkers();
-    const key = JSON.stringify(marks);
+    const rawMarks = this.session?.markers;
+    const key = rawMarks
+      ? `${this.language}/${rawMarks.deaths?.[0] ?? ''}/${rawMarks.deaths?.[1] ?? ''}/${rawMarks.settlement ?? ''}/${rawMarks.end ?? ''}`
+      : `${this.language}/none`;
     if (host.dataset.marks !== key) {
+      const marks = this.roundMarkers();
       host.dataset.marks = key;
       host.innerHTML = marks.map(({ frame, label, kind }) => `<button type="button" class="tas-mark-${kind}" data-mark-frame="${frame}" data-tip-head="${label} · ${this.words.frame} ${frame}" data-tip-body="${this.language === 'zh' ? '点击立即定位到该事件帧' : 'Click to jump to this event frame'}">${label} <b>${frame}</b></button>`).join('');
     }
@@ -5193,7 +5278,7 @@ export class TasUI {
     row.node.classList.toggle('tas-event-row-end', !hasDeath && !hasSettlement && hasEnd);
     const input = this.frameInput(frame);
     const controllers = this.currentControllers(frame);
-    const preview = current && this.hooks.paused() && !this.busy;
+    const preview = current && this.hooks.paused() && !this.busy && !this._stepKeyRepeating;
     row.seats.forEach((seat, index) => {
       const controller = controllers[index];
       const raw = input[index];

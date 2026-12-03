@@ -25,7 +25,7 @@
  */
 
 import * as C from "./src/constants.js?v=t10-ux7-20261130";
-import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=ux9-release-20261202";
+import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=ux9-perf-20261203";
 import { Keyboard, TouchControls } from "./src/input.js?v=t10-ux7-20261130";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
@@ -38,19 +38,19 @@ import {
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=ux9-release-20261202";
-import { attachV7 } from "./src/v7.js?v=ux9-release-20261202";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=ux9-release-20261202";
+} from "./src/controllers.js?v=ux9-perf-20261203";
+import { attachV7 } from "./src/v7.js?v=ux9-perf-20261203";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=ux9-perf-20261203";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=ux9-release-20261202";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=ux9-perf-20261203";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=ux9-release-20261202";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=ux9-release-20261202";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=ux9-perf-20261203";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=ux9-perf-20261203";
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-perf-resume-20261202";
 import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-perf-resume-20261202";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=ux9-release-20261202";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=ux9-release-20261202";
+import { TasUI } from "./src/tas-ui.js?v=ux9-perf-20261203";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=ux9-perf-20261203";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
@@ -3028,7 +3028,10 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
         const mask = overridden
           ? (inputs[seat] & 31)
           : (recordedActions != null ? ((recordedActions >>> (8 * seat)) & 255) : 255);
-        if (mask !== 255 && statefulRuntime?.observeOnly(seat, controller)) {
+        const syncTransition = (!overridden && recordedActions != null)
+          ? ((recordedActions & (1 << (16 + seat))) ? 1 : ((recordedActions & (1 << (18 + seat))) ? 2 : 0))
+          : 0;
+        if (mask !== 255 && statefulRuntime?.observeOnly(seat, controller, syncTransition)) {
           const action = r21MaskToAction(mask);
           wasm.kf_set_hybrid_action(handle, seat, action);
           statefulRuntime.applied(seat, action);
@@ -3294,13 +3297,21 @@ function tasWorkerSkipSources() {
 
 function scheduleAdvisoryUiRefresh() {
   if (tasAdvisoryRefreshRaf) return;
+  const now = performance.now();
+  const quietAt = tasLastInteraction + 180;
+  const delay = Math.max(0, Math.max(tasAdvisoryRefreshAfter, quietAt) - now);
   tasAdvisoryRefreshRaf = setTimeout(() => {
     tasAdvisoryRefreshRaf = 0;
+    const t = performance.now();
+    if (t - tasLastInteraction < 180) {
+      scheduleAdvisoryUiRefresh();
+      return;
+    }
     if (mode === "tas" && tasUI && !tasUI.busy) {
-      tasAdvisoryRefreshAfter = performance.now() + 75;
+      tasAdvisoryRefreshAfter = t + 160;
       tasUI.refreshAssist();
     }
-  }, Math.max(0, tasAdvisoryRefreshAfter - performance.now()));
+  }, delay);
 }
 
 function cancelTasAdvisoryWorker() {
@@ -3355,7 +3366,7 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=ux9-release-20261202", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=ux9-perf-20261203", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
@@ -4015,7 +4026,10 @@ function createVideoReplay(engine, module) {
         const rec = options.recordedActions;
         if (isObserverController(controller)) {
           const mask = overridden ? (inputs[seat] & 31) : (rec != null ? ((rec >>> (8 * seat)) & 255) : 255);
-          if (mask !== 255 && stateful.observeOnly(seat, controller)) {
+          const syncTransition = (!overridden && rec != null)
+            ? ((rec & (1 << (16 + seat))) ? 1 : ((rec & (1 << (18 + seat))) ? 2 : 0))
+            : 0;
+          if (mask !== 255 && stateful.observeOnly(seat, controller, syncTransition)) {
             const action = r21MaskToAction(mask);
             if (seat === 0) lastAction = action;
             engine.kf_set_hybrid_action(game, seat, action);

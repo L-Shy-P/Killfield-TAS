@@ -2,9 +2,9 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled } from './tas.js?v=ux9-release-20261202';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled } from './tas.js?v=ux9-perf-20261203';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=ux9-release-20261202';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=ux9-perf-20261203';
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;
@@ -143,9 +143,17 @@ function decodeActionCache(data, frames) {
 function applySyncMask(packed, syncMask) {
   if (packed === undefined || !syncMask) return packed;
   let value = packed;
-  if (syncMask & 1) value = (value & 0xff00) | 0xff;
-  if (syncMask & 2) value = (value & 0x00ff) | 0xff00;
-  return value === 0xffff ? undefined : value;
+  for (let seat = 0; seat < 2; seat++) {
+    const byte = (value >>> (8 * seat)) & 0xff;
+    if (syncMask & (4 << seat)) {
+      if (byte !== 0xff) value |= (1 << (16 + seat));
+    } else if (syncMask & (16 << seat)) {
+      if (byte !== 0xff) value |= (1 << (18 + seat));
+    } else if (syncMask & (1 << seat)) {
+      value = seat === 0 ? ((value & ~0x00ff) | 0x00ff) : ((value & ~0xff00) | 0xff00);
+    }
+  }
+  return (value & 0xffff) === 0xffff ? undefined : value;
 }
 function projectVersion({ config, maps, slots = [] }) {
   if (maps.some(map => map.generators || map.inputs.some(input => (input[0] | input[1]) & TAS_RANKED_EDIT_BIT))
@@ -284,7 +292,9 @@ export class TasProject {
   }
 
   frameActions(frame, { preview = false } = {}) {
-    const item = this.maps[this.activeMapIndex], cached = item.actions[frame];
+    const item = this.maps[this.activeMapIndex];
+    const cached = item.actions[frame]
+      ?? (item._cachedActions && frame < item._cachedActions.length ? item._cachedActions[frame] : undefined);
     if (cached !== undefined || !preview || frame !== this.frame || this.busy || this.roundEnded || !this.adapter.frameActions) return cached;
     if (this.actionPreview?.item === item && this.actionPreview.frame === frame) return this.actionPreview.actions;
     const snapshot = this.adapter.capture();
@@ -1256,7 +1266,7 @@ export class TasProject {
       if (Array.isArray(entry.sync)) {
         for (const pairEntry of entry.sync) {
           if (Array.isArray(pairEntry) && Number.isInteger(pairEntry[0]) && Number.isInteger(pairEntry[1])) {
-            maps[i]._syncMasks.set(pairEntry[0], pairEntry[1] & 3);
+            maps[i]._syncMasks.set(pairEntry[0], pairEntry[1] & 63);
           }
         }
       }
@@ -1544,6 +1554,18 @@ export class TasProject {
          (current.markers.end === null ? padding : this.frame >= current.markers.end))) return false;
     if (padding && this.frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，请检查本图操作。');
     this._advance(this._replayInput(), false, padding);
+    return true;
+  }
+
+  /** Fast synchronous 1-frame backward step inside the active map (O(1) amortized via rolling rewind cache). */
+  stepBack({ roundOnly = true } = {}) {
+    this._ready();
+    if (roundOnly && this.frame <= 0) return false;
+    if (this._core.frame <= 0) return false;
+    const start = this._starts[this.activeMapIndex] ?? 0;
+    if (roundOnly && this._core.frame <= start) return false;
+    if (!this._core.stepBack()) return false;
+    this._absolutePosition(this._core.frame);
     return true;
   }
 

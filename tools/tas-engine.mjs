@@ -872,7 +872,8 @@ export class HeadlessTasRuntime {
                 continue;
               }
               if (rec !== null && ((rec >> (8 * seat)) & 255) !== 255) {
-                if (isStatefulController(controller)) statefulRuntime.observeOnly(seat, controller);
+                const syncTransition = (rec & (1 << (16 + seat))) ? 1 : ((rec & (1 << (18 + seat))) ? 2 : 0);
+                if (isStatefulController(controller)) statefulRuntime.observeOnly(seat, controller, syncTransition);
                 continue;
               }
               const action = policyAction(seat, controller, seatController[1 - seat], fableRuntime, statefulRuntime);

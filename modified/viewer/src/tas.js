@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=ux9-release-20261202';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=ux9-perf-20261203';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;
@@ -115,6 +115,8 @@ export class TasSession {
     this.frame = 0;
     this.inputs = [];
     this.checkpoints = new Map();
+    this._rewindCache = new Map();
+    this._rewindBudget = 16;
     this.warmCheckpointFrame = null;
     this.slots = new Map();
     this.busy = false;
@@ -140,6 +142,7 @@ export class TasSession {
   }
 
   _beginPrefixStage(keepThrough) {
+    this._clearRewindCache();
     const held = new Set();
     const savedCheckpoints = new Map();
     const keptCheckpoints = new Map();
@@ -250,7 +253,32 @@ export class TasSession {
     }
   }
 
+  _clearRewindCache(after = -1) {
+    if (!this._rewindCache?.size) return;
+    for (const [frame, snapshot] of this._rewindCache) {
+      if (frame > after) {
+        this._releaseSnapshot(snapshot);
+        this._rewindCache.delete(frame);
+      }
+    }
+  }
+
+  _cacheRewindFrame(frame) {
+    if (frame <= 0 || this.checkpoints.has(frame) || this._rewindCache.has(frame)) return;
+    this._rewindCache.set(frame, this.adapter.capture());
+    while (this._rewindCache.size > this._rewindBudget) {
+      let evict = -1;
+      for (const k of this._rewindCache.keys()) {
+        if (evict === -1 || k > evict) evict = k;
+      }
+      if (evict < 0) break;
+      this._releaseSnapshot(this._rewindCache.get(evict));
+      this._rewindCache.delete(evict);
+    }
+  }
+
   _invalidate(after) {
+    this._clearRewindCache(after);
     for (const [frame, { snapshot }] of this.checkpoints) {
       if (frame > after) {
         this._releaseSnapshot(snapshot);
@@ -298,20 +326,54 @@ export class TasSession {
     for (const frame of this.checkpoints.keys()) {
       if (frame <= target && frame > nearest) nearest = frame;
     }
+    if (this._rewindCache?.size) {
+      for (const frame of this._rewindCache.keys()) {
+        if (frame <= target && frame > nearest) nearest = frame;
+      }
+    }
     return this.frame <= target && this.frame >= nearest ? this.frame : nearest;
   }
 
-  *_seekFrames(target, { background = false } = {}) {
+  _snapshotAt(frame) {
+    return this.checkpoints.get(frame)?.snapshot ?? this._rewindCache?.get(frame) ?? null;
+  }
+
+  *_seekFrames(target, { background = false, cacheRewind = false } = {}) {
     frameValue(target, this.length);
     const start = this._seekStart(target);
     if (start !== this.frame) {
-      this.adapter.restore(this.checkpoints.get(start).snapshot, { background });
+      this.adapter.restore(this._snapshotAt(start), { background });
       this.frame = start;
     }
+    const cacheFrom = cacheRewind ? Math.max(start + 1, target - this._rewindBudget) : Infinity;
     while (this.frame < target) {
       this._runFrame(this.inputs[this.frame], true, background, this.recordedActionsAt?.(this.frame));
+      if (cacheRewind && this.frame >= cacheFrom && this.frame < target) {
+        this._cacheRewindFrame(this.frame);
+      }
       yield this.frame;
     }
+  }
+
+  stepBack() {
+    this._ready();
+    if (this.frame <= 0) return false;
+    const target = this.frame - 1;
+    // Fast O(1) restore if target is already in checkpoints or the rolling rewind cache.
+    const direct = this._snapshotAt(target);
+    if (direct) {
+      this.adapter.restore(direct, { background: false });
+      this.frame = target;
+      if (this._rewindCache.has(target)) {
+        this._releaseSnapshot(this._rewindCache.get(target));
+        this._rewindCache.delete(target);
+      }
+      return true;
+    }
+    // Refill the 16-frame rolling rewind window along the single checkpoint replay pass.
+    this._clearRewindCache();
+    for (const _ of this._seekFrames(target, { cacheRewind: true })) { /* synchronous refill */ }
+    return true;
   }
 
   seek(target) {
@@ -447,6 +509,7 @@ export class TasSession {
 
   _beginImport(project) {
     const data = this._validateProject(project); // Validation must not mutate a running project.
+    this._clearRewindCache();
     const old = {
       config: this.config, frame: this.frame, inputs: this.inputs,
       checkpoints: this.checkpoints, slots: this.slots,
@@ -524,6 +587,7 @@ export class TasSession {
 
   dispose() {
     this._ready();
+    this._clearRewindCache();
     this._releaseMap(this.checkpoints);
     for (const slot of this.slots.values()) this.adapter.release(slot.snapshot);
     this.slots.clear();

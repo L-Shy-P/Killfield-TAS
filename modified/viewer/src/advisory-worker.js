@@ -2,7 +2,7 @@
  *  Keeps the main UI thread at 60 FPS while running continuous round observation
  *  and neural-net + WDL evaluation off-thread on a separate CPU core.
  */
-import { R21Instance, r21ActionToMask } from './r21.js?v=ux9-release-20261202';
+import { R21Instance, r21ActionToMask } from './r21.js?v=ux9-perf-20261203';
 
 const models = new Map(); // source -> { module, weights, search, matrix, label }
 const modelLoads = new Map(); // source -> Promise

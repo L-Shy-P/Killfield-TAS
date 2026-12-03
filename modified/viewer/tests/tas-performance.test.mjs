@@ -74,7 +74,10 @@ async function makeT05Harness(config, identity) {
       const overridden1 = !!(inputs[1] & TAS_OVERRIDE_BIT);
       const rec = options?.recordedActions;
       const mask1 = overridden1 ? (inputs[1] & 31) : (rec != null ? ((rec >>> 8) & 255) : 255);
-      if (mask1 !== 255 && stateful.observeOnly(1, 't05')) {
+      const syncTransition = (!overridden1 && rec != null)
+        ? ((rec & (1 << 17)) ? 1 : ((rec & (1 << 19)) ? 2 : 0))
+        : 0;
+      if (mask1 !== 255 && stateful.observeOnly(1, 't05', syncTransition)) {
         const a1 = r21MaskToAction(mask1);
         engine.kf_set_hybrid_action(game, 1, a1);
         stateful.applied(1, a1);
@@ -447,5 +450,64 @@ test('IntentCache binary codec, extractMapPublicFrames worker evaluation, hydrat
     assert.notEqual(sum3, sum1, 'scoreSummaryForSeat recomputes when intentVersion changes');
   } finally {
     h.close();
+  }
+});
+
+test('stepBack and replayStep cross T0.5 settle-plan transitions with 0 live decides and bit-exact lazy resync on edit', async () => {
+  const config = { seed: 3708652973, mapSeeds: [], controllers: ['manual', 't05'] };
+  const identity = { engine: 'eng-v1', hybrid: 'hyb-v1', t05: 't05-v1' };
+  const h = await makeT05Harness(config, identity);
+  const ref = await makeT05Harness(config, identity);
+  try {
+    // 1. Record 60 deterministic frames (guaranteed to cross a T0.5 settle-plan origin frame).
+    const tape = [];
+    for (let f = 0; f < 60; f++) {
+      const m = (f % 4 < 2 ? 1 : 2) | (f % 6 < 3 ? 4 : 8) | (f === 10 ? 16 : 0);
+      tape.push([m, 0]);
+      h.project.step([m, 0]);
+    }
+    const syncEntries = [...h.project.maps[0]._syncMasks.entries()];
+    assert.ok(syncEntries.length > 0, 'recorded tape contains T0.5 settle-plan transition metadata');
+    assert.ok(syncEntries.some(([, mask]) => (mask & 0b111100) !== 0), 'syncMask stores exact origin/exit transition bits');
+    const endBuf = h.readBuf();
+
+    // 2. Step backward 60 frames using synchronous stepBack() -> ZERO neural-net liveDecides!
+    h.resetStats();
+    for (let i = 0; i < 60; i++) {
+      assert.equal(h.project.stepBack({ roundOnly: true }), true);
+    }
+    assert.equal(h.project.frame, 0);
+    assert.equal(h.stats().liveDecides, 0, '60-frame cached stepBack runs 0 neural-net decides');
+
+    // 3. Step forward 60 frames using replayStep() -> ZERO liveDecides and bit-exact state at frame 60!
+    h.resetStats();
+    for (let i = 0; i < 60; i++) {
+      assert.notEqual(h.project.replayStep({ roundOnly: true }), false);
+    }
+    assert.equal(h.project.frame, 60);
+    assert.equal(h.stats().liveDecides, 0, '60-frame cached replayStep runs 0 neural-net decides');
+    assert.deepEqual(h.readBuf(), endBuf, 'cached stepBack + replayStep reproduces frame 60 bit-for-bit');
+
+    // 4. Step back into the middle of the active settle plan (frame 40), mutate input, and step 15 live frames:
+    //    lazy syncInstance() must reconstruct the exact settle-plan state and match a fresh uncached T0.5 run bit-for-bit!
+    for (let i = 0; i < 20; i++) assert.equal(h.project.stepBack({ roundOnly: true }), true);
+    assert.equal(h.project.frame, 40);
+    h.project.edit(40, [17, 0]);
+    for (let f = 40; f < 55; f++) {
+      const m = f === 40 ? 17 : ((f % 3 === 0 ? 9 : 5));
+      h.project.step([m, 0]);
+    }
+
+    // Reproduce identically on a fresh uncached harness.
+    for (let f = 0; f < 40; f++) ref.project.step(tape[f]);
+    for (let f = 40; f < 55; f++) {
+      const m = f === 40 ? 17 : ((f % 3 === 0 ? 9 : 5));
+      ref.project.step([m, 0]);
+    }
+    assert.deepEqual(h.readBuf(), ref.readBuf(), 'editing after fast stepBack triggers exact lazy syncInstance() and matches fresh T0.5 bit-for-bit');
+    assert.equal(h.desyncs(), 0);
+  } finally {
+    h.close();
+    ref.close();
   }
 });

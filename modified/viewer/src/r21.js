@@ -371,7 +371,7 @@ export class R21Controller {
     this.decidedFrame = -1;
     this.lastDetails = null;
     this.settleOriginFrame = -1;
-    this.lastSyncFlag = false;
+    this.lastSyncFlag = 0;
   }
 
   get ctx() { return readContext(this.renderBuffer(), this.seat, this.cache); }
@@ -434,7 +434,7 @@ export class R21Controller {
   _recordSettleState(ctx) {
     if (this.instance.lastSettleOrigin) this.settleOriginFrame = ctx.frame;
     else if (!this.instance.lastSettleActive) this.settleOriginFrame = -1;
-    this.lastSyncFlag = !!(this.instance.lastSettleOrigin || this.instance.lastSettleExit);
+    this.lastSyncFlag = this.instance.lastSettleOrigin ? 1 : (this.instance.lastSettleExit ? 2 : 0);
   }
 
   resetInstance(ctx) {
@@ -448,14 +448,14 @@ export class R21Controller {
     this.saveObservation(ctx);
   }
 
-  saveObservation(ctx) {
+  saveObservation(ctx, synced = true) {
     this.history = {
       ctx: snapshotContext(ctx),
       action: this.lastAction,
       settleOrigin: this.settleOriginFrame,
       previous: this.history,
     };
-    this.syncedHistory = this.history;
+    if (synced) this.syncedHistory = this.history;
     this.lastFrame = ctx.frame;
     this.lastRound = ctx.round;
   }
@@ -471,7 +471,7 @@ export class R21Controller {
     this.settleOriginFrame = this.history?.settleOrigin ?? -1;
     this.decidedFrame = -1;
     this.lastDetails = null;
-    this.lastSyncFlag = false;
+    this.lastSyncFlag = 0;
   }
 
   /** Argmax uses the observed frames, executed actions, and any active T0.5 settle-plan origin. */
@@ -527,31 +527,31 @@ export class R21Controller {
     return this.lastAction;
   }
 
-  /** 只推进观测状态不做神经网络推理，供 AI 意图快速追帧与动作缓存重放使用。 */
-  observeOnly(seat = this.seat) {
+  /** 只推进观测状态不做神经网络推理或 WASM 追帧，供 AI 意图快速追帧与动作缓存重放使用。
+   *  仅在后续真正需要神经网络决策（act）时才惰性同步 WASM 实例，避免回退/快进缓存帧时重复重放整局。
+   *  syncTransition: 0=无变化, 1=记录本帧为结算计划起点(origin), 2=记录本帧退出结算计划(exit)。 */
+  observeOnly(seat = this.seat, syncTransition = 0) {
     if (seat !== this.seat) this.seat = seat;
     const ctx = this.ctx;
-    this.lastSyncFlag = false;
+    this.lastSyncFlag = 0;
     if (!this.history || ctx.round !== this.lastRound ||
         (ctx.frame !== this.lastFrame && ctx.frame !== this.lastFrame + 1)) {
-      this.getInstance().newRound(ctx);
       this.history = null;
-      this.settleOriginFrame = -1;
+      this.syncedHistory = null;
+      this.settleOriginFrame = syncTransition === 1 ? ctx.frame : -1;
       this.lastAction = 8;
       this.decidedFrame = -1;
       this.lastDetails = null;
-      this.instance.applied(8);
-      this.saveObservation(ctx);
+      this.saveObservation(ctx, false);
       return;
     }
     if (ctx.frame === this.lastFrame) return;
-    this.syncInstance();
-    this.instance.observe(ctx);
+    if (syncTransition === 1) this.settleOriginFrame = ctx.frame;
+    else if (syncTransition === 2) this.settleOriginFrame = -1;
     this.lastAction = 8;
     this.decidedFrame = -1;
     this.lastDetails = null;
-    this.instance.applied(8);
-    this.saveObservation(ctx);
+    this.saveObservation(ctx, false);
   }
 
   /** 引擎实际执行的动作可能被 TAS 覆盖或延迟队列改写，用它修正下一步观测。 */

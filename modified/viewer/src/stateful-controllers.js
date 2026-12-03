@@ -1,4 +1,4 @@
-import { isStatefulController } from './controllers.js?v=ux9-release-20261202';
+import { isStatefulController } from './controllers.js?v=ux9-perf-20261203';
 
 /** 单席位生命周期与 TAS 回档。上下文（种子等）由外部提供，
  *  让 R2.1 之类自带随机数的策略也能在 TAS 中复现。 */
@@ -38,10 +38,10 @@ export class StatefulControllers {
     return this.ensure(seat, controller).act(obs, mask, dodge, seat);
   }
   /** 仅推进观测器状态（用于 R2.1 / T0.5 快速追帧）；不支持时返回 false。 */
-  observeOnly(seat, controller) {
+  observeOnly(seat, controller, syncTransition = 0) {
     const inst = this.ensure(seat, controller);
     if (typeof inst.observeOnly !== 'function') return false;
-    inst.observeOnly(seat);
+    inst.observeOnly(seat, syncTransition);
     return true;
   }
   /** 某些策略（R2.1 / T0.5）需要知道引擎实际执行的动作；其他策略忽略即可。 */
@@ -52,11 +52,17 @@ export class StatefulControllers {
   lastAnalysis(seat) {
     return this.slots[seat]?.instance.lastAnalysis?.() ?? null;
   }
-  /** 返回最近一步中发生内部搜索计划切换（如 T0.5 结算计划进入/退出）的席位位掩码。 */
+  /** 返回最近一步中发生内部搜索计划切换（如 T0.5 结算计划进入/退出）的席位位掩码。
+   *  bit 0..1: 兼容标记；bit 2..3: 精确结算起点(origin)；bit 4..5: 精确结算退出(exit)。 */
   lastSyncMask() {
     let mask = 0;
     for (let seat = 0; seat < 2; seat += 1) {
-      if (this.slots[seat]?.instance.lastSyncNeeded?.()) mask |= (1 << seat);
+      const kind = this.slots[seat]?.instance.lastSyncNeeded?.() ?? 0;
+      if (kind) {
+        mask |= (1 << seat);
+        if (kind === 1) mask |= (4 << seat);
+        else if (kind === 2) mask |= (16 << seat);
+      }
     }
     return mask;
   }

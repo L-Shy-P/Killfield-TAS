@@ -247,8 +247,14 @@ test('blur cancellation discards an uncommitted chord and late keyups cannot wri
 
 function deferNextSeek(project) {
   const original = project.seekAsync.bind(project);
+  const originalStepBack = project.stepBack?.bind(project);
   let release;
-  project.seekAsync = (...args) => new Promise(resolve => { release = resolve; }).then(() => original(...args));
+  // Force async seek fallback so the test exercises frameQueue choreography during an in-flight seek.
+  project.stepBack = () => false;
+  project.seekAsync = (...args) => new Promise(resolve => { release = resolve; }).then(() => {
+    if (originalStepBack) project.stepBack = originalStepBack;
+    return original(...args);
+  });
   return () => { assert.ok(release, 'the queued seek has started'); release(); };
 }
 
@@ -288,9 +294,12 @@ test('two queued back-steps preserve the chord that was entered after both navig
   try {
     project.step([0, 0]); project.step([0, 0]); project.step([0, 0]);
     const original = project.seekAsync.bind(project);
+    const originalStepBack = project.stepBack.bind(project);
     let releaseSeek;
+    project.stepBack = () => false;
     project.seekAsync = (...args) => {
       project.seekAsync = original;
+      project.stepBack = originalStepBack;
       return new Promise(resolve => { releaseSeek = resolve; }).then(() => original(...args));
     };
     const operations = [down(','), down(','), down('ArrowUp'), down('ArrowRight'), up('ArrowUp'), up('ArrowRight')];

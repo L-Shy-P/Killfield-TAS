@@ -211,7 +211,10 @@ test('editing mid-tape with T0.5 opponent never livelocks intentCheckpoint even 
       engine.kf_set_input(game, 0, m0 & 1 ? 1 : 0, m0 & 2 ? 1 : 0, m0 & 4 ? 1 : 0, m0 & 8 ? 1 : 0, m0 & 16 ? 1 : 0, 0);
       const rec = options?.recordedActions;
       const rec1 = rec === undefined ? 255 : (rec >>> 8) & 255;
-      if (rec1 !== 255 && liveBots.observeOnly(1, 't05')) {
+      const syncTransition = rec != null
+        ? ((rec & (1 << 17)) ? 1 : ((rec & (1 << 19)) ? 2 : 0))
+        : 0;
+      if (rec1 !== 255 && liveBots.observeOnly(1, 't05', syncTransition)) {
         const a1 = r21MaskToAction(rec1);
         engine.kf_set_hybrid_action(game, 1, a1);
         liveBots.applied(1, a1);

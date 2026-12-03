@@ -657,3 +657,96 @@ test('rapid Free <-> Lock toggles preserve C1 velocity via viscous coast and cri
     globalThis.performance = origPerf;
   }
 });
+
+test('holding < steps backward 1:1 synchronously with rAF-coalesced UI updates and zero busy flicker', () => {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  let nextId = 1;
+  const rafQueue = new Map();
+  globalThis.requestAnimationFrame = (fn) => { const id = nextId++; rafQueue.set(id, fn); return id; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  try {
+    let frame = 80;
+    let fullRefreshes = 0;
+    let fastRefreshes = 0;
+    let autoSaves = 0;
+    let intentWakes = 0;
+    let renderDirtyCount = 0;
+    const busyObserved = [];
+    const wrap = { scrollTop: 1000, clientHeight: 400 };
+    const ui = Object.create(TasUI.prototype);
+    Object.assign(ui, {
+      active: true,
+      busy: false,
+      recording: false,
+      dialogOpen: false,
+      centerFollow: true,
+      timelineFollow: true,
+      frameQueue: null,
+      keyBindings: new Map(),
+      keys: [0, 0],
+      taps: [0, 0],
+      panelRoot: { contains: () => true, querySelector: () => wrap },
+      hooks: {
+        paused: () => true,
+        pause() {},
+        resetClock() {},
+        renderDirty() { renderDirtyCount++; },
+        intentWake() { intentWakes++; },
+      },
+      session: {
+        get frame() { return frame; },
+        length: 200,
+        playableLength: 200,
+        roundEnded: false,
+        stepBack() {
+          busyObserved.push(ui.busy);
+          if (frame <= 0) return false;
+          frame--;
+          return true;
+        },
+      },
+      $: () => ({ contains: () => false }),
+      focusZone: () => 'timeline',
+      clearKeyboard() {},
+      refreshFrameView() { fastRefreshes++; },
+      refresh() { fullRefreshes++; },
+      autoSave() { autoSaves++; },
+    });
+
+    const mkEvt = (repeat) => ({
+      key: ',', code: 'Comma', repeat,
+      ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+      target: wrap,
+      preventDefault() {}, stopImmediatePropagation() {},
+    });
+
+    ui.onKey(mkEvt(false));
+    assert.equal(frame, 79, 'initial < press steps back 1 frame synchronously');
+    assert.equal(fullRefreshes, 1);
+
+    // 20 rapid repeat keydowns inside a single rAF budget step back 20 frames 1:1,
+    // never set busy=true, and coalesce DOM updates to 1 pending rAF callback!
+    for (let i = 0; i < 20; i++) ui.onKey(mkEvt(true));
+    assert.equal(frame, 59, 'holding < for 1+20 keydowns steps back exactly 21 frames with zero drops');
+    assert.ok(busyObserved.every(b => b === false), 'synchronous stepBack never sets busy=true (no dropped canvas draws)');
+    assert.equal(fullRefreshes, 1, 'repeat ticks skip heavy full refresh()');
+    assert.equal(renderDirtyCount, 20, 'each repeat tick marks canvas dirty');
+    assert.equal(rafQueue.size, 1, 'multiple repeat keydowns coalesce into a single rAF DOM update');
+    assert.equal(ui._stepKeyRepeating, true, 'repeat flag suppresses speculative preview while held');
+
+    // Flushing the coalesced rAF runs exactly 1 lightweight refreshFrameView().
+    for (const [id, cb] of [...rafQueue.entries()]) { rafQueue.delete(id); cb(); }
+    assert.equal(fastRefreshes, 1, 'coalesced rAF runs exactly 1 refreshFrameView()');
+
+    // Releasing < performs one clean refresh, autoSave, and intentWake.
+    ui.onKeyUp({ key: ',', code: 'Comma' });
+    assert.equal(ui._stepKeyRepeating, false);
+    assert.equal(fullRefreshes, 2);
+    assert.equal(autoSaves, 2);
+    assert.equal(intentWakes, 2);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+});
