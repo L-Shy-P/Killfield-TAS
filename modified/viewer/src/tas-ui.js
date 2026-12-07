@@ -1,14 +1,18 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
-import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=t05-score-20261128';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=ux9-perf-20261203';
-import { mapSeed } from './tas-project.js?v=ux9-perf-20261203';
-import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=ux9-perf-20261203';
+import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261205';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261207c';
+import { mapSeed } from './tas-project.js?v=tas-release-20261207c';
+import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261207c';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=record-20261126';
 import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
-} from './tas-scoring.js?v=ux9-perf-20261203';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=ux9-perf-20261203';
+} from './tas-scoring.js?v=tas-release-20261207c';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261207c';
+import {
+  TasKeymap, KEY_ACTIONS, KEY_GROUPS, keyAction, actionName, codeLabel,
+  isBindableCode, normalizeKey,
+} from './tas-keymap.js?v=tas-release-20261207c';
 
 const SCORABLE_SOURCES = new Set([
   't10', 't08r2', 't05', 'r21', 'fable', 'prism2',
@@ -18,8 +22,48 @@ const isScorableSource = (id) => SCORABLE_SOURCES.has(id) ||
   AI_CONTROLLERS.some(c => c.id === id && c.imported && (c.stateful !== 'observer' || c.hasLogits !== false));
 const DEFAULT_ASSIST_SOURCE = 'follow';
 const ASSIST_STORAGE_KEY = 'killfield-tas-assist-v1';
+const VIEWPORT_STORAGE_PREFIX = "killfield-tas-viewport-v1:";
 const CENTER_FOLLOW_STORAGE_KEY = 'killfield-tas-center-follow-v1';
 const HOVER_TIP_DELAY_MS = 260;
+
+const escHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Whether a deck control is being replaced by a different element in the same
+ *  flex row. Such a swap must never animate its own width or translate: flex has
+ *  already placed both neighbours at their final boxes, so per-element geometry
+ *  animations fight each other and read as the buttons shoving one another.
+ *  Exported so the rule can be tested without a real layout engine. */
+export function isDeckGeometrySwap(previous, next, opts) {
+  return !!opts?.morphSwap && !!previous && previous.el !== next;
+}
+
+/** Keyframes a cross-mode swap may animate: colour only, never opacity.
+ *  Fading the middle group and the right-hand action together is what made the
+ *  two of them blink at the same time. Returns null when nothing really changed,
+ *  so a swap that only moves elements stays a clean cut. */
+export function deckSwapKeyframes(from, next, swapStyle = false) {
+  if (!swapStyle || !from?.color || !next?.color) return null;
+  const kf0 = {};
+  const kf1 = {};
+  let changed = false;
+  if (from.color !== next.color) { kf0.color = from.color; kf1.color = next.color; changed = true; }
+  if (from.bg && next.bg && from.bg !== next.bg) { kf0.backgroundColor = from.bg; kf1.backgroundColor = next.bg; changed = true; }
+  if (from.border && next.border && from.border !== next.border) { kf0.borderColor = from.border; kf1.borderColor = next.border; changed = true; }
+  return changed ? [kf0, kf1] : null;
+}
+function renderKeyComboHtml(spec) {
+  return String(spec)
+    .split(/\s+\/\s+/)
+    .map(chord => chord.split(/(?<=.)\+(?=.)/).map(k => `<kbd class="kbd-key">${escHtml(k.trim())}</kbd>`).join('<span class="kbd-plus" aria-hidden="true">+</span>'))
+    .join('<span class="kbd-sep" aria-hidden="true">/</span>');
+}
+function renderTipBodyHtml(text) {
+  const raw = String(text ?? '');
+  if (!raw.includes('[[')) return null;
+  return escHtml(raw).replace(/\[\[([^\]]+)\]\]/g, (_, spec) =>
+    `<span class="tas-tip-keys-inline">${renderKeyComboHtml(spec.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))}</span>`);
+}
+const STEP_HOLD_DELAY_MS = 240;
 
 /** Zero-reflow one-shot CSS animation trigger for timeline AI suggestions & adopt pulses. */
 function triggerOneShotAnim(el, cls, durationMs = 340) {
@@ -60,6 +104,11 @@ function saveCenterFollow(on) {
   }
 }
 
+function assistSourceId(value) {
+  const id = normalizeControllerId(value);
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) && id !== 'manual' ? id : null;
+}
+
 function loadSavedAssist() {
   const defaults = {
     enabled: true,
@@ -86,7 +135,7 @@ function loadSavedAssist() {
     };
     const sources = defaults.sources.map((fallback, seat) => {
       const rawSaved = parsed.sources?.[seat];
-      const saved = typeof rawSaved === 'string' ? normalizeControllerId(rawSaved) : rawSaved;
+      const saved = assistSourceId(rawSaved);
       // Older builds stored “follow” for both seats even before a model was chosen.
       if (typeof saved !== 'string' || !saved || (saved === 'follow' && !parsed.sourceVersion)) return fallback;
       return saved;
@@ -128,10 +177,22 @@ export const TIMELINE_ROW_HEIGHT = 27;
 // Rendering budget only. Scrolling is independent of the simulation cursor.
 export function timelineWindow(length, scrollTop, height, rowHeight = TIMELINE_ROW_HEIGHT, overscan = 10) {
   const total = length + 1;
-  const visible = Math.max(1, Math.ceil(height / rowHeight));
-  const maxFirst = Math.max(0, total - visible);
-  const first = Math.min(maxFirst, Math.max(0, Math.floor(scrollTop / rowHeight)));
-  return { start: Math.max(0, first - overscan), end: Math.min(total, first + visible + overscan), total };
+  const visible = Math.max(rowHeight, height);
+  const top = Math.min(Math.max(0, total * rowHeight - visible), Math.max(0, scrollTop));
+  const first = Math.floor(top / rowHeight);
+  const last = Math.ceil((top + visible) / rowHeight); // Include both partial edge rows.
+  return { start: Math.max(0, first - overscan), end: Math.min(total, last + overscan), total };
+}
+
+export function timelineScrubPosition(top, height, total, playable, frame, H = TIMELINE_ROW_HEIGHT) {
+  const visible = Math.max(H, height);
+  const maxScroll = Math.max(0, total * H - visible);
+  const center = Math.max(0, Math.floor((visible - H) / 2));
+  if (!maxScroll) return { frame, y: Math.max(0, Math.min(visible - H, frame * H)) };
+  const tail = Math.max(1, visible - H - center);
+  const y = top < center ? top : center + tail * Math.max(0, Math.min(1, (top - (maxScroll - tail)) / tail));
+  const visual = top <= 1 ? 0 : top >= maxScroll - 1 ? playable : Math.min(playable, (top + y) / H);
+  return { frame: visual, y };
 }
 const ACTIONS = [
   { bit: 1, glyph: '↑', zh: '前进', en: 'Forward' },
@@ -140,10 +201,17 @@ const ACTIONS = [
   { bit: 8, glyph: '→', zh: '右转', en: 'Turn right' },
   { bit: 16, glyph: '●', zh: '开火', en: 'Fire' },
 ];
-const KEY_BITS = { w: 1, s: 2, a: 4, d: 8, arrowup: 1, arrowdown: 2, arrowleft: 4, arrowright: 8, ' ': 16 };
 const sessionRecordedHybrid = (config, seat, mask) => seat === 0
   && config.ranked?.opponent === 'hybrid' && (mask & TAS_OVERRIDE_BIT) && !(mask & TAS_RANKED_EDIT_BIT);
-const CODE_BITS = { KeyW: 1, KeyS: 2, KeyA: 4, KeyD: 8, ArrowUp: 1, ArrowDown: 2, ArrowLeft: 4, ArrowRight: 8, Space: 16 };
+const NUMPAD_MOVE_MASK = {
+  Numpad1: 6, Numpad2: 2, Numpad3: 10,
+  Numpad4: 4, Numpad5: 0, Numpad6: 8,
+  Numpad7: 5, Numpad8: 1, Numpad9: 9,
+};
+const NUMPAD_ALL_CODES = new Set([
+  ...Object.keys(NUMPAD_MOVE_MASK),
+  'NumpadAdd', 'NumpadSubtract', 'NumpadMultiply', 'NumpadDivide', 'NumpadDecimal', 'NumpadEnter',
+]);
 const CODE_SHORTCUT = {
   KeyZ: 'z', KeyY: 'y', KeyG: 'g', KeyF: 'f', KeyQ: 'q', KeyE: 'e', KeyJ: 'j', KeyX: 'x', KeyI: 'i',
   Tab: 'tab', Slash: '/', Space: ' ', Comma: ',', Period: '.',
@@ -260,7 +328,23 @@ export class TasUI {
     // press, independent of what the recorded tape actually does.
     // enabled=false freezes the last computed intent; render=false only hides.
     this.assist = loadSavedAssist();
+    const diskSources = hooks.assistSources;
+    if (Array.isArray(diskSources)) {
+      for (const seat of [0, 1]) {
+        const saved = assistSourceId(diskSources[seat]);
+        if (saved) this.assist.sources[seat] = saved;
+        else if (this.assist.sources[seat] !== DEFAULT_ASSIST_SOURCE) {
+          // Migrate an existing browser choice on the first launcher run.
+          hooks.persistAssistSource?.(seat, this.assist.sources[seat]);
+        }
+      }
+      saveAssistPrefs(this.assist);
+    }
     this.keyBindings = new Map();
+    // User-rebindable keys. Defaults reproduce the shipped layout exactly, so
+    // an untouched keymap behaves identically to the hard-coded version.
+    this.keymap = hooks.keymap ?? new TasKeymap();
+    this._keymapRebinding = null;
     this.frameChord = null;
     this.mousePad = null;
     this.autoAdvance = true;
@@ -285,6 +369,8 @@ export class TasUI {
     this.build();
     this.$('tas-help').addEventListener('click', () => this.run(() => {
       this.stopRecording();
+      this.hideEvalPopover?.(true);
+      this.mountKeySettings(this.$('tas-keys-host'));
       this.$('tas-help-dialog').showModal();
       this.dialogOpen = true;
     }));
@@ -292,7 +378,12 @@ export class TasUI {
     window.addEventListener('keyup', (event) => this.onKeyUp(event), true);
     window.addEventListener('pointerdown', event => this.onPointerDown(event), true);
     window.addEventListener('focusin', event => this.onFocusIn(event));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { this.finishStepHold(); this.finishMiddleTimelineScroll(false); }
+    });
     window.addEventListener('blur', () => {
+      this.finishStepHold();
+      this.finishMiddleTimelineScroll(false);
       if (this.active && (this.recording || this.recordingPending)) this.stopRecording();
       else {
         const previewing = this.frameChord || this.keyBindings.size > 0;
@@ -334,22 +425,22 @@ export class TasUI {
         disabled: tas === false,
       }))];
     this.configRoot.innerHTML = `
-      ${pickerMarkup({ id: 'tas-controller-0', label: w.red, options, value: controllers[0], theme: 'red' })}
+      ${pickerMarkup({ id: 'tas-controller-0', label: this.seatRoleName(0), options, value: controllers[0], theme: this.seatRole(0) })}
       <span class="versus">vs</span>
-      ${pickerMarkup({ id: 'tas-controller-1', label: w.black, options, value: controllers[1], theme: 'black' })}`;
+      ${pickerMarkup({ id: 'tas-controller-1', label: this.seatRoleName(1), options, value: controllers[1], theme: this.seatRole(1) })}`;
     const zh = this.language === 'zh';
     this.configRoot.querySelectorAll('select').forEach((select, seat) => {
       select.value = controllers[seat];
       const picker = select.closest('[data-theme-picker]');
       if (picker) {
         picker.removeAttribute?.('title');
-        picker.dataset.tipHead = zh ? `切换${seat === 0 ? w.red : w.black}操作方` : `Switch ${seat === 0 ? w.red : w.black} controller`;
+        picker.dataset.tipHead = zh ? `切换${this.seatRoleName(seat)}操作方` : `Switch ${this.seatRoleName(seat)} controller`;
         picker.dataset.tipBody = zh ? '从当前帧切换此阵营的输入来源（玩家或 AI）' : 'Switch this seat controller starting from the current frame';
       }
     });
     const speedOptions = ['¼×', '½×', '1×', '2×', '4×'].map((label, index) => ({ value: [0.25, 0.5, 1, 2, 4][index], label }));
     const tip = (button, label, keys = '') =>
-      `<span class="tas-hint">${button}<span class="tas-tooltip" aria-hidden="true">${label}${keys ? `<kbd>${keys}</kbd>` : ''}</span></span>`;
+      `<span class="tas-hint">${button}<span class="tas-tooltip" aria-hidden="true"><span>${escHtml(label)}</span>${keys ? `<span class="tas-tip-keys">${renderKeyComboHtml(keys)}</span>` : ''}</span></span>`;
     const assistSources = [
       { value: 'follow', label: zh ? '跟随当前 AI（玩家用 Hybrid）' : 'Follow seat AI (Hybrid for player)' },
       { value: 'off', label: zh ? '关闭' : 'Off' },
@@ -373,33 +464,42 @@ export class TasUI {
       <div class="tas-global-controls">
         <div class="tas-button-group tas-project-playback" role="group" aria-label="${projectPlayback}">
           ${tip(`<button id="tas-map-prev" type="button" aria-label="${prevMap}" aria-keyshortcuts="Q">‹</button>`, prevMap, 'Q')}
-          ${tip(`<button id="tas-global-play" class="tas-play-button" type="button" aria-label="${projectPlayback}" aria-keyshortcuts="Space">▶</button>`, projectPlayback, space)}
+          ${tip(`<button id="tas-global-play" class="tas-play-button" type="button" aria-label="${projectPlayback}" aria-keyshortcuts="G Space NumpadSubtract">▶</button>`, projectPlayback, zh ? 'G / 小键盘 -' : 'G / Num -')}
           ${tip(`<button id="tas-map-next" type="button" aria-label="${nextMap}" aria-keyshortcuts="E">›</button>`, nextMap, 'E')}
         </div>
-        <div id="tas-global-track" class="tas-global-track"><div class="tas-global-rail" aria-hidden="true"><span class="tas-global-fill"></span></div><input id="tas-global-range" data-tas-zone="global" type="range" min="0" max="0" value="0" step="1"><div class="tas-global-ticks" id="tas-global-ticks" aria-hidden="true"></div></div>
+        <div id="tas-global-track" class="tas-global-track tas-scrub-track"><div class="tas-global-rail" aria-hidden="true"><span class="tas-global-fill"></span></div><div class="tas-scrub-thumb-layer" aria-hidden="true"><span class="tas-scrub-thumb-pos"><span class="tas-scrub-thumb"></span></span></div><input id="tas-global-range" data-tas-zone="global" type="range" min="0" max="0" value="0" step="1"><div class="tas-global-ticks" id="tas-global-ticks" aria-hidden="true"></div></div>
         <div id="tas-game-controls" class="tas-game-controls"></div></div>`;
     const shortcuts = [
       [zh ? '逐帧编辑' : 'Frame editing', [
         [[['↑ ↓ ← →'], ['W A S D']], zh ? '切换本帧动作' : 'Toggle frame actions'],
         [[[space]], zh ? '切换本帧射击' : 'Toggle fire on this frame'],
         [[['Del'], ['Backspace']], zh ? '清空本帧当前方输入' : 'Clear current side on this frame'],
-        [[['/']], zh ? '切换自动步进' : 'Toggle auto-step'],
-        [[['<'], ['>']], zh ? '上一帧 / 下一帧' : 'Previous / next frame'],
-        [[[zh ? '滚轮' : 'Wheel']], zh ? '居中模式下滚动时间轴直接切帧；在控制条上逐帧' : 'Scroll timeline to select frame (Center); step over controls'],
+        [[['Ctrl', 'Del'], ['Ctrl', 'Backspace']], zh ? '删除从此帧起后续帧（保留灰色残影）' : 'Trim frames from here (keep grey ghost trail)'],
+        [[['/']], zh ? '切换自动步进（开启时按住 Shift 操作不步进）' : 'Toggle auto-step (hold Shift to stay on frame)'],
+        [[['<'], ['>']], zh ? '上一帧 / 下一帧（末尾写空帧，局末进下一局）' : 'Prev / next frame (appends idle at tail, next round at end)'],
+        [[[zh ? '滚轮' : 'Wheel']], zh ? '锁定模式滚轮切帧，控制条上逐帧微调' : 'Wheel steps frames in Lock mode or over controls'],
         [[['X']], zh ? '切换编辑方' : 'Switch editing side'],
-        [[['Tab']], zh ? '采纳当前帧 AI 意图（兼容 I）' : 'Apply AI intent (I also works)'],
-        [[['Shift', 'I']], zh ? '显示 / 隐藏 AI 意图' : 'Show / hide AI intent'],
+        [[['Tab'], ['Enter'], ['I']], zh ? '采纳当前帧 AI 建议' : 'Apply current AI suggestion'],
+        [[['Shift', 'Enter']], zh ? '采纳灰色残影原操作（无残影时原地采纳 AI）' : 'Adopt grey ghost action (or AI in place)'],
+        [[['Shift', 'I']], zh ? '显示 / 隐藏操作辅助' : 'Show / hide operation assist'],
       ]],
       [zh ? '录制与播放' : 'Recording and playback', [
         [[['J']], zh ? '开始 / 停止实时录制' : 'Start / stop live recording'],
-        [[['G']], zh ? '播放 / 暂停本局' : 'Play / pause this round'],
+        [[['G']], zh ? '播放 / 暂停整个工程' : 'Play / pause entire project'],
         [[['F']], zh ? '全屏 / 退出全屏' : 'Toggle fullscreen'],
-        [[[space]], zh ? '实时录制时射击，全屏或全局进度条上播放 / 暂停整场' : 'Fire while recording, play / pause the project in fullscreen or on the project timeline'],
+        [[[space]], zh ? '录制时射击；全屏或全局条上播放整场' : 'Fire while recording; play project in fullscreen or on global bar'],
         [[['Q'], ['E']], zh ? '上一张 / 下一张地图' : 'Previous / next map'],
-        [[['Ctrl', 'Z'], ['Ctrl', 'Y']], zh ? '撤销 / 重做' : 'Undo / redo'],
+        [[['Ctrl', 'Z'], ['Ctrl', 'Y']], zh ? '撤销 / 重做（支持连按与长按）' : 'Undo / redo (tap rapidly or hold)'],
       ]],
+      [zh ? '小键盘一体化（全功能单手操控）' : 'Numpad all-in-one controls', [
+        [[[zh ? '小键盘 1–9' : 'Num 1–9']], zh ? '9 宫格直选方向（5 为无操作，如 9=↑→）' : '9-way grid move (5 = idle, e.g. 9 = ↑→)'],
+        [[[zh ? '小键盘 +' : 'Num +']], zh ? '切换 / 组合射击（可与方向同时按下）' : 'Toggle / chord fire (hold with direction)'],
+        [[[zh ? '小键盘 /' : 'Num /'], [zh ? '小键盘 *' : 'Num *']], zh ? '上一帧 / 下一帧（支持长按）' : 'Prev / next frame (hold to step)'],
+        [[[zh ? '小键盘 .' : 'Num .']], zh ? '空操作跳过本帧 / 前进一帧' : 'Skip with idle frame / step next'],
+        [[[zh ? '小键盘 -' : 'Num -']], zh ? '播放 / 暂停整个工程' : 'Play / pause entire project'],
+        [[[zh ? '小键盘 回车' : 'Num Enter']], zh ? '采纳当前帧 AI 建议' : 'Apply current AI suggestion'],
+      ], 'full'],
     ];
-    const escHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const renderShortcutKeys = (spec) => spec
       .map(chord => chord.map(k => `<kbd class="kbd-key">${escHtml(k)}</kbd>`).join('<span class="kbd-plus" aria-hidden="true">+</span>'))
       .join('<span class="kbd-sep" aria-hidden="true">/</span>');
@@ -415,21 +515,21 @@ export class TasUI {
       <div class="tas-record-controls" role="group" aria-label="${zh ? '录制方式与设置' : 'Recording modes and options'}">
         <div class="tas-choice tas-segmented" role="group" aria-label="${w.recordMode}">
           <button type="button" data-capture-mode="frame" data-tip-head="${zh ? '逐帧录制' : 'Frame editing'}" data-tip-body="${zh ? '暂停状态下按方向键逐帧精调输入' : 'Edit inputs frame-by-frame while paused'}">${zh ? '逐帧' : 'Frame'}</button>
-          <button type="button" data-capture-mode="live" data-tip-head="${zh ? '实时录制' : 'Live recording'}" data-tip-body="${zh ? '按实际流速边操作边写入时间轴（J 开始/停止）' : 'Record live gameplay to the timeline (J to toggle)'}">${zh ? '实时' : 'Live'}</button>
+          <button type="button" data-capture-mode="live" data-tip-head="${zh ? '实时录制' : 'Live recording'}" data-tip-keys="J" data-tip-body="${zh ? '按实际流速边操作边写入时间轴' : 'Record live gameplay to the timeline'}">${zh ? '实时' : 'Live'}</button>
         </div>
         <div class="tas-record-options" id="tas-frame-options">
           <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '逐帧输入方式' : 'Frame input mode'}">
-            <button type="button" data-frame-write="toggle" data-tip-head="${zh ? '切换按键' : 'Toggle inputs'}" data-tip-body="${zh ? '在已有按键上单独开关某个键，不覆盖其他键' : 'Toggle individual keys on top of existing frame inputs'}">${zh ? '切换按键' : 'Toggle'}</button>
-            <button type="button" data-frame-write="overwrite" data-tip-head="${zh ? '覆盖本帧' : 'Replace frame'}" data-tip-body="${zh ? '键盘组合键整帧替换当前方输入；Del/Backspace 清空' : 'Keyboard chords replace the whole frame; Del/Backspace clears'}">${zh ? '覆盖本帧' : 'Replace'}</button>
+            <button type="button" data-frame-write="toggle" data-tip-head="${zh ? '切换按键' : 'Toggle inputs'}" data-tip-body="${zh ? '在已有按键上开关单个键，不覆盖其他键；按住 [[Shift]] 操作结束后留在当前帧' : 'Toggle individual keys on top of existing inputs; hold [[Shift]] to stay on the current frame'}">${zh ? '切换按键' : 'Toggle'}</button>
+            <button type="button" data-frame-write="overwrite" data-tip-head="${zh ? '覆盖本帧' : 'Replace frame'}" data-tip-body="${zh ? '键盘组合整帧替换当前方输入，[[Del / Backspace]] 清空；按住 [[Shift]] 操作结束后留在当前帧' : 'Keyboard chords replace the whole frame; [[Del / Backspace]] clears; hold [[Shift]] to stay on frame'}">${zh ? '覆盖本帧' : 'Replace'}</button>
           </div>
-          <button id="tas-auto-advance" type="button" aria-keyshortcuts="/" aria-pressed="${this.autoAdvance !== false}" data-tip-head="${autoStep} (/)" data-tip-body="${zh ? '开启后每次写入输入自动前进到下一帧' : 'Automatically step forward after each frame input'}">${autoStep} <span id="tas-auto-state"></span></button>
+          <button id="tas-auto-advance" type="button" aria-keyshortcuts="/" aria-pressed="${this.autoAdvance !== false}" data-tip-head="${autoStep}" data-tip-keys="/" data-tip-body="${zh ? '开启后，键盘写入新帧与已录帧均自动前进到下一帧；按住 [[Shift]] 操作结束后不步进' : 'Auto-step forward after keyboard input on both new and recorded frames; hold [[Shift]] to stay in place'}">${autoStep} <span id="tas-auto-state"></span></button>
         </div>
         <div class="tas-record-options" id="tas-live-options" hidden>
           <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '实时写入方式' : 'Live recording write mode'}">
             <button type="button" data-live-write="append" data-tip-head="${w.appendOnly}" data-tip-body="${zh ? '跳到末尾继续追加新帧，不覆盖旧内容' : 'Jump to the end and append new frames'}">${w.appendOnly}</button>
             <button type="button" data-live-write="overwrite" data-tip-head="${w.overwrite}" data-tip-body="${zh ? '从当前帧开始直接覆盖写入后续输入' : 'Overwrite inputs starting from the current frame'}">${w.overwrite}</button>
           </div>
-          <button id="tas-record" class="tas-record-button" type="button" aria-keyshortcuts="J" aria-pressed="false" data-tip-head="${zh ? '开始 / 停止实时录制 (J)' : 'Start / stop live recording (J)'}" data-tip-body="${zh ? '实时录制时用方向键/WASD操作，空格开火，J 停止' : 'Use arrows/WASD to drive, Space to fire, J to stop'}">${zh ? '录制' : 'Record'}</button>
+          <button id="tas-record" class="tas-record-button" type="button" aria-keyshortcuts="J" aria-pressed="false" data-tip-head="${zh ? '开始 / 停止实时录制' : 'Start / stop live recording'}" data-tip-keys="J" data-tip-body="${zh ? '[[↑ ↓ ← → / W A S D]] 移动，[[空格]] 开火，再按 [[J]] 停止' : '[[↑ ↓ ← → / W A S D]] move, [[Space]] fire, [[J]] stop'}">${zh ? '录制' : 'Record'}</button>
         </div>
       </div>`;
     const moveMatrixCells = MOVE_GRID_ORDER.map((moveIndex) => {
@@ -462,6 +562,7 @@ export class TasUI {
             <p id="tas-project-path"></p>
             <button id="tas-project-reveal" type="button" class="tas-project-reveal" hidden data-tip-head="${zh ? '打开项目所在文件夹' : 'Open project folder'}" data-tip-body="${zh ? '在系统资源管理器中定位当前工程文件' : 'Reveal project folder in file manager'}">${folderIcon}<span>${zh ? '打开位置' : 'Open folder'}</span></button>
           </div>
+          <p id="tas-project-browser-note" class="tas-project-browser-note" hidden></p>
         </div>
         <button id="tas-project-list-toggle" type="button" class="tas-project-list-toggle" hidden></button>
         <div id="tas-project-list" class="tas-project-list" aria-label="${zh ? '本地工程' : 'Local projects'}"></div>
@@ -513,7 +614,7 @@ export class TasUI {
           <div class="tas-assist-switches">
             <label class="tas-switch"><input id="tas-assist-enabled" type="checkbox"${this.assist.enabled ? ' checked' : ''}><span class="tas-switch-track" aria-hidden="true"></span><span>${zh ? '实时计算' : 'Live compute'}</span></label>
             <label class="tas-switch"><input id="tas-assist-render" type="checkbox"${this.assist.render ? ' checked' : ''}><span class="tas-switch-track" aria-hidden="true"></span><span>${zh ? '显示辅助' : 'Show assist'}</span></label>
-            <label class="tas-switch" data-tip-head="${zh ? '权重评分' : 'Weight scoring'}" data-tip-body="${zh ? '开启后显示 9 档走位分级、独立射击分数与局势复盘统计；关闭则仅展示推荐按键' : 'Show 9-tier move grades, separate fire scores & review stats; off shows recommended keys only'}"><input id="tas-assist-score" type="checkbox"${this.assist.surfaces?.score !== false ? ' checked' : ''}><span class="tas-switch-track" aria-hidden="true"></span><span>${zh ? '权重评分' : 'Scores'}</span></label>
+            <label class="tas-switch" data-tip-head="${zh ? '权重评分' : 'Weight scoring'}" data-tip-body="${zh ? '开启后显示 9 档走位分级、独立射击评分与复盘统计\n关闭后仅展示推荐按键' : 'Show 9-tier move grades, separate fire scores & review stats\nTurn off to show recommended keys only'}"><input id="tas-assist-score" type="checkbox"${this.assist.surfaces?.score !== false ? ' checked' : ''}><span class="tas-switch-track" aria-hidden="true"></span><span>${zh ? '权重评分' : 'Scores'}</span></label>
             <button id="tas-assist-recalc" type="button" class="tas-assist-recalc">${zh ? '重新计算' : 'Recalculate'}</button>
           </div>
           <div class="tas-assist-row">
@@ -527,7 +628,7 @@ export class TasUI {
             <span class="tas-assist-field-label">${zh ? '建议模式' : 'Advice'}</span>
             <div class="tas-assist-scope" role="group" aria-label="${zh ? '建议模式' : 'Advice mode'}">
               <button type="button" data-assist-mode="frame" aria-pressed="${String((this.assist.mode ?? 'frame') === 'frame')}" data-tip-head="${zh ? '逐帧评价' : 'Per-frame'}" data-tip-body="${zh ? '每一帧独立基于已录制的真实状态给出建议与评分' : 'Evaluate every frame independently against the recorded state'}">${zh ? '逐帧评价' : 'Per-frame'}</button>
-              <button type="button" data-assist-mode="rollout" aria-pressed="${String(this.assist.mode === 'rollout')}" data-tip-head="${zh ? '连续建议' : 'Continuous rollout'}" data-tip-body="${zh ? '从起点起按 AI 自己的推荐动作向下连续推演；逐帧按 Tab 采纳不会清空后续预测' : 'Roll AI recommendations continuously forward; pressing Tab preserves precomputed future frames'}">${zh ? '连续建议' : 'Continuous'}</button>
+              <button type="button" data-assist-mode="rollout" aria-pressed="${String(this.assist.mode === 'rollout')}" data-tip-head="${zh ? '连续建议' : 'Continuous rollout'}" data-tip-body="${zh ? '按 AI 推荐动作向下连续推演\n逐帧按 [[Tab]] 采纳不会清空后续预测' : 'Roll AI recommendations continuously forward\nPressing [[Tab]] preserves precomputed future frames'}">${zh ? '连续建议' : 'Continuous'}</button>
             </div>
           </div>
           <div class="tas-collapse-box tas-rollout-collapse" id="tas-rollout-row" data-collapsed="${this.assist.mode === 'rollout' ? '0' : '1'}">
@@ -555,10 +656,10 @@ export class TasUI {
             ${[0, 1].map(seat => `
               <div class="tas-assist-source-card">
                 <div class="tas-assist-source-head">
-                  <span class="tas-assist-seat-tag ${seat === 0 ? 'tas-red' : ''}">${seat === 0 ? w.red : w.black}</span>
+                  <span class="tas-assist-seat-tag${this.isRedSeat(seat) ? ' tas-red' : ''}" data-seat-role-tag="${seat}">${this.seatRoleName(seat)}</span>
                   <span id="tas-assist-effective-${seat}" class="tas-assist-effective"></span>
                 </div>
-                ${pickerMarkup({ id: `tas-assist-source-${seat}`, label: '', compact: true, value: this.assist.sources[seat], options: assistSources, theme: seat === 0 ? 'red' : 'black' })}
+                ${pickerMarkup({ id: `tas-assist-source-${seat}`, label: '', compact: true, value: this.assist.sources[seat], options: assistSources, theme: this.seatRole(seat) })}
               </div>
             `).join('')}
           </div>
@@ -577,7 +678,7 @@ export class TasUI {
               </div>
             </div>
           </div>
-          <p class="tas-note">${zh ? '按 Tab 一键采纳建议（开启自动步进后可连续按 Tab 顺延采纳），Shift+I 快速显隐。设置自动保存。' : 'Press Tab to adopt advice (with Auto-step on, tap Tab continuously), Shift+I to toggle visibility. Preferences save automatically.'}</p>
+          <p class="tas-note">${zh ? `按 ${renderKeyComboHtml('Tab')} 一键采纳建议（开启自动步进可连按顺延），${renderKeyComboHtml('Shift+I')} 快速显隐，设置自动保存。` : `Press ${renderKeyComboHtml('Tab')} to adopt advice (tap continuously with Auto-step on), ${renderKeyComboHtml('Shift+I')} to toggle visibility.`}</p>
         </section>
       </dialog>
       <dialog id="tas-new-dialog" class="tas-dialog tas-project-dialog" aria-labelledby="tas-new-title">
@@ -613,11 +714,11 @@ export class TasUI {
       <section class="tas-deck-card" data-tas-zone="timeline">
         <div class="tas-deck-header">
           <div class="tas-deck-header-left">
-            <button id="tas-deck-toggle" type="button" class="tas-disclosure" aria-expanded="${this.deckOpen !== false}" aria-controls="tas-tactical-deck" data-tip-head="${zh ? '展开 / 收起当前帧评价' : 'Show / hide current-frame evaluation'}" data-tip-body="${zh ? '查看当前帧的走位、射击评分与建议操作。' : 'See ratings for movement and fire, and the suggested input for this frame.'}">${zh ? '评价' : 'Eval'}</button>
-            <div class="tas-deck-eval-picker" data-tip-head="${zh ? '一键切换评价 AI' : 'Switch evaluating AI'}" data-tip-body="${zh ? '直接为当前编辑方选择提供走位/射击评分与意图的 AI' : 'Pick the AI that scores & guides the active side in one click'}">
+            <button id="tas-deck-toggle" type="button" class="tas-disclosure" aria-expanded="${this.deckOpen !== false}" aria-controls="tas-tactical-deck" data-tip-head="${zh ? '展开 / 收起当前帧评价' : 'Show / hide current-frame evaluation'}" data-tip-body="${zh ? '查看当前帧的走位、射击评分与建议操作' : 'See movement & fire ratings and suggested input'}">${zh ? '评价' : 'Eval'}</button>
+            <div class="tas-deck-eval-picker" data-tip-head="${zh ? '一键切换评价 AI' : 'Switch evaluating AI'}" data-tip-body="${zh ? '为当前编辑方切换走位、射击评分与建议来源' : 'Pick the AI that scores & guides the active side'}">
               ${pickerMarkup({ id: 'tas-deck-eval-source', label: zh ? '评价' : 'Eval', compact: true, value: this.assist.sources[this.editSeat === 1 ? 1 : 0] ?? DEFAULT_ASSIST_SOURCE, options: evalQuickSources })}
             </div>
-            <button id="tas-assist-open" class="tas-assist-btn tas-icon-text-btn" type="button" aria-haspopup="dialog" aria-controls="tas-assist-dialog" data-tip-head="${zh ? '操作辅助设置 (Shift+I 显隐)' : 'Operation assist settings (Shift+I toggle)'}" data-tip-body="${zh ? '配置逐帧/连续建议、权重评分、显示位置与双方来源' : 'Configure per-frame/rollout advice, scoring, surfaces & seat sources'}">${assistIcon}<span>${zh ? '操作辅助' : 'Assist'}</span></button>
+            <button id="tas-assist-open" class="tas-assist-btn tas-icon-text-btn" type="button" aria-haspopup="dialog" aria-controls="tas-assist-dialog" data-tip-head="${zh ? '操作辅助设置' : 'Operation assist settings'}" data-tip-keys="Shift+I" data-tip-body="${zh ? '配置建议模式、权重评分、显示位置与双方来源' : 'Configure advice mode, scoring, surfaces & seat sources'}">${assistIcon}<span>${zh ? '操作辅助' : 'Assist'}</span></button>
           </div>
           <div class="tas-deck-header-mid">
             ${recordingControls}
@@ -625,65 +726,91 @@ export class TasUI {
           <div class="tas-deck-header-right">
             <button id="tas-override" type="button" class="tas-resume-ai" hidden data-tip-head="${w.resumeAi}" data-tip-body="${zh ? '取消当前帧人工接管，交还给原 AI 控制' : 'Release manual override and return this frame to AI'}"></button>
             <div class="tas-seat-select tas-segmented tas-button-group" role="group" aria-label="${zh ? '编辑方' : 'Editing seat'}">
-              ${[w.red, w.black].map((name, seat) => `<button type="button" data-seat-select="${seat}" aria-keyshortcuts="X" aria-pressed="false" data-tip-head="${editSide} (X)" data-tip-body="${zh ? `切换下方操作面板与键盘编辑目标为${name}` : `Edit and inspect ${name} in the deck and timeline`}">${name}</button>`).join('')}
+              ${[0, 1].map(seat => {
+                const name = this.seatRoleName(seat);
+                return `<button type="button" data-seat-select="${seat}" data-seat-role="${this.seatRole(seat)}" aria-keyshortcuts="X" aria-pressed="false" data-tip-head="${editSide}" data-tip-keys="X" data-tip-body="${zh ? `切换操作面板与键盘编辑目标为${name}` : `Edit and inspect ${name} in the deck and timeline`}">${name}</button>`;
+              }).join('')}
             </div>
           </div>
         </div>
         <div id="tas-deck-collapse" class="tas-collapse-box tas-deck-collapse" data-collapsed="${this.deckOpen === false ? '1' : '0'}">
           <div class="tas-collapse-inner">
-            <div id="tas-tactical-deck" class="tas-tactical-deck tas-keypad" aria-label="${zh ? '当前帧走位与射击操作面板' : 'Current frame movement & fire panel'}">
-              <div class="tas-move-panel">
-                <div class="tas-tactical-subhead">
-                  <span class="tas-tactical-caption">${zh ? '走位' : 'Move'}</span>
-                  <span id="tas-move-summary" class="tas-tactical-pill"></span>
-                </div>
-                <div id="tas-move-matrix" class="tas-move-matrix" role="group" aria-label="${zh ? '9 种位移与旋转组合' : '9 movement and turn combinations'}">${moveMatrixCells}</div>
-              </div>
-              <div class="tas-fire-column">
-                <div class="tas-fire-block">
+            <div class="tas-deck-surface">
+              <div id="tas-tactical-deck" class="tas-tactical-deck tas-keypad" aria-label="${zh ? '当前帧走位与射击操作面板' : 'Current frame movement & fire panel'}">
+                <div class="tas-move-panel">
                   <div class="tas-tactical-subhead">
-                    <span class="tas-tactical-caption">${zh ? '射击' : 'Fire'}</span>
-                    <span id="tas-fire-badge" class="tas-tactical-pill"></span>
+                    <span class="tas-tactical-caption">${zh ? '走位' : 'Move'}</span>
+                    <span id="tas-move-summary" class="tas-tactical-pill"></span>
                   </div>
-                  <div id="tas-fire-pair" class="tas-fire-pair" role="group" aria-label="${zh ? '射击状态选择' : 'Fire state'}">
-                    <button id="tas-fire-off" type="button" class="tas-fire-choice" data-fire-choice="0" aria-pressed="true">
-                      <span class="tas-fire-choice-name">${zh ? '停火' : 'Hold'}</span>
-                      <span class="tas-fire-choice-meta"><em id="tas-fire-off-word"></em><b id="tas-fire-off-score"></b></span>
-                    </button>
-                    <button id="tas-fire-on" type="button" class="tas-fire-choice" data-fire-choice="1" aria-keyshortcuts="Space" aria-pressed="false">
-                      <span class="tas-fire-choice-name">${zh ? '开火' : 'Fire'}</span>
-                      <span class="tas-fire-choice-meta"><em id="tas-fire-on-word"></em><b id="tas-fire-on-score"></b></span>
-                    </button>
+                  <div id="tas-move-matrix" class="tas-move-matrix" role="group" aria-label="${zh ? '9 种位移与旋转组合' : '9 movement and turn combinations'}">${moveMatrixCells}</div>
+                </div>
+                <div class="tas-fire-column">
+                  <div class="tas-fire-block">
+                    <div class="tas-tactical-subhead">
+                      <span class="tas-tactical-caption">${zh ? '射击' : 'Fire'}</span>
+                      <span id="tas-fire-badge" class="tas-tactical-pill"></span>
+                    </div>
+                    <div id="tas-fire-pair" class="tas-fire-pair" role="group" aria-label="${zh ? '射击状态选择' : 'Fire state'}">
+                      <button id="tas-fire-off" type="button" class="tas-fire-choice" data-fire-choice="0" aria-pressed="true">
+                        <span class="tas-fire-choice-name">${zh ? '停火' : 'Hold'}</span>
+                        <span class="tas-fire-choice-meta"><em id="tas-fire-off-word"></em><b id="tas-fire-off-score"></b></span>
+                      </button>
+                      <button id="tas-fire-on" type="button" class="tas-fire-choice" data-fire-choice="1" aria-keyshortcuts="Space" aria-pressed="false">
+                        <span class="tas-fire-choice-name">${zh ? '开火' : 'Fire'}</span>
+                        <span class="tas-fire-choice-meta"><em id="tas-fire-on-word"></em><b id="tas-fire-on-score"></b></span>
+                      </button>
+                    </div>
+                    <div id="tas-fire-meter" class="tas-fire-meter" data-empty="1">
+                      <span id="tas-fire-prob-label"></span>
+                      <div class="tas-fire-bar"><i id="tas-fire-bar-fill"></i></div>
+                    </div>
                   </div>
-                  <div id="tas-fire-meter" class="tas-fire-meter" data-empty="1">
-                    <span id="tas-fire-prob-label"></span>
-                    <div class="tas-fire-bar"><i id="tas-fire-bar-fill"></i></div>
+                  <div class="tas-verdict-block">
+                    <div class="tas-verdict-strip">
+                      <div id="tas-tactical-detail" class="tas-tactical-detail"></div>
+                      <button id="tas-pad-intent" type="button" class="tas-assist-badge tas-verdict-apply" hidden></button>
+                    </div>
+                    <div id="tas-review-win" class="tas-review-win" data-empty="1">
+                      <span id="tas-review-win-label">${zh ? '胜率' : 'Win'}</span>
+                      <span class="tas-win-meter" aria-hidden="true"><i id="tas-review-win-fill"></i></span>
+                      <b id="tas-review-win-delta" class="tas-win-delta" data-sign="zero">—</b>
+                      <b id="tas-review-win-pct" class="tas-percent-number">--%</b>
+                    </div>
                   </div>
                 </div>
-                <div class="tas-verdict-strip">
-                  <div id="tas-tactical-detail" class="tas-tactical-detail"></div>
-                  <button id="tas-pad-intent" type="button" class="tas-assist-badge tas-verdict-apply" hidden></button>
-                </div>
+              </div>
+              <div id="tas-review-bar" class="tas-review-bar" hidden>
+                <span id="tas-review-summary" class="tas-review-summary"></span>
               </div>
             </div>
           </div>
         </div>
       </section>
-      <div id="tas-eval-popover" class="tas-eval-popover" role="tooltip" aria-hidden="true">
-        <strong id="tas-eval-pop-head"></strong>
+      <div id="tas-eval-popover" class="tas-eval-popover" popover="manual" role="tooltip" aria-hidden="true">
+        <div class="tas-eval-pop-title">
+          <strong id="tas-eval-pop-head"></strong>
+          <span id="tas-eval-pop-keys" class="tas-tip-keys" hidden></span>
+        </div>
         <span id="tas-eval-pop-body"></span>
       </div>
       <div class="tas-round-info" data-tas-zone="timeline">
-        <button id="tas-transport-toggle" class="tas-disclosure" type="button" aria-expanded="${!!this.transportOpen}" aria-controls="tas-transport-drawer" data-tip-head="${zh ? '展开 / 收起播放与跳帧工具' : 'Expand / collapse playback & jump tools'}" data-tip-body="${zh ? '展开本局播放、指定跳帧与倍速控件（快捷键 G / < / >）' : 'Toggle round playback, jump-to-frame & speed controls (G / < / >)'}">${zh ? '播放' : 'Play'}</button>
+        <button id="tas-transport-toggle" class="tas-disclosure" type="button" aria-expanded="${!!this.transportOpen}" aria-controls="tas-transport-drawer" data-tip-head="${zh ? '展开 / 收起播放与跳帧工具' : 'Expand / collapse playback & jump tools'}" data-tip-keys="G / < / >" data-tip-body="${zh ? '展开本局播放、指定跳帧与倍速控件' : 'Toggle round playback, jump-to-frame & speed controls'}">${zh ? '播放' : 'Play'}</button>
         <div class="tas-round-scroll">
           <div id="tas-milestones" class="tas-milestones"></div>
-          <div id="tas-review-bar" class="tas-review-bar" hidden>
-            <span id="tas-review-summary" class="tas-review-summary"></span>
-            <span id="tas-review-win" class="tas-review-win" hidden>
-              <span class="tas-win-meter" aria-hidden="true"><i id="tas-review-win-fill"></i></span>
-              <span>${zh ? '胜率' : 'Win'} <b id="tas-review-win-pct" class="tas-percent-number"></b> <b id="tas-review-win-delta" class="tas-win-delta"></b></span>
-            </span>
+        </div>
+        <div class="tas-round-actions" id="tas-round-actions">
+          <!-- One fixed slot holds both delete affordances. Swapping between
+               them cross-fades inside the slot and animates the slot's own
+               width, so neither the quick-advance button nor the delete button
+               ever jumps sideways. -->
+          <div id="tas-delete-slot" class="tas-delete-slot">
+            <button id="tas-trim-after" class="tas-trim-btn" type="button" hidden aria-keyshortcuts="Control+Delete Control+Backspace" data-tip-head="${zh ? '删除此帧及之后' : 'Delete this frame and after'}" data-tip-keys="Ctrl+Del" data-tip-keys-alt="Backspace" data-tip-body="${zh ? '把当前帧及之后的已录帧一起转为灰色残影参考（可沿用自动步进重录），按 [[Shift+Enter]] 采纳原操作，[[Ctrl+Z]] 随时撤销' : 'Turn this frame and everything after it into grey ghost rows; press [[Shift+Enter]] to re-adopt or [[Ctrl+Z]] to undo'}">${zh ? '删除' : 'Delete'}</button>
+            <div id="tas-ghost-controls" class="tas-ghost-controls" hidden>
+              <button id="tas-ghost-restore" class="tas-ghost-btn" type="button" data-tip-head="${zh ? '恢复剩余灰色残影帧' : 'Restore remaining ghost frames'}" data-tip-body="${zh ? '将下方灰色残影重新恢复为正式已录帧（支持 [[Ctrl+Z]] 撤销）' : 'Restore the greyed ghost trail back into recorded frames'}">${zh ? '恢复残影' : 'Restore'}</button>
+              <button id="tas-ghost-clear" class="tas-ghost-clear" type="button" aria-label="${zh ? '清除灰色残影' : 'Clear ghost frames'}" data-tip-head="${zh ? '清除灰色残影' : 'Clear ghost trail'}" data-tip-body="${zh ? '隐藏下方灰色参考行，不影响已录帧' : 'Dismiss the grey reference rows without affecting recorded frames'}">×</button>
+            </div>
           </div>
+          <button id="tas-quick-advance" class="tas-quick-advance" type="button" data-mode="idle" data-tip-head="${zh ? '空操作进入下一帧' : 'Idle next frame'}" data-tip-keys="> / 小键盘 *" data-tip-body="${zh ? '本帧不做任何操作写入空帧并前进；本局结束后点击进入下一局' : 'Advance one idle frame; click to enter next round once settled'}">${zh ? '空操作下一帧 →' : 'Idle next →'}</button>
         </div>
       </div>
       <div id="tas-transport-drawer" class="tas-collapse-box tas-transport-collapse" data-collapsed="${this.transportOpen ? '0' : '1'}" data-tas-zone="timeline">
@@ -691,20 +818,28 @@ export class TasUI {
           <div class="tas-transport">
             <div class="tas-playback-actions tas-button-group" role="group" aria-label="${roundPlayback}">
               <button id="tas-first" type="button" aria-label="${w.first}" data-tip-head="${w.first}" data-tip-body="">|←</button>
-              <button id="tas-back" type="button" aria-label="${w.back}" aria-keyshortcuts="," data-tip-head="${w.back} (<)" data-tip-body="">←</button>
-              <button id="tas-play" class="tas-play-button" type="button" aria-keyshortcuts="G" data-tip-head="${roundPlayback} (G)" data-tip-body="">${w.play}</button>
-              <button id="tas-next" type="button" aria-label="${w.next}" aria-keyshortcuts="." data-tip-head="${w.next} (>)" data-tip-body="">→</button>
+              <button id="tas-back" type="button" aria-label="${w.back}" aria-keyshortcuts=", NumpadDivide" data-tip-head="${w.back}" data-tip-keys="${zh ? '< / 小键盘 /' : '< / Num /'}" data-tip-body="">←</button>
+              <button id="tas-play" class="tas-play-button" type="button" data-tip-head="${roundPlayback}" data-tip-body="">${w.play}</button>
+              <button id="tas-next" type="button" aria-label="${w.next}" aria-keyshortcuts=". NumpadMultiply NumpadDecimal" data-tip-head="${w.next}" data-tip-keys="${zh ? '> / 小键盘 *' : '> / Num *'}" data-tip-body="">→</button>
               <button id="tas-end" type="button" aria-label="${w.end}" data-tip-head="${w.end}" data-tip-body="">→|</button>
             </div>
-            <label class="tas-frame-field">${w.frame} <input id="tas-frame" type="number" min="0" step="1" value="0"> <span id="tas-length">/ 0</span></label>
+            <div class="tas-round-scrubber">
+              <label class="tas-frame-field" aria-label="${w.frame}"><input id="tas-frame" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" spellcheck="false" role="spinbutton" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" value="0"></label>
+              <div id="tas-round-track" class="tas-round-track tas-scrub-track">
+                <div class="tas-round-rail" aria-hidden="true"><span class="tas-round-fill"></span></div>
+                <div class="tas-scrub-thumb-layer" aria-hidden="true"><span class="tas-scrub-thumb-pos"><span class="tas-scrub-thumb"></span></span></div>
+                <input id="tas-round-range" data-tas-zone="timeline" type="range" min="0" max="0" value="0" step="1" aria-label="${zh ? '本局进度' : 'Round timeline'}">
+              </div>
+              <span id="tas-length" class="tas-round-max">0</span>
+            </div>
             ${pickerMarkup({ id: 'tas-speed', label: w.speed, compact: true, value: this.speed, options: speedOptions })}
           </div>
         </div>
       </div>
       <div id="tas-timeline-shell" class="tas-timeline-shell" data-center-locked="${this.centerFollow ? '1' : '0'}" style="--tas-row-height:${TIMELINE_ROW_HEIGHT}px">
         <div id="tas-header-history" class="tas-header-history tas-history-actions tas-button-group" role="group" aria-label="${zh ? '编辑历史' : 'Edit history'}">
-          <button id="tas-undo" class="tas-icon-text-btn" type="button" aria-keyshortcuts="Control+Z Meta+Z" data-tip-head="${w.undo} (Ctrl+Z)" data-tip-body="${zh ? '撤回上一次时间轴或参数修改' : 'Undo the previous timeline edit'}">${undoIcon}<span>${w.undo}</span></button>
-          <button id="tas-redo" class="tas-icon-text-btn" type="button" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z" data-tip-head="${w.redo} (Ctrl+Y)" data-tip-body="${zh ? '重做已撤销的操作' : 'Redo the undone edit'}">${redoIcon}<span>${w.redo}</span></button>
+          <button id="tas-undo" class="tas-icon-text-btn" type="button" aria-keyshortcuts="Control+Z Meta+Z" data-tip-head="${w.undo}" data-tip-keys="Ctrl+Z" data-tip-body="${zh ? '撤回上一次时间轴或参数修改' : 'Undo the previous timeline edit'}">${undoIcon}<span>${w.undo}</span></button>
+          <button id="tas-redo" class="tas-icon-text-btn" type="button" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z" data-tip-head="${w.redo}" data-tip-keys="Ctrl+Y" data-tip-body="${zh ? '重做已撤销的操作' : 'Redo the undone edit'}">${redoIcon}<span>${w.redo}</span></button>
         </div>
         <div class="tas-playhead-viewport" aria-hidden="true">
           <div class="tas-center-playhead"><span class="tas-playhead-arrow">▸</span></div>
@@ -712,10 +847,12 @@ export class TasUI {
         <div id="tas-timeline-header" class="tas-table-header" data-tas-zone="timeline">
           <table class="tas-table">
             ${timelineColumns}
-            <thead><tr><th class="tas-lock-th"><button id="tas-center-follow" class="tas-center-toggle tas-lock-pill" type="button" aria-pressed="${this.centerFollow !== false}" data-tip-head="${this.centerFollow !== false ? (zh ? '居中锁定（已开启）' : 'Center lock (On)') : (zh ? '自由滚动（已关闭居中锁定）' : 'Free scroll (Center lock off)')}" data-tip-body="${zh ? '开启「锁定」：滚轮平滑切换选中帧，当前行保持居中；关闭「自由」：滚轮仅自由浏览列表，点击帧号跳转' : 'Lock: mouse wheel smoothly selects frames centered in view; Free: scroll freely and click a frame to jump'}"><span id="tas-center-state" class="tas-lock-accessible">${this.centerFollow !== false ? (zh ? '锁定' : 'Lock') : (zh ? '自由' : 'Free')}</span><span class="tas-lock-free" aria-hidden="true">${zh ? '自由' : 'Free'}</span><span class="tas-lock-fixed" aria-hidden="true">${zh ? '锁定' : 'Lock'}</span></button></th>${[w.red, w.black].map((name, seat) =>
-              `<th data-seat-heading="${seat}" colspan="${this.collapsedSeats[seat] ? 1 : 6}" class="${seat === 0 ? 'tas-red' : ''}">
+            <thead><tr><th class="tas-lock-th"><button id="tas-center-follow" class="tas-center-toggle tas-lock-pill" type="button" aria-pressed="${this.centerFollow !== false}" data-tip-head="${this.centerFollow !== false ? (zh ? '居中锁定（已开启）' : 'Center lock (On)') : (zh ? '自由滚动（已关闭居中锁定）' : 'Free scroll (Center lock off)')}" data-tip-body="${zh ? '锁定：滚轮平滑切帧，当前行保持居中\n自由：自由浏览列表，点击帧号跳转' : 'Lock: wheel steps frames centered in view\nFree: scroll freely and click a frame to jump'}"><span id="tas-center-state" class="tas-lock-accessible">${this.centerFollow !== false ? (zh ? '锁定' : 'Lock') : (zh ? '自由' : 'Free')}</span><span class="tas-lock-free" aria-hidden="true">${zh ? '自由' : 'Free'}</span><span class="tas-lock-fixed" aria-hidden="true">${zh ? '锁定' : 'Lock'}</span></button></th>${[0, 1].map(seat => {
+              const name = this.seatRoleName(seat);
+              return `<th data-seat-heading="${seat}" colspan="${this.collapsedSeats[seat] ? 1 : 6}" class="${this.isRedSeat(seat) ? 'tas-red' : ''}">
                 <button type="button" data-fold-seat="${seat}" aria-expanded="${!this.collapsedSeats[seat]}" data-tip-head="${zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`}" data-tip-body="${zh ? '折叠后可给另一方留出更多时间轴空间' : 'Fold to give more space to the other seat'}">${name} <span class="tas-fold-arrow" aria-hidden="true">▾</span></button>
-              </th>`).join('')}<th rowspan="2">${zh ? '事件' : 'Event'}</th></tr>
+              </th>`;
+            }).join('')}<th rowspan="2">${zh ? '事件' : 'Event'}</th></tr>
             <tr><th class="tas-frame-subhead">${w.frame}</th>${[0, 1].map(seat => `<th data-source-subhead="${seat}"><span class="tas-fold-labels"><span data-fold-label="expanded"${this.collapsedSeats[seat] ? ' hidden' : ''}>${zh ? '动作来源' : 'Source'}</span><span data-fold-label="compact"${this.collapsedSeats[seat] ? '' : ' hidden'}>${zh ? '输入' : 'Keys'}</span></span></th>` + ACTIONS.map(action =>
               `<th data-actions-for="${seat}" data-tip-head="${action[this.language] ?? action.zh}" data-tip-body=""${this.collapsedSeats[seat] ? ' hidden' : ''}><span>${action.glyph}</span></th>`).join('')).join('')}</tr></thead>
           </table>
@@ -737,9 +874,13 @@ export class TasUI {
       <dialog id="tas-help-dialog" class="tas-dialog tas-help-dialog" aria-labelledby="tas-help-title">
         <div class="tas-help-heading"><h2 id="tas-help-title">${zh ? '快捷键' : 'Keyboard shortcuts'}</h2>
           <form method="dialog"><button type="submit" aria-label="${zh ? '关闭快捷键' : 'Close shortcuts'}" autofocus>×</button></form></div>
-        <div class="tas-help-sections">${shortcuts.map(([title, rows]) => `<section><h3>${title}</h3>
+        <div class="tas-help-sections">${shortcuts.map(([title, rows, span]) => `<section${span === 'full' ? ' class="tas-help-section-full"' : ''}><h3>${title}</h3>
           <dl>${rows.map(([keys, action]) => `<div><dt>${renderShortcutKeys(keys)}</dt><dd>${action}</dd></div>`).join('')}</dl></section>`).join('')}</div>
-        <p>${zh ? '组合键全部松开后写入本帧。点击 AI 的动作格可接管编辑，「交还 AI」恢复自动生成。双方标题可分别折叠。' : 'Release all action keys to commit a chord. Edit an AI action to take over that frame, or return it to the generator. Collapse either side using its heading.'}</p>
+        <p>${zh ? '组合键全部松开后写入本帧；点击 AI 动作格可接管编辑，「交还 AI」可恢复自动生成，双方标题均可折叠。' : 'Release all action keys to commit a chord. Edit an AI action to take over that frame, or return it to the generator. Collapse either side using its heading.'}</p>
+        <section class="tas-help-section-full tas-help-keys" aria-label="${zh ? '自定义按键' : 'Custom keys'}">
+          <h3>${zh ? '自定义按键' : 'Custom keys'}</h3>
+          <div id="tas-keys-host" class="tas-keys-host"></div>
+        </section>
       </dialog>`;
     this.$('tas-speed').value = String(this.speed);
     mountPickers(this.configRoot);
@@ -749,6 +890,7 @@ export class TasUI {
     this.timelineView = null;
     this.timelineFollow = false;
     this.bind();
+    this.installDeckControlMotion();
     this.refresh();
     const wrap = this.panelRoot.querySelector('.tas-table-wrap');
     if (wrap && previousScroll) {
@@ -760,6 +902,578 @@ export class TasUI {
     requestAnimationFrame(() => {
       this.timelineFollow = wasFollowing;
       for (const r of rebuildRoots) r.classList.remove('tas-rebuilding');
+    });
+  }
+
+  installDeckControlMotion() {
+    this._deckMotionObserver?.disconnect();
+    this._deckMotionObserver = null;
+    this._deckMotionResize?.disconnect();
+    this._deckMotionResize = null;
+    this._deckMotionMediaCleanup?.();
+    this._deckMotionMediaCleanup = null;
+    this._syncDeckIndicators = null;
+    const deck = this.panelRoot.querySelector('.tas-deck-header');
+    if (!deck) return;
+    const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const ease = 'cubic-bezier(.22, 1, .36, 1)';
+    const segments = [...deck.querySelectorAll('.tas-segmented')].map(group => {
+      const indicator = deck.ownerDocument.createElement('span');
+      indicator.className = 'tas-deck-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      group.prepend(indicator);
+      const buttons = [...group.querySelectorAll(':scope > button')];
+      return { group, indicator, buttons, wasVisible: false };
+    });
+    const tracked = () => {
+      const activeOpts = deck.querySelector('.tas-record-options:not([hidden])');
+      const writeGroup = activeOpts?.querySelector(':scope > .tas-segmented') ?? null;
+      const modeAction = activeOpts?.querySelector(':scope > button') ?? null;
+      return [
+        ['eval', deck.querySelector('.tas-deck-eval-picker .controller-trigger'), { width: true }],
+        ['assist', this.$('tas-assist-open'), { move: true, followsEval: true }],
+        ['capture', deck.querySelector('.tas-record-controls > .tas-segmented'), { move: true }],
+        ['writeGroup', writeGroup, { move: true, morphSwap: true }],
+        ['modeAction', modeAction, { width: true, move: true, morphSwap: true, swapStyle: true }],
+        ['seats', deck.querySelector('.tas-seat-select'), { move: true }],
+        ['adopt', this.$('tas-pad-intent'), { width: true, move: true, fadeIn: true }],
+      ];
+    };
+    const prevBoxes = new Map();
+    const activeAnims = new Map();
+    let prevWriteInd = null;
+    const cancelAnim = (key) => {
+      const list = activeAnims.get(key);
+      if (list) {
+        for (const a of list) a.cancel();
+        activeAnims.delete(key);
+      }
+    };
+    const readStyles = (el) => {
+      const cs = el?.ownerDocument?.defaultView?.getComputedStyle?.(el);
+      if (!cs) return null;
+      return { color: cs.color, bg: cs.backgroundColor, border: cs.borderColor };
+    };
+    const measureBox = (el, withStyle = false) => {
+      if (!el?.isConnected || !el.offsetWidth || !el.offsetHeight || el.closest('[hidden]')) return null;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      const style = withStyle ? readStyles(el) : null;
+      return { el, x: r.left, y: r.top, w: r.width, h: r.height, ...(style ?? {}) };
+    };
+    let pending = 0, viewportWidth, lastDeckWidth = 0, lastSig = '';
+    const stateSignature = () => {
+      const evalEl = deck.querySelector('.tas-deck-eval-picker .controller-trigger');
+      const adoptEl = this.$('tas-pad-intent');
+      const adoptText = adoptEl && !adoptEl.hidden ? adoptEl.textContent : '';
+      return `${this.captureMode}|${this.frameOverwrite ? 1 : 0}|${this.recordMode}|${this.autoAdvance !== false ? 1 : 0}|${this.recording ? 1 : 0}|${this.editSeat}|${evalEl?.textContent ?? ''}|${adoptText}|${window.innerWidth}|${lastDeckWidth}`;
+    };
+    const sync = (allowMotion = true, force = false) => {
+      pending = 0;
+      if (!deck.isConnected) return;
+      const sig = stateSignature();
+      if (!force && sig === lastSig) return;
+      if (!deck.clientWidth) return;
+      lastDeckWidth = deck.clientWidth;
+      const width = window.innerWidth;
+      const canAnimate = allowMotion && this.active && !!this.session && !this.busy && !this._startupViewportRestore &&
+        !this.panelRoot.classList.contains('tas-rebuilding') &&
+        !deck.ownerDocument.documentElement.classList.contains('mode-switching') && viewportWidth === width && !media?.matches;
+      viewportWidth = width;
+      lastSig = stateSignature();
+
+      // 1) Smooth capsule indicator sliding inside every visible .tas-segmented (including cross-mode morph).
+      for (const seg of segments) {
+        const { group, indicator, buttons } = seg;
+        const selected = buttons.find(b => b.getAttribute('aria-pressed') === 'true');
+        if (!selected?.offsetWidth || group.closest('[hidden]')) {
+          seg.wasVisible = false;
+          continue;
+        }
+        const isWriteSeg = !!group.closest('.tas-record-options');
+        const tone = selected.dataset.seatRole === 'red' ? 'red-seat'
+          : selected.dataset.seatRole === 'black' ? 'dark-seat'
+          : selected.dataset.liveWrite === 'overwrite' ? 'warning'
+          : 'normal';
+        const crossMorph = isWriteSeg && !seg.wasVisible && canAnimate && prevWriteInd && prevWriteInd.group !== group;
+        const snap = (!seg.wasVisible && !crossMorph) || (!crossMorph && group.dataset.deckIndicator == null) || !canAnimate;
+        if (crossMorph) {
+          const maxRight = Math.max(2, group.clientWidth - 2);
+          const startW = Math.min(prevWriteInd.w, Math.max(16, maxRight - 2));
+          const startLeft = Math.max(2, Math.min(prevWriteInd.left, maxRight - startW));
+          indicator.style.transition = 'none';
+          indicator.style.width = `${startW}px`;
+          indicator.style.height = `${prevWriteInd.h}px`;
+          indicator.style.transform = `translate(${startLeft}px, ${prevWriteInd.top}px)`;
+          indicator.dataset.tone = prevWriteInd.tone;
+          group.dataset.deckIndicator = '1';
+          void indicator.offsetWidth;
+          indicator.style.removeProperty('transition');
+          indicator.style.width = `${selected.offsetWidth}px`;
+          indicator.style.height = `${selected.offsetHeight}px`;
+          indicator.style.transform = `translate(${selected.offsetLeft}px, ${selected.offsetTop}px)`;
+          indicator.dataset.tone = tone;
+        } else {
+          if (snap) indicator.style.transition = 'none';
+          indicator.style.width = `${selected.offsetWidth}px`;
+          indicator.style.height = `${selected.offsetHeight}px`;
+          indicator.style.transform = `translate(${selected.offsetLeft}px, ${selected.offsetTop}px)`;
+          indicator.dataset.tone = tone;
+          group.dataset.deckIndicator = '1';
+          if (snap) requestAnimationFrame(() => indicator.style.removeProperty('transition'));
+        }
+        if (isWriteSeg) {
+          prevWriteInd = {
+            group, left: selected.offsetLeft, top: selected.offsetTop,
+            w: selected.offsetWidth, h: selected.offsetHeight, tone,
+          };
+        }
+        seg.wasVisible = true;
+      }
+
+      // 2) Crisp size (real CSS width, NEVER scaleX!), position (translate), and swap-only style morph animations.
+      const suppressMapAnim = !!this._suppressDeckAnimOnce;
+      if (suppressMapAnim) this._suppressDeckAnimOnce = false;
+      const allowAdopt = canAnimate && !suppressMapAnim && this.hooks.paused?.() !== false && !this.recording && !this.stepHoldMoving;
+      let evalWidthAnimating = false;
+      let midWidthAnimating = false;
+      for (const [key, el, opts] of tracked()) {
+        const prev = prevBoxes.get(key) ?? null;
+        const running = activeAnims.get(key);
+        let from = prev;
+        if (running?.length && el?.isConnected && el.offsetWidth) {
+          const live = el.getBoundingClientRect();
+          if (live.width > 0 && live.height > 0) {
+            from = { ...(prev ?? {}), el, x: live.left, y: live.top, w: live.width, h: live.height };
+          }
+          cancelAnim(key);
+        }
+        const next = measureBox(el, !!opts.swapStyle);
+        if (!next) {
+          prevBoxes.delete(key);
+          continue;
+        }
+        const animEnabled = key === 'adopt' ? allowAdopt : canAnimate;
+        const anims = [];
+        if (animEnabled && typeof el.animate === 'function') {
+          const swapped = !!from && from.el !== el;
+          // A cross-mode swap replaces one element with another inside the same
+          // flex row. Animating width AND translate on both neighbours at once
+          // makes them fight over the same pixels, because flex has already
+          // placed them at their final layout while each one independently
+          // interpolates its own box. So a swap lands instantly and carries at
+          // most a colour morph — never an opacity fade on both neighbours.
+          const geometrySwap = isDeckGeometrySwap(from, el, opts);
+          if (opts.fadeIn && !from) {
+            anims.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' }));
+          } else if (from && (from.el === el || opts.morphSwap)) {
+            const dx = from.x - next.x;
+            const dy = from.y - next.y;
+            const dw = from.w - next.w;
+            const dur = swapped ? 200 : 180;
+            if (geometrySwap) {
+              // A cross-mode swap must not fade: see deckSwapKeyframes.
+              const swapKeys = deckSwapKeyframes(from, next, !!opts.swapStyle);
+              if (swapKeys) anims.push(el.animate(swapKeys, { duration: 170, easing: 'ease-out' }));
+            } else {
+              if (opts.width && Math.abs(dw) >= 1.5) {
+                anims.push(el.animate([{ width: `${from.w}px` }, { width: `${next.w}px` }], { duration: dur, easing: ease }));
+                if (key === 'eval') evalWidthAnimating = true;
+                if (key === 'writeGroup' || key === 'modeAction') midWidthAnimating = true;
+              }
+              // Flex siblings already glide smoothly when eval/writeGroup/modeAction animate real CSS width;
+              // skip extra translateX so neighbors (操作辅助, 逐帧/实时, 录制) never double-shift or rebound!
+              const moveDx = (opts.followsEval && evalWidthAnimating) || (opts.followsMid && midWidthAnimating) ? 0 : dx;
+              const pureRightGrow = key === 'adopt' && Math.abs((from.x + from.w) - (next.x + next.w)) < 1.5;
+              if (opts.move && !pureRightGrow && (Math.abs(moveDx) >= 1.5 || Math.abs(dy) >= 1.5)) {
+                anims.push(el.animate(
+                  [{ transform: `translate(${moveDx}px, ${dy}px)` }, { transform: 'translate(0px, 0px)' }],
+                  { duration: dur, easing: ease },
+                ));
+              }
+              // Only morph background/border/color on true cross-element swaps (自动步进 <-> 录制);
+              // same-element state & hover colors stay purely in CSS transitions so WAAPI never fights :hover!
+              if (swapped && opts.swapStyle && from.color && next.color) {
+                const kf0 = { opacity: 0.65 }, kf1 = { opacity: 1 };
+                if (from.color !== next.color) { kf0.color = from.color; kf1.color = next.color; }
+                if (from.bg && next.bg && from.bg !== next.bg) { kf0.backgroundColor = from.bg; kf1.backgroundColor = next.bg; }
+                if (from.border && next.border && from.border !== next.border) { kf0.borderColor = from.border; kf1.borderColor = next.border; }
+                anims.push(el.animate([kf0, kf1], { duration: dur, easing: ease }));
+              } else if (swapped && key === 'writeGroup') {
+                // Subtle label cross-fade while the segmented pill smoothly morphs width (zero chopped text).
+                anims.push(el.animate([{ opacity: 0.72 }, { opacity: 1 }], { duration: 170, easing: 'ease-out' }));
+              }
+            }
+          }
+        }
+        if (anims.length) {
+          activeAnims.set(key, anims);
+          Promise.allSettled(anims.map(a => a.finished)).then(() => {
+            if (activeAnims.get(key) === anims) activeAnims.delete(key);
+          });
+        }
+        prevBoxes.set(key, next);
+      }
+    };
+    const queue = () => { if (!pending) pending = requestAnimationFrame(() => sync(false, true)); };
+    this._syncDeckIndicators = () => sync(true, false);
+    media?.addEventListener?.('change', queue);
+    this._deckMotionMediaCleanup = () => {
+      media?.removeEventListener?.('change', queue);
+      if (pending) cancelAnimationFrame(pending);
+      for (const key of [...activeAnims.keys()]) cancelAnim(key);
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      this._deckMotionResize = new ResizeObserver(() => {
+        if (deck.clientWidth !== lastDeckWidth) queue();
+      });
+      this._deckMotionResize.observe(deck);
+    }
+    queue();
+  }
+
+  syncDeckIndicators() {
+    this._syncDeckIndicators?.();
+  }
+
+  bindFrameField(field) {
+    this._frameInputCleanup?.();
+    const win = field?.ownerDocument?.defaultView;
+    if (!win) return;
+
+    const limit = () => Math.max(0, this.session?.length ?? 0);
+    const ready = () => this.active && !!this.session && !this.busy && !this.dialogOpen;
+    const integer = value => Math.max(0, Math.trunc(Number(value) || 0));
+    const bounded = value => Math.min(limit(), integer(value));
+    let timer = 0, pointer = null, version = 0, selectOnMouseUp = false;
+
+    const syncAria = (value) => field.setAttribute('aria-valuenow', String(bounded(value)));
+    const show = (value) => {
+      const next = String(value);
+      if (field.value !== next) field.value = next;
+      syncAria(value);
+    };
+    const clearTimer = () => { if (timer) win.clearTimeout(timer); timer = 0; };
+    const restoreCurrent = () => {
+      clearTimer();
+      delete field.dataset.framePreview;
+      show(this.session?.frame ?? 0);
+    };
+    const preview = (value) => {
+      const clamped = bounded(value);
+      field.dataset.framePreview = '1';
+      show(clamped);
+      const doc = field.ownerDocument;
+      const roundRange = doc?.getElementById?.('tas-round-range');
+      const roundTrack = doc?.getElementById?.('tas-round-track');
+      if (roundRange && roundTrack && !this.roundPreview) {
+        const max = limit();
+        roundRange.value = String(clamped);
+        this.setScrubProgress(roundTrack, max > 0 ? 100 * clamped / max : 0, 'drag');
+      }
+      return clamped;
+    };
+    const commit = async (rawValue, { returnFocus = false } = {}) => {
+      clearTimer();
+      const trimmed = String(rawValue ?? '').trim();
+      const current = this.session?.frame ?? 0;
+      if (trimmed === '') {
+        restoreCurrent();
+        if (returnFocus && this.active) this.focusEditor('timeline');
+        return;
+      }
+      const target = bounded(trimmed);
+      const stamp = ++version;
+      preview(target);
+      try {
+        if (ready() && target !== current) {
+          if (target === current - 1 && typeof this.session.stepBack === 'function' && this.session.stepBack({ roundOnly: true })) {
+            this.afterSeek({ keepFrameQueue: true });
+            this.autoSave();
+          } else if (target === current + 1 && this.session.replayStep?.({ roundOnly: true }) !== false) {
+            this.afterSeek({ keepFrameQueue: true });
+            this.autoSave();
+          } else {
+            await this.run(() => this.seek(target));
+          }
+        }
+      } finally {
+        if (stamp === version && field.isConnected) {
+          delete field.dataset.framePreview;
+          show(this.session?.frame ?? 0);
+          if (returnFocus && this.active) this.focusEditor('timeline');
+        }
+      }
+    };
+
+    field.addEventListener('focus', () => {
+      if (pointer?.dragging) return;
+      selectOnMouseUp = true;
+      field.select();
+    });
+    field.addEventListener('mouseup', event => {
+      if (selectOnMouseUp && !pointer?.dragging) {
+        event.preventDefault();
+        field.select();
+      }
+      selectOnMouseUp = false;
+    });
+    field.addEventListener('input', event => {
+      if (event.isComposing) return;
+      clearTimer();
+      selectOnMouseUp = false;
+      const digits = field.value.replace(/\D+/g, '');
+      if (field.value !== digits) {
+        const start = field.selectionStart;
+        const removed = field.value.length - digits.length;
+        field.value = digits;
+        if (start !== null) {
+          const pos = Math.max(0, Math.min(digits.length, start - removed));
+          field.setSelectionRange(pos, pos);
+        }
+      }
+      field.dataset.framePreview = '1';
+      if (digits !== '') syncAria(digits);
+    });
+    field.addEventListener('blur', () => {
+      selectOnMouseUp = false;
+      if (pointer?.dragging) return;
+      if (field.dataset.framePreview === '1') void commit(field.value);
+      else restoreCurrent();
+    });
+    field.addEventListener('keydown', event => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        void commit(field.value, { returnFocus: true });
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        restoreCurrent();
+        if (this.active) this.focusEditor('timeline');
+        return;
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.shiftKey ? 10 : 1;
+        const base = field.value.trim() === '' ? (this.session?.frame ?? 0) : bounded(field.value);
+        const next = preview(base + (event.key === 'ArrowUp' ? step : -step));
+        clearTimer();
+        timer = win.setTimeout(() => { void commit(next); }, 55);
+      }
+    });
+    field.addEventListener('wheel', event => {
+      if (!ready() || pointer || event.ctrlKey || event.metaKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      const base = field.value.trim() === '' ? (this.session?.frame ?? 0) : bounded(field.value);
+      const next = preview(base - Math.sign(event.deltaY) * step);
+      clearTimer();
+      timer = win.setTimeout(() => { void commit(next); }, 55);
+    }, { passive: false });
+    field.addEventListener('pointerdown', event => {
+      if (!ready() || event.button !== 0 || event.isPrimary === false || pointer) return;
+      const listeners = new AbortController();
+      const opts = { signal: listeners.signal, capture: true };
+      const startVal = field.value.trim() === '' ? (this.session?.frame ?? 0) : bounded(field.value);
+      const p = pointer = {
+        id: event.pointerId, x: event.clientX, y: event.clientY, start: startVal, dragging: false, listeners,
+      };
+      const finish = end => {
+        if (end.pointerId !== undefined && end.pointerId !== p.id) return;
+        listeners.abort();
+        pointer = null;
+        delete field.dataset.frameDragging;
+        if (!p.dragging) return;
+        selectOnMouseUp = false;
+        if (end.type === 'pointerup') void commit(field.value);
+        else restoreCurrent();
+      };
+      win.addEventListener('pointermove', move => {
+        if (move.pointerId !== p.id) return;
+        const dy = p.y - move.clientY;
+        if (!p.dragging && (Math.abs(dy) < 5 || Math.abs(dy) <= Math.abs(p.x - move.clientX))) return;
+        if (!p.dragging) {
+          clearTimer();
+          p.dragging = true;
+          selectOnMouseUp = false;
+          field.dataset.frameDragging = '1';
+          field.blur();
+        }
+        move.preventDefault();
+        preview(p.start + Math.trunc(dy / 4));
+      }, { ...opts, passive: false });
+      win.addEventListener('pointerup', finish, opts);
+      win.addEventListener('pointercancel', finish, opts);
+      win.addEventListener('blur', finish, opts);
+    });
+    this._frameInputCleanup = () => {
+      version++;
+      clearTimer();
+      pointer?.listeners.abort();
+      pointer = null;
+    };
+  }
+
+  /** GPU-composited scrub bar fill (scaleX) & thumb (translate3d): instant 1:1 on drag, snappy 115ms glide on click. */
+  setScrubProgress(track, targetPct, mode = 'instant') {
+    if (!track?.style) return;
+    const clamped = Math.min(100, Math.max(0, Number.isFinite(targetPct) ? targetPct : 0));
+    const prev = track._visualPct;
+    const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const shouldAnim = !reduced && prev !== undefined && mode === 'click' && Math.abs(clamped - prev) >= 0.08;
+    if (track.dataset) {
+      if (shouldAnim) {
+        track.dataset.scrubAnim = 'click';
+      } else if (mode !== 'click' || reduced || prev === undefined) {
+        delete track.dataset.scrubAnim;
+      }
+    }
+    track._visualPct = clamped;
+    track._targetPct = clamped;
+    track.style.setProperty('--tas-progress', `${clamped}%`);
+    track.style.setProperty('--tas-visual-progress', `${clamped}%`);
+    track.style.setProperty('--tas-visual-ratio', String(clamped / 100));
+  }
+
+  pinRoundSeek(frame) {
+    this.roundSeekTarget = frame;
+    const range = this.$?.('tas-round-range');
+    const track = this.$?.('tas-round-track');
+    const max = Math.max(0, Number(range?.max) || (this.session?.playableLength ?? this.session?.length ?? 0));
+    const clamped = Math.min(max, Math.max(0, Math.trunc(Number(frame) || 0)));
+    if (range) range.value = String(clamped);
+    if (track) this.setScrubProgress(track, max > 0 ? (100 * clamped / max) : 0, 'click');
+    const field = this.$?.('tas-frame');
+    if (field && globalThis.document?.activeElement !== field) {
+      field.value = String(clamped);
+      field.setAttribute('aria-valuenow', String(clamped));
+    }
+  }
+
+  commitRoundPosition(target) {
+    this.roundPreview = false;
+    const field = this.$?.('tas-frame');
+    if (field) delete field.dataset.framePreview;
+    if (!this.session) return;
+    const max = this.session.playableLength ?? this.session.length ?? 0;
+    const clamped = Math.max(0, Math.min(max, Math.trunc(Number(target) || 0)));
+    const previousTarget = this.roundSeekTarget;
+    if (previousTarget != null) {
+      this.pinRoundSeek(clamped);
+      if (clamped !== previousTarget) this.roundSeekController?.abort();
+      return;
+    }
+    if (this.busy) return;
+    const current = this.session.frame ?? 0;
+    if (clamped === current) {
+      this.refreshFrameView(false);
+      return;
+    }
+    if (clamped === current - 1 && typeof this.session.stepBack === 'function' && this.session.stepBack({ roundOnly: true })) {
+      this.afterSeek({ keepFrameQueue: true });
+      this.autoSave();
+      return;
+    }
+    if (clamped === current + 1 && this.session.replayStep?.({ roundOnly: true }) !== false) {
+      this.afterSeek({ keepFrameQueue: true });
+      this.autoSave();
+      return;
+    }
+    void this.run(() => this.seekRound(clamped));
+  }
+
+  async seekRound(frame) {
+    this.pinRoundSeek(frame);
+    try {
+      this.cancelScrollSeek?.();
+      this.stopRecording({ keepFrameQueue: true });
+      const missing = this.unloadedActiveMapControllers();
+      if (missing) await this.hooks.ensureControllers?.(missing, { showLoader: false, onProgress: info => this.noteModelProgress(info) });
+      if (this.willScrollInFreeMode?.(frame)) {
+        this.clearPlayheadMorph?.();
+        this.setFreeTimelineJumping?.(true);
+      }
+      await this.withSeek(async options => {
+        for (;;) {
+          const target = this.roundSeekTarget;
+          const controller = this.roundSeekController = new AbortController();
+          try {
+            await this.session.seekAsync(target, { ...options, signal: controller.signal });
+            break;
+          } catch (error) {
+            if (!controller.signal.aborted || error?.name !== 'AbortError') throw error;
+            this.status('');
+          }
+        }
+        this.afterSeek({ keepFrameQueue: true });
+        this.status('');
+        this.autoSave();
+      });
+    } finally {
+      this.roundSeekController = null;
+      this.roundSeekTarget = null;
+      this.refreshFrameView(false);
+    }
+  }
+
+  bindRoundScrubber() {
+    const range = this.$('tas-round-range');
+    const track = this.$('tas-round-track');
+    if (!range || !track) return;
+    let dragMoved = false;
+    let downX = 0;
+    const updatePreview = (target, mode) => {
+      const max = Math.max(0, Number(range.max) || 0);
+      const clamped = Math.min(max, Math.max(0, Math.trunc(Number(target) || 0)));
+      const pct = max > 0 ? (100 * clamped / max) : 0;
+      this.setScrubProgress(track, pct, mode);
+      const field = this.$('tas-frame');
+      if (field && document.activeElement !== field) {
+        field.dataset.framePreview = '1';
+        field.value = String(clamped);
+        field.setAttribute('aria-valuenow', String(clamped));
+      }
+    };
+    const endScrub = () => {
+      delete track.dataset.scrubbing;
+      dragMoved = false;
+    };
+    range.addEventListener('pointerdown', event => {
+      if (!this.session || (this.busy && this.roundSeekTarget == null)) return;
+      if (!this.hooks.paused()) this.hooks.pause(true);
+      dragMoved = false;
+      downX = event.clientX ?? 0;
+      track.dataset.scrubbing = '1';
+      this.roundPreview = true;
+    });
+    range.addEventListener('pointermove', event => {
+      if (track.dataset.scrubbing === '1' && Math.abs((event.clientX ?? 0) - downX) >= 2) {
+        dragMoved = true;
+      }
+    });
+    range.addEventListener('pointerup', endScrub);
+    range.addEventListener('input', () => {
+      if (!this.session || (this.busy && this.roundSeekTarget == null)) return;
+      if (!this.hooks.paused()) this.hooks.pause(true);
+      this.roundPreview = true;
+      updatePreview(range.value, dragMoved ? 'drag' : 'click');
+    });
+    range.addEventListener('pointercancel', () => {
+      endScrub();
+      this.roundPreview = false;
+      const field = this.$('tas-frame');
+      if (field) delete field.dataset.framePreview;
+      if (this.roundSeekTarget != null) this.pinRoundSeek(this.roundSeekTarget);
+      else this.refreshFrameView(false);
+    });
+    range.addEventListener('change', () => {
+      endScrub();
+      this.commitRoundPosition(Number(range.value));
     });
   }
 
@@ -873,6 +1587,7 @@ export class TasUI {
       this.cancelVideoExport();
     });
     click('tas-video-open', () => {
+      this.hideEvalPopover?.(true);
       this.videoExportStatus('');
       this.$('tas-video-dialog').showModal();
     });
@@ -905,9 +1620,9 @@ export class TasUI {
     // (confirming cleanly before closing the modal and displaying live stage load progress).
     for (const button of this.panelRoot.querySelectorAll('[data-capture-mode]')) {
       button.addEventListener('click', () => this.run(() => {
-        if (this.recording || this.recordingPending) this.stopRecording();
-        this.captureMode = button.dataset.captureMode;
-        this.focusEditor('timeline');
+        // Clicking the mode the capture is already running in keeps the
+        // recording alive; clicking the other one stops it first.
+        this.setCaptureMode(button.dataset.captureMode);
       }));
     }
     for (const button of this.panelRoot.querySelectorAll('[data-live-write]')) {
@@ -922,11 +1637,34 @@ export class TasUI {
         this.focusEditor('timeline');
       }));
     }
-    this.$('tas-help-dialog').addEventListener('close', () => { this.dialogOpen = false; this.focusEditor('timeline'); });
+    this.$('tas-help-dialog').addEventListener('close', () => {
+      this.dialogOpen = false;
+      this.unmountKeySettings();
+      this.focusEditor('timeline');
+    });
     click('tas-first', async () => { await this.seek(0); if (this.active) this.focusEditor('timeline'); });
-    click('tas-back', async () => { await this.stepFrame(-1, 'timeline'); if (this.active) this.focusEditor('timeline'); });
     click('tas-end', async () => { await this.seek(this.session.playableLength); if (this.active) this.focusEditor('timeline'); });
-    click('tas-next', async () => { await this.stepFrame(1, 'timeline'); if (this.active) this.focusEditor('timeline'); });
+    for (const [id, direction] of [['tas-back', -1], ['tas-next', 1]]) {
+      const button = this.$(id);
+      button.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0 || button.disabled || this.busy) return;
+        event.preventDefault();
+        button.setPointerCapture?.(event.pointerId);
+        this.focusEditor('timeline');
+        this.startStepPress(direction, 'timeline', { pointerId: event.pointerId });
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, event => {
+          if (this._stepHold?.owner.pointerId === event.pointerId) this.finishStepHold();
+        });
+      }
+      button.addEventListener('click', event => {
+        // Physical pointers already stepped on pointerdown. Native keyboard
+        // and assistive-device clicks are still single-step operations.
+        if (event.detail > 0) return;
+        this.run(async () => { await this.stepFrame(direction, 'timeline'); if (this.active) this.focusEditor('timeline'); });
+      });
+    }
     click('tas-play', () => this.togglePlayback('map'));
     click('tas-global-play', () => this.togglePlayback('global'));
     click('tas-map-prev', () => this.navigateMap(-1));
@@ -936,8 +1674,61 @@ export class TasUI {
       event.preventDefault();
       this.run(() => this.applySeed());
     });
-    click('tas-undo', async () => { await this.history('undo'); if (this.active) this.focusEditor('timeline'); });
-    click('tas-redo', async () => { await this.history('redo'); if (this.active) this.focusEditor('timeline'); });
+    this.$('tas-undo').addEventListener('click', () => {
+      this.queueHistory('undo')?.then?.(() => { if (this.active) this.focusEditor('timeline'); });
+    });
+    this.$('tas-redo').addEventListener('click', () => {
+      this.queueHistory('redo')?.then?.(() => { if (this.active) this.focusEditor('timeline'); });
+    });
+    this.$('tas-trim-after')?.addEventListener?.('click', () => {
+      if (this.active) this.focusEditor('timeline');
+      this.frameKeyAction(() => this.truncateFromCurrentFrame());
+    });
+    this.$('tas-ghost-restore')?.addEventListener?.('click', () => {
+      if (this.active) this.focusEditor('timeline');
+      this.run(() => this.restoreGhostFrames());
+    });
+    this.$('tas-ghost-clear')?.addEventListener?.('click', () => {
+      if (this.active) this.focusEditor('timeline');
+      this.run(() => this.clearGhostFrames());
+    });
+    this.$('tas-quick-advance')?.addEventListener?.('click', () => {
+      const btn = this.$('tas-quick-advance');
+      if (!btn || btn.disabled || !this.session) return;
+      if (this.active) this.focusEditor('timeline');
+      const mode = btn.dataset.mode;
+      if (mode === 'next-map') {
+        this.run(() => this.navigateMap(1));
+        return;
+      }
+      if (mode === 'next-round') {
+        this.frameAction(async () => {
+          if (!this.session) return;
+          if (this.recording || !this.hooks.paused()) this.stopRecording();
+          if (this.session.canStepIntoNextMap) {
+            return this.withSeek(async options => {
+              if (await this.session.stepIntoNextMap(options)) {
+                this.afterSeek();
+                this.changed();
+              }
+            });
+          }
+          if (this.session.roundEnded && typeof this.session.advanceToNextMap === 'function') {
+            return this.withSeek(async () => {
+              await this.session.advanceToNextMap();
+              this.afterSeek();
+              this.changed();
+            });
+          }
+          return this.stepFrame(1, 'timeline');
+        });
+        return;
+      }
+      this.frameAction(() => {
+        if (mode === 'idle') this.mousePad = null;
+        return this.stepFrame(1, 'timeline');
+      });
+    });
     click('tas-drafts', () => this.toggleDrafts());
     click('tas-export', () => this.exportFile());
     click('tas-export-ranked', () => this.exportRankedFile());
@@ -952,29 +1743,52 @@ export class TasUI {
     });
     click('tas-record', () => this.recording || this.recordingPending ? this.stopRecording({ focusTimeline: true }) : this.startRecording());
     [0, 1].forEach(seat => this.$(`tas-controller-${seat}`).addEventListener('change', () => this.run(async () => { await this.applyControllers(); this.focusEditor('timeline'); })));
-    this.$('tas-frame').addEventListener('change', (event) => this.run(() => this.seek(Number(event.target.value))));
+    this.bindFrameField(this.$('tas-frame'));
+    this.bindRoundScrubber();
     const range = this.$('tas-global-range');
-    range.addEventListener('pointerdown', () => {
+    const globalTrack = this.$('tas-global-track');
+    let globalDragMoved = false;
+    let globalDownX = 0;
+    range.addEventListener('pointerdown', event => {
       // Dragging the project timeline means "go there". Pause first instead of
       // silently swallowing the drag and leaving the thumb snapped back.
       if (!this.hooks.paused() && !this.busy) this.hooks.pause(true);
+      globalDragMoved = false;
+      globalDownX = event.clientX ?? 0;
+      if (globalTrack?.dataset) globalTrack.dataset.scrubbing = '1';
     });
+    range.addEventListener('pointermove', event => {
+      if (globalTrack?.dataset?.scrubbing === '1' && Math.abs((event.clientX ?? 0) - globalDownX) >= 2) {
+        globalDragMoved = true;
+      }
+    });
+    const endGlobalScrub = () => {
+      if (globalTrack?.dataset) delete globalTrack.dataset.scrubbing;
+      globalDragMoved = false;
+    };
+    range.addEventListener('pointerup', endGlobalScrub);
     range.addEventListener('input', () => {
       if (!this.hooks.paused()) { this.refreshGlobal(); return; }
       this.globalPreview = true;
-      this.showGlobalPosition(range.value, range.max);
+      this.showGlobalPosition(range.value, range.max, '', { scrubMode: globalDragMoved ? 'drag' : 'click' });
     });
     range.addEventListener('pointercancel', () => {
+      endGlobalScrub();
       this.globalPreview = false;
       if (this.globalSeekTarget != null) this.pinGlobalSeek(this.globalSeekTarget);
       else this.refresh();
     });
-    range.addEventListener('change', () => this.commitGlobalPosition(Number(range.value)));
+    range.addEventListener('change', () => {
+      endGlobalScrub();
+      this.commitGlobalPosition(Number(range.value));
+    });
     this.$('tas-map-picker').addEventListener('click', event => {
       const tab = event.target.closest('[data-map-index]');
       if (tab) this.run(() => this.selectMap(Number(tab.dataset.mapIndex)));
     });
-    this.$('tas-map-picker').addEventListener('wheel', event => this.scrollMapStrip(event, true), { passive: false });
+    const mapStrip = this.$('tas-map-picker');
+    mapStrip.addEventListener('wheel', event => this.scrollMapStrip(event, true), { passive: false });
+    mapStrip.addEventListener('scroll', () => this.rememberViewPosition('maps', mapStrip), { passive: true });
     const timeline = this.panelRoot.querySelector('.tas-table-wrap');
     for (const button of this.panelRoot.querySelectorAll('[data-fold-seat]')) {
       button.addEventListener('click', () => this.toggleTimelineSeat(Number(button.dataset.foldSeat)));
@@ -986,6 +1800,9 @@ export class TasUI {
         if (!this.timelineFold) this.syncHeaderHistoryPosition();
       }
       this.onTimelineScroll(timeline);
+      if (!this._middleScroll && !this._timelineScrollRaf) {
+        this.rememberViewPosition('timeline', timeline);
+      }
       this.timelineFold?.syncScroll();
     });
     timelineHeader.addEventListener('wheel', event => {
@@ -999,7 +1816,9 @@ export class TasUI {
     timeline.addEventListener('wheel', event => {
       this.onTimelineWheel(event, timeline);
     }, { passive: false });
-    timeline.addEventListener('pointerdown', () => {
+    timeline.addEventListener('pointerdown', event => {
+      if (event.button === 1) { this.beginMiddleTimelineScroll(timeline, event); return; }
+      if (event.button !== 0) return;
       this._timelinePointerDown = true;
       this.clearProgrammaticScrollGuard();
       if (this.centerFollow !== true) {
@@ -1010,8 +1829,13 @@ export class TasUI {
     }, { passive: true });
     if (!this._pointerUpBound && typeof window !== 'undefined') {
       this._pointerUpBound = true;
-      window.addEventListener('pointerup', () => {
-        if (!this._timelinePointerDown) return;
+      window.addEventListener('pointercancel', event => {
+        if (this._middleScroll?.pointerId === event.pointerId) this.finishMiddleTimelineScroll(false);
+        this._timelinePointerDown = false;
+      }, { passive: true });
+      window.addEventListener('pointerup', event => {
+        this.onMiddleTimelineRelease(event);
+        if (!this._timelinePointerDown || event.button !== 0) return;
         this._timelinePointerDown = false;
         const wrap = this.panelRoot?.querySelector?.('.tas-table-wrap');
         if (wrap && this.centerFollow === true && this._thumbDragDirty && this.session && !this._scrollSeeking) {
@@ -1043,11 +1867,16 @@ export class TasUI {
     if (typeof ResizeObserver !== 'undefined') {
       this.timelineObserver?.disconnect();
       let resizeRaf = 0;
+      let lastWidth = -1;
       this.timelineObserver = new ResizeObserver(() => {
         if (!this.active || resizeRaf) return;
         resizeRaf = requestAnimationFrame(() => {
           resizeRaf = 0;
-          if (this.active) this.refresh();
+          if (!this.active || !timeline.isConnected || !this.session) return;
+          const width = timeline.clientWidth;
+          if (width !== lastWidth && !this.timelineFold) this.syncHeaderHistoryPosition();
+          lastWidth = width;
+          this.resizeTimelineViewport(timeline);
         });
       });
       this.timelineObserver.observe(timeline);
@@ -1138,6 +1967,7 @@ export class TasUI {
         // Anchor playhead directly onto the selected row BEFORE flipping locked=1
         // and seed the pixel-identical Free look so it seamlessly turns teal while gliding.
         this._visualFrame = target;
+        this._syncPlayheadInset?.(timeline);
         this._positionPlayhead(target * TIMELINE_ROW_HEIGHT - timeline.scrollTop);
         if (shell) {
           if (!wasMorphing) {
@@ -1157,16 +1987,20 @@ export class TasUI {
         this._visualFrame = curFrame;
         this.timelineFollow = false;
         this.clearProgrammaticScrollGuard();
-        // Keep playhead aligned right over tr.current while smoothly morphing teal -> Free gray,
-        // then hand off invisibly to tr.current (or immediately if the user scrolls).
+        // Complementary cross-fade: overlay fades opacity 1 -> 0 while tr.current fades 0 -> 1,
+        // so both start (t=0) and cleanup (t=215ms) have 0px discontinuity.
+        this._syncPlayheadInset?.(timeline);
         this._positionPlayhead(curFrame * TIMELINE_ROW_HEIGHT - timeline.scrollTop);
         if (shell) {
           shell.dataset.centerLocked = '0';
+          shell.dataset.playheadMorph = 'to-free-start';
+          const bar = shell.querySelector?.('.tas-center-playhead');
+          if (bar) void bar.offsetWidth;
           shell.dataset.playheadMorph = 'to-free';
           this._playheadMorphTimer = setTimeout(() => {
             this._playheadMorphTimer = 0;
             if (shell.dataset.playheadMorph === 'to-free' && this._scrollMotion?.kind !== 'free-coast') {
-              delete shell.dataset.playheadMorph;
+              this.handoffPlayheadMorph(shell);
             }
           }, 215);
         }
@@ -1182,6 +2016,7 @@ export class TasUI {
 
     const transportToggle = this.$('tas-transport-toggle');
     transportToggle?.addEventListener?.('click', () => {
+      this.noteTimelineDrawerMotion();
       this.transportOpen = !this.transportOpen;
       const box = this.$('tas-transport-drawer');
       if (box) {
@@ -1197,6 +2032,7 @@ export class TasUI {
 
     const deckToggle = this.$('tas-deck-toggle');
     deckToggle?.addEventListener?.('click', () => {
+      this.noteTimelineDrawerMotion();
       this.deckOpen = this.deckOpen === false;
       const box = this.$('tas-deck-collapse');
       if (box) {
@@ -1257,6 +2093,11 @@ export class TasUI {
       const cell = event.target.closest('button');
       if (!cell) return;
       timeline.focus({ preventScroll: true });
+      if (cell.dataset.adoptGhost === '1') {
+        const holdFrame = !!event.shiftKey;
+        this.run(() => { this.applySeatGhost(this.inputSeat(), this.session?.frame, { fromShortcut: true, holdFrame }); });
+        return;
+      }
       const index = Number(cell.dataset.frame);
       const seat = Number(cell.dataset.seat);
       const bit = Number(cell.dataset.bit);
@@ -1283,10 +2124,10 @@ export class TasUI {
     if (frame !== previousTarget) this.globalSeekController?.abort();
   }
 
-  async seekGlobal(frame) {
+  async seekGlobal(frame, { keepStepHold = false } = {}) {
     this.pinGlobalSeek(frame);
     try {
-      this.stopRecording();
+      this.stopRecording({ keepStepHold });
       await this.withSeek(async options => {
         for (;;) {
           const target = this.globalSeekTarget;
@@ -1314,7 +2155,7 @@ export class TasUI {
     this.globalSeekTarget = frame;
     const range = this.$('tas-global-range');
     range.value = frame;
-    this.showGlobalPosition(frame, range.max, this.globalSeekLabel());
+    this.showGlobalPosition(frame, range.max, this.globalSeekLabel(), { scrubMode: 'click' });
     range.setAttribute('aria-valuetext', `${this.words.frame} ${frame} · ${this.globalSeekLabel()}`);
   }
 
@@ -1322,9 +2163,9 @@ export class TasUI {
     return this.language === 'zh' ? '正在定位' : 'Seeking';
   }
 
-  showGlobalPosition(frame, length, note = '') {
+  showGlobalPosition(frame, length, note = '', { scrubMode = 'instant' } = {}) {
     const progress = Number(length) > 0 ? Math.min(100, Math.max(0, 100 * Number(frame) / Number(length))) : 0;
-    this.$('tas-global-track').style.setProperty('--tas-progress', `${progress}%`);
+    this.setScrubProgress(this.$('tas-global-track'), progress, scrubMode);
     this.$('tas-global-position').textContent = `${frame} / ${length} ${this.words.frames}`;
     const label = this.$('tas-global-label');
     const caption = note || (this.language === 'zh' ? '全局进度' : 'Project timeline');
@@ -1358,6 +2199,7 @@ export class TasUI {
     [this.$('tas-new-red').value, this.$('tas-new-black').value] = controllers;
     this.$('tas-new-name').placeholder = this.defaultProjectName(controllers);
     syncPickers(dialog);
+    this.hideEvalPopover?.(true);
     dialog.showModal();
   }
 
@@ -1420,6 +2262,7 @@ export class TasUI {
   }
 
   setSession(session) {
+    this.finishMiddleTimelineScroll(false);
     this.stopRecording();
     this.clearKeyboard();
     this.session = session;
@@ -1431,24 +2274,23 @@ export class TasUI {
     this.assistSourceRequests = [];
     this.assist.sources.forEach((source, seat) => {
       const controller = AI_CONTROLLERS.find(model => model.id === source && model.tas !== false);
-      const ready = source === 'follow' || source === 'off' ||
-        (controller && (controller.kind !== 'policy' || session.identity?.[source]));
-      const fallback = session.identity?.[DEFAULT_ASSIST_SOURCE] ? DEFAULT_ASSIST_SOURCE : 'follow';
-      session.setIntentSource?.(seat, ready ? source : fallback);
-      if (controller && !ready) void this.setAssistSource(seat, source, { restoring: true });
-      this.$(`tas-assist-source-${seat}`).value = this.assistSourceChoice(seat);
+      const offloaded = controller && !!this.hooks.canOffloadAssistController?.(source);
+      const needsLoad = controller && !offloaded && (this.hooks.hasUnloadedControllers
+        ? this.hooks.hasUnloadedControllers([source]) : controller.kind === 'policy' && !session.identity?.[source]);
+      const ready = source === 'follow' || source === 'off' || (controller && !needsLoad);
+      session.setIntentSource?.(seat, ready ? source : DEFAULT_ASSIST_SOURCE);
+      if (controller && !ready && !this._startupViewportRestore) void this.setAssistSource(seat, source, { restoring: true });
+      this.syncAssistSourceSelect(this.$('tas-assist-source-' + seat), source);
     });
     this.syncGeneratorPickers();
-    this.afterSeek();
+    this.afterSeek({ restoreViewport: true });
     if (this.active) this.focusEditor('timeline');
   }
 
   setActive(active) {
+    if (!active) this.finishMiddleTimelineScroll(false);
     const wasActive = this.active;
-    if (wasActive && !active) {
-      const wrap = this.panelRoot.querySelector('.tas-table-wrap');
-      this.parkedTimeline = { scrollTop: wrap?.scrollTop ?? 0, follow: this.timelineFollow };
-    }
+    if (wasActive && !active) this.flushViewPositions(true);
     this.stopRecording();
     this.active = active;
     this.configRoot.hidden = !active;
@@ -1458,10 +2300,6 @@ export class TasUI {
     this.$('tas-ammo').hidden = !active;
     if (!active) {
       this._lastWrapHeight = 0;
-      if (this._repeatRefreshRaf) {
-        cancelAnimationFrame(this._repeatRefreshRaf);
-        this._repeatRefreshRaf = 0;
-      }
       this.clearPlayheadMorph?.();
       this.cancelSmoothTimelineScroll?.();
       this.cancelScrollSeek?.();
@@ -1469,20 +2307,14 @@ export class TasUI {
       this.$('tas-video-dialog')?.close();
       this.$('tas-new-dialog')?.close();
       this.$('tas-assist-dialog')?.close();
+      this.unmountKeySettings();
       if (this.$('tas-library')?.open) this.$('tas-library').close();
     } else if (!wasActive) {
       this._snapTimelineNext = true;
     }
     this.$('screen').tabIndex = active ? 0 : -1;
     if (active) {
-      const parked = this.parkedTimeline;
-      this.parkedTimeline = null;
-      if (parked && this.centerFollow !== true) {
-        this.cancelSmoothTimelineScroll();
-        this.setTimelineScrollTop(this.panelRoot.querySelector('.tas-table-wrap'), parked.scrollTop);
-      }
-      this.afterSeek({ followTimeline: parked ? this.centerFollow === true : true });
-      if (parked && this.centerFollow !== true) this.timelineFollow = parked.follow;
+      this.afterSeek({ restoreViewport: !wasActive });
       this.status(this.words.ready);
       this.focusEditor('timeline');
     }
@@ -1490,8 +2322,12 @@ export class TasUI {
 
   setLanguage(language) {
     if (this.language === language) return;
+    this.finishStepHold();
+    this.finishMiddleTimelineScroll(false);
+    if (this.active) this.flushViewPositions(true);
     this.language = language;
     this.build();
+    if (this.active && this.session && !this._startupViewportRestore) this.restoreViewPositions();
   }
 
   async run(action) {
@@ -1500,29 +2336,265 @@ export class TasUI {
     catch (error) { console.error('TAS operation failed', error); this.stopRecording(); this.status(error.message ?? String(error), true); this.refresh(); }
   }
 
+  /** The keymap, created on first use. A partially constructed instance (or a
+   *  test double that only borrows the prototype) still gets working defaults
+   *  instead of crashing on an undefined keymap. */
+  hotkeys() {
+    return this.keymap ??= new TasKeymap();
+  }
+
+  /** Rebuild the custom-key editor inside whatever host the shortcuts dialog
+   *  offers. The editor lives in that dialog rather than on the deck, so there
+   *  is exactly one place to look for "what key does what". */
+  refreshKeySettings() {
+    const host = this._keySettingsHost;
+    if (!host) return;
+    const zh = this.language === 'zh';
+    const keymap = this.hotkeys();
+    const conflicts = keymap.conflicts();
+    const conflictsHtml = conflicts.length
+      ? `<p class="tas-keys-conflicts">${zh ? '以下按键被多个操作共用，按下时只触发排在前面的那个：' : 'These keys answer to more than one action; only the first match runs: '}${
+        conflicts.map(([code, ids]) => `${escHtml(this.keyLabel(code))} → ${ids.map(id => escHtml(actionName(keyAction(id), this.language))).join(' / ')}`).join('；')}</p>`
+      : '';
+    const rows = [];
+    for (const group of KEY_GROUPS) {
+      const actions = KEY_ACTIONS.filter(action => action.group === group.id);
+      if (!actions.length) continue;
+      rows.push(`<section class="tas-keys-group"><h4>${escHtml(actionName(group, this.language))}</h4><ul class="tas-keys-list">`);
+      for (const action of actions) {
+        const codes = keymap.codesFor(action.id);
+        const custom = keymap.isCustom(action.id);
+        const capture = this._keymapRebinding === action.id;
+        const chips = codes.map(code => `<span class="tas-key-chip${custom ? ' is-custom' : ''}">${
+          escHtml(this.keyLabel(code))}<button type="button" data-key-remove="${escHtml(action.id)}" data-key-code="${escHtml(code)}" aria-label="${
+            escHtml(zh ? `移除 ${this.keyLabel(code)}` : `Remove ${this.keyLabel(code)}`)}"${codes.length <= 1 ? ' disabled' : ''}>×</button></span>`).join('');
+        rows.push(`<li class="tas-keys-row${custom ? ' is-custom' : ''}" data-key-action="${escHtml(action.id)}">
+          <span class="tas-keys-name">${escHtml(actionName(action, this.language))}${
+            action.requiresShift ? '<em class="tas-keys-hint">Shift</em>' : ''}</span>
+          <span class="tas-keys-chips">${chips}<button type="button" class="tas-key-add" data-key-add="${escHtml(action.id)}"${
+            capture ? ' disabled' : ''} aria-label="${escHtml(zh ? `为${actionName(action, this.language)}添加按键` : `Add a key for ${actionName(action, this.language)}`)}">${
+            capture ? escHtml(zh ? '请按键…' : 'Press a key…') : '＋'}</button>${
+            custom ? `<button type="button" class="tas-key-revert" data-key-revert="${escHtml(action.id)}" aria-label="${
+              escHtml(zh ? '恢复该操作的默认按键' : "Restore this action's default key")}">↺</button>` : ''}</span>
+        </li>`);
+      }
+      rows.push('</ul></section>');
+    }
+    host.innerHTML = `${conflictsHtml}
+      <p class="tas-keys-hintline">${zh ? '按「＋」再按一个键即可追加，按 × 移除；每个操作至少保留一个键。' : 'Press ＋ then a key to add one, × to remove one. Every action keeps at least one key.'}</p>
+      <div class="tas-keys-body">${rows.join('')}</div>
+      <div class="tas-keys-footer">
+        <button id="tas-keys-reset" type="button"${keymap.custom.size ? '' : ' disabled'}>${zh ? '恢复全部默认' : 'Reset all'}</button>
+      </div>`;
+    host.querySelectorAll('[data-key-add]').forEach(button => {
+      button.addEventListener('click', () => this.beginKeyCapture(button.dataset.keyAdd));
+    });
+    host.querySelectorAll('[data-key-remove]').forEach(button => {
+      button.addEventListener('click', () => {
+        this.hotkeys().removeCode(button.dataset.keyRemove, button.dataset.keyCode);
+        this.refreshKeySettings();
+      });
+    });
+    host.querySelectorAll('[data-key-revert]').forEach(button => {
+      button.addEventListener('click', () => {
+        this.hotkeys().resetAction(button.dataset.keyRevert);
+        this.refreshKeySettings();
+      });
+    });
+    host.querySelector('#tas-keys-reset')?.addEventListener('click', () => {
+      this.hotkeys().resetAll();
+      this.refreshKeySettings();
+      this.refresh();
+    });
+  }
+
+  /** Mount the key editor into a host node (the shortcuts dialog section). */
+  mountKeySettings(host) {
+    this._keySettingsHost = host ?? null;
+    this.refreshKeySettings();
+  }
+
+  unmountKeySettings() {
+    this.cancelKeyCapture();
+    this._keySettingsHost = null;
+  }
+
+  /** Localized key label, so the shortcuts dialog never shows "Num Add". */
+  keyLabel(code) {
+    return codeLabel(code, this.language);
+  }
+
+  /** Listen for exactly one keystroke and bind it to `actionId`. */
+  beginKeyCapture(actionId) {
+    this.cancelKeyCapture();
+    const keymap = this.hotkeys();
+    const zh = this.language === 'zh';
+    this._keymapRebinding = actionId;
+    this.refreshKeySettings();
+    const onKeyDown = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.code === 'Escape' || event.key === 'Escape') {
+        this.cancelKeyCapture();
+        this.refreshKeySettings();
+        return;
+      }
+      if (!isBindableCode(event.code)) {
+        this.status(zh ? '该键不能用作快捷键（修饰键与 Esc 保留）' : 'That key cannot be bound (modifiers and Esc are reserved)', true);
+        return;
+      }
+      const result = keymap.addCode(actionId, event.code);
+      if (!result.ok && result.reason === 'duplicate') {
+        this.status(zh ? '该键已在此操作上' : 'That key is already bound here', true);
+        return;
+      }
+      if (!result.ok) {
+        this.status(zh ? '无法绑定该键' : 'Could not bind that key', true);
+        return;
+      }
+      this.status('');
+      this.cancelKeyCapture();
+      this.refreshKeySettings();
+      this.refresh();
+    };
+    this._keymapCaptureHandler = onKeyDown;
+    globalThis.addEventListener?.('keydown', onKeyDown, true);
+  }
+
+  cancelKeyCapture() {
+    if (this._keymapCaptureHandler) {
+      globalThis.removeEventListener?.('keydown', this._keymapCaptureHandler, true);
+      this._keymapCaptureHandler = null;
+    }
+    this._keymapRebinding = null;
+  }
+
   status(message, error = false) {
     this.message = message;
     this.error = error;
-    this.$('tas-status').textContent = message;
-    this.$('tas-status').classList.toggle('error', error);
-    if (error && this.$('tas-library')?.open) {
-      const status = this.$('tas-project-status');
-      status.textContent = message;
-      status.classList.add('error');
+    const node = this.$?.('tas-status');
+    if (node) {
+      node.textContent = message;
+      node.classList?.toggle?.('error', error);
+    }
+    const projectStatus = error ? this.$?.('tas-project-status') : null;
+    if (projectStatus && this.$?.('tas-library')?.open) {
+      projectStatus.textContent = message;
+      projectStatus.classList?.add?.('error');
     }
   }
 
   changed() { this.unsaved = true; this.autoSave(); this.refresh(); this.hooks.intentWake?.(); }
-  afterSeek({ keepKeys = false, keepFrameQueue = false, followTimeline = true } = {}) {
+  afterSeek({ keepKeys = false, keepFrameQueue = false, followTimeline = true, restoreViewport = false } = {}) {
     this.resetFrameOverwriteEdit();
     this.mousePad = null;
     if (!keepKeys) this.clearKeyboard({ keepFrameQueue });
     if (this.centerFollow !== true) this.clearPlayheadMorph?.();
     this.timelineFollow = followTimeline;
     this.syncGeneratorPickers();
+    this.syncSeatRoleMarkup();
     this.hooks.resetClock();
-    this.refresh();
+    if (restoreViewport && !this._startupViewportRestore) this.restoreViewPositions();
+    else this.refresh();
     this.hooks.intentWake?.();
+  }
+
+  beginStartupViewportRestore() {
+    this._startupViewportRestore = true;
+    this.panelRoot.dataset.viewportRestoring = '1';
+    if (this._startupEnterTimer) {
+      clearTimeout(this._startupEnterTimer);
+      this._startupEnterTimer = 0;
+    }
+    delete this.panelRoot.dataset.startupEnter;
+  }
+
+  finishStartupViewportRestore({ animateEnter = false } = {}) {
+    this._startupViewportRestore = false;
+    delete this.panelRoot.dataset.viewportRestoring;
+    const smooth = !!animateEnter && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    this._startupAnimateEnter = smooth;
+    if (smooth) {
+      this.panelRoot.dataset.startupEnter = '1';
+      if (this._startupEnterTimer) clearTimeout(this._startupEnterTimer);
+      this._startupEnterTimer = setTimeout(() => {
+        this._startupEnterTimer = 0;
+        delete this.panelRoot.dataset.startupEnter;
+      }, 320);
+    }
+    try {
+      this.restoreViewPositions();
+    } finally {
+      this._startupAnimateEnter = false;
+    }
+  }
+
+  viewLayout() {
+    const session = this.session;
+    if (!session) return null;
+    const projectId = this.hooks?.currentProject?.()?.id;
+    const fallback = session.config?.seed;
+    if (!projectId && !Number.isInteger(fallback)) return null;
+    const key = VIEWPORT_STORAGE_PREFIX + (projectId ? 'project:' + projectId : 'seed:' + fallback);
+    if (this._viewLayout?.key === key) return this._viewLayout;
+    let data;
+    try { data = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { /* optional */ }
+    return this._viewLayout = { key, maps: data?.maps, timelines: { ...data?.timelines } };
+  }
+
+  viewTimelineKey() {
+    const s = this.session;
+    const index = s?.activeMapIndex ?? 0;
+    return String(index) + ':' + (s?.maps?.[index]?.id ?? 'current');
+  }
+
+  restoreViewPositions() {
+    this.cancelSmoothTimelineScroll?.();
+    this._restoreMapStrip = true;
+    this._snapTimelineNext = true;
+    // In center-locked mode, the viewport is always anchored cleanly to session.frame;
+    // restoring a stale localStorage scrollTop would desync the playhead and trigger a rebound!
+    if (this.centerFollow === true) {
+      this._restoreTimelineTop = null;
+      this.timelineFollow = true;
+    } else {
+      const top = this.viewLayout()?.timelines[this.viewTimelineKey()];
+      this._restoreTimelineTop = Number.isFinite(top) && top >= 0 ? top : null;
+      if (this._restoreTimelineTop != null) this.timelineFollow = false;
+    }
+    this.refresh();
+  }
+
+  rememberViewPosition(axis, element) {
+    if (!this.active || !this.session || !element?.isConnected || this._startupViewportRestore ||
+        this.busy || this.seeking || this._restoreTimelineTop != null || this._restoreMapStrip) return;
+    if (axis === 'maps' ? !element.clientWidth || element.scrollWidth <= element.clientWidth
+      : !element.clientHeight || element.scrollHeight <= element.clientHeight) return;
+    const layout = this.viewLayout();
+    if (!layout) return;
+    if (axis === 'maps') {
+      if (layout.maps === element.scrollLeft) return;
+      layout.maps = element.scrollLeft;
+    } else {
+      const key = this.viewTimelineKey();
+      if (layout.timelines[key] === element.scrollTop) return;
+      layout.timelines[key] = element.scrollTop;
+    }
+    (this._viewWrites ??= new Map()).set(layout.key, layout);
+    if (!this._viewWriteTimer) this._viewWriteTimer = setTimeout(() => this.flushViewPositions(), 200);
+  }
+
+  flushViewPositions(capture = false) {
+    if (capture) {
+      this.rememberViewPosition('maps', this.$('tas-map-picker'));
+      this.rememberViewPosition('timeline', this.panelRoot?.querySelector?.('.tas-table-wrap'));
+    }
+    clearTimeout(this._viewWriteTimer);
+    this._viewWriteTimer = null;
+    for (const [key, layout] of this._viewWrites ?? []) {
+      try { localStorage.setItem(key, JSON.stringify({ maps: layout.maps, timelines: layout.timelines })); } catch { /* optional */ }
+    }
+    this._viewWrites?.clear();
   }
 
   unloadedActiveMapControllers() {
@@ -1539,15 +2611,40 @@ export class TasUI {
   async ensureActiveMapControllers() {
     const missing = this.unloadedActiveMapControllers();
     if (!missing) return true;
-    await this.hooks.ensureControllers?.(missing, { showLoader: true });
+    // A model load never blocks the editor: no stage overlay, and the progress
+    // goes to the status line so the timeline stays visible and editable.
+    await this.hooks.ensureControllers?.(missing, { showLoader: false, onProgress: info => this.noteModelProgress(info) });
+    this.status('');
     return true;
   }
 
-  async seek(frame, { keepKeys = false, keepFrameQueue = false } = {}) {
+  /** Report model-loading progress without covering the canvas. */
+  noteModelProgress(info) {
+    const zh = this.language === 'zh';
+    const name = info?.name || info?.label || 'AI';
+    if (info?.stage === 'compile') {
+      this.status(zh ? `正在初始化 ${name} 推理内核…（时间线可继续编辑）` : `Initializing ${name} runtime… (the timeline stays editable)`);
+      return;
+    }
+    if (info?.total > 0) {
+      const pct = Math.min(99, Math.round((info.loaded / info.total) * 100));
+      this.status(zh
+        ? `后台载入 ${name} 权重 · ${pct}%（时间线可继续编辑）`
+        : `Loading ${name} weights in the background · ${pct}% (the timeline stays editable)`);
+      return;
+    }
+    this.status(zh ? `后台载入 ${name} 权重…（时间线可继续编辑）` : `Loading ${name} weights in the background… (the timeline stays editable)`);
+  }
+
+  async seek(frame, { keepKeys = false, keepFrameQueue = false, keepStepHold = false } = {}) {
     this.cancelScrollSeek?.();
-    this.stopRecording({ keepKeys, keepFrameQueue });
+    this.stopRecording({ keepKeys, keepFrameQueue, keepStepHold });
     const missing = this.unloadedActiveMapControllers();
-    if (missing) await this.hooks.ensureControllers?.(missing, { showLoader: true });
+    if (missing) await this.hooks.ensureControllers?.(missing, { showLoader: false, onProgress: info => this.noteModelProgress(info) });
+    if (this.willScrollInFreeMode?.(frame)) {
+      this.clearPlayheadMorph?.();
+      this.setFreeTimelineJumping?.(true);
+    }
     await this.withSeek(async options => {
       await this.session.seekAsync(frame, options);
       this.afterSeek({ keepKeys, keepFrameQueue: true });
@@ -1573,6 +2670,9 @@ export class TasUI {
       this.seeking = false;
       this.busy = false;
       this.refresh();
+      if (this._scrollMotion?.kind !== 'free-ease') {
+        this.setFreeTimelineJumping?.(false);
+      }
     }
   }
 
@@ -1650,12 +2750,129 @@ export class TasUI {
     } finally { this.busy = false; this.refresh(); }
   }
 
-  async history(direction) {
+  async history(direction, { skipBackup = false, deferRefresh = false } = {}) {
     this.stopRecording();
-    if (!this.session[direction === 'undo' ? 'canUndo' : 'canRedo']) return;
-    this.busy = true; this.refresh();
-    try { await this.backup(direction); await this.session[direction](); this.afterSeek(); this.changed(); }
-    finally { this.busy = false; this.refresh(); }
+    if (!this.session?.[direction === 'undo' ? 'canUndo' : 'canRedo']) return false;
+    // Freeze controls via native inert (same as withSeek) instead of toggling
+    // Freeze controls via native inert (same as withSeek) instead of toggling
+    // every button's :disabled opacity, preventing full-screen grey flicker.
+    const prevSeeking = this.seeking;
+    // Undo and redo move whole stretches of the tape around. Capture the shape
+    // first so the rows can show what happened instead of silently repainting.
+    const wasShape = this.tapeShape();
+    this.busy = true;
+    this.seeking = true;
+    this.refresh();
+    try {
+      if (!skipBackup) await this.backup(direction);
+      await this.session[direction]();
+      this.afterSeek();
+      this.animateTapeChange(wasShape, direction);
+      this.unsaved = true;
+      this.autoSave();
+      return true;
+    } finally {
+      this.seeking = prevSeeking;
+      this.busy = false;
+      this._suppressDeckAnimOnce = true;
+      // A held Ctrl+Z queues many steps. Repainting the entire table per step is
+      // what made long holds crawl, so a deferred step leaves painting to the
+      // queue drain, which throttles it to roughly one repaint per 40 ms.
+      if (!deferRefresh) this.refresh();
+      this.hooks.intentWake?.();
+    }
+  }
+
+  /** Frame count, ghost count and cursor — enough to tell an undo that deleted
+   *  frames from one that restored them or merely rewrote an input. */
+  tapeShape() {
+    const session = this.session;
+    if (!session) return null;
+    return {
+      length: session.length ?? 0,
+      ghosts: session.ghostCount ?? 0,
+      frame: session.frame ?? 0,
+    };
+  }
+
+  /** Turn a before/after tape comparison into the same row animations that the
+   *  trim and restore buttons already use, so undo/redo never lands as a silent
+   *  repaint. A change that keeps the frame count pulses the row it touched. */
+  animateTapeChange(before, direction = 'undo') {
+    const after = this.tapeShape();
+    if (!before || !after) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (after.length < before.length) {
+      this._ghostFadeAnim = { from: after.length, at: now, kind: 'trim' };
+      this._rowFlashAnim = null;
+    } else if (after.length > before.length) {
+      this._ghostFadeAnim = { from: before.length, at: now, kind: 'restore' };
+      this._rowFlashAnim = null;
+    } else {
+      // Same frame count: the change happened in place, so pulse that row.
+      this._ghostFadeAnim = null;
+      this._rowFlashAnim = { frame: after.frame, at: now, kind: direction };
+    }
+  }
+
+  queueHistory(direction) {
+    if (!this.session || this.dialogOpen ||
+        (this.seeking && !this._historyRunning) ||
+        (this.busy && !this._historyRunning)) return;
+    this._historyQueue ??= [];
+    // Cap backlog during fast key-hold so releasing Ctrl+Z / Ctrl+Y stops promptly.
+    if (this._historyRunning && this._historyQueue.length >= 6) return this._historyPromise;
+    this._historyQueue.push(direction);
+    if (this._historyRunning) return this._historyPromise;
+    this._historyPromise = this.run(() => this._drainHistoryQueue());
+    return this._historyPromise;
+  }
+
+  async _drainHistoryQueue() {
+    if (this._historyRunning) return;
+    this._historyRunning = true;
+    let backedUp = false;
+    // Repaint at most this often while a burst runs. Each repaint is a full
+    // table pass, so doing it per step is what held a long Ctrl+Z to a crawl;
+    // ~40 ms still shows continuous movement at ~25 Hz.
+    const PAINT_INTERVAL = 40;
+    let lastPaint = 0;
+    try {
+      while (this._historyQueue?.length) {
+        const direction = this._historyQueue.shift();
+        try {
+          const ran = await this.history(direction, { skipBackup: backedUp, deferRefresh: true });
+          if (ran !== false) backedUp = true;
+        } catch (error) {
+          this._historyQueue = [];
+          throw error;
+        }
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (this.session && !this.seeking && now - lastPaint >= PAINT_INTERVAL) {
+          lastPaint = now;
+          this.refresh();
+        }
+        // Wait for the next paint between steps so the playhead actually moves
+        // and each step lands in its own frame instead of merging into one task.
+        if (this._historyQueue?.length) await this.yieldToPaint();
+      }
+    } finally {
+      this._historyRunning = false;
+      this._historyPromise = null;
+      // Always finish on a complete, up-to-date picture.
+      if (this.session && !this.seeking) {
+        this._suppressDeckAnimOnce = true;
+        this.refresh();
+      }
+    }
+  }
+
+  /** Resolve on the next paint, so a burst of steps never merges into one
+   *  long task. Falls back to a macrotask on hosts without rAF. */
+  yieldToPaint() {
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') return new Promise(resolve => raf(() => resolve()));
+    return new Promise(resolve => setTimeout(resolve, 0));
   }
 
   async applySeed() {
@@ -1680,8 +2897,11 @@ export class TasUI {
 
   async selectMap(index) {
     this.stopRecording();
+    this.cancelSmoothTimelineScroll?.();
     await this.withSeek(async () => {
+      const hydrate = this.hooks?.hydrateMapIntents?.(index);
       await this.session.selectMap(index);
+      if (hydrate) await hydrate;
       this.afterSeek();
       this.autoSave();
     });
@@ -1692,8 +2912,11 @@ export class TasUI {
     const index = this.session.activeMapIndex + (direction < 0 && this.session.frame > 0 ? 0 : direction);
     if (index < 0 || index >= this.session.maps.length) return;
     this.stopRecording();
+    this.cancelSmoothTimelineScroll?.();
     await this.withSeek(async options => {
+      const hydrate = this.hooks?.hydrateMapIntents?.(index);
       await this.session.seekMapStart(index, options);
+      if (hydrate) await hydrate;
       this.afterSeek();
       this.autoSave();
     });
@@ -1729,7 +2952,7 @@ export class TasUI {
 
   openAnchoredDialog(dialog, triggerEl, align = 'center') {
     if (!dialog) return;
-    this.hideEvalPopover?.();
+    this.hideEvalPopover?.(true);
     if (!dialog.open) dialog.showModal();
     triggerEl?.setAttribute?.('aria-expanded', 'true');
     const position = () => {
@@ -1826,12 +3049,24 @@ export class TasUI {
   showEvalPopover(anchor) {
     const pop = this.$?.('tas-eval-popover');
     if (!pop || !anchor?.dataset?.tipHead || !anchor.getBoundingClientRect) return;
-    const head = this.$('tas-eval-pop-head');
-    const body = this.$('tas-eval-pop-body');
-    if (head) head.textContent = anchor.dataset.tipHead;
-    if (body) {
-      body.textContent = anchor.dataset.tipBody || '';
-      body.hidden = !anchor.dataset.tipBody;
+    if (this._tipHideTimer) {
+      clearTimeout(this._tipHideTimer);
+      this._tipHideTimer = 0;
+    }
+    this._visibleTipAnchor = anchor;
+    this.updateEvalPopoverText(anchor);
+    // Promote popover into the browser Top Layer *after* any open modal <dialog>
+    // so tooltips inside 工程管理 / 导出视频 / 操作辅助 are never occluded by the dialog!
+    if (typeof pop.showPopover === 'function') {
+      const topDialog = anchor.closest?.('dialog[open]') ?? globalThis.document?.querySelector?.('dialog[open]') ?? null;
+      const alreadyOpen = !!pop.matches?.(':popover-open');
+      if (!alreadyOpen || this._popoverPromotedDialog !== topDialog) {
+        if (alreadyOpen) {
+          try { pop.hidePopover(); } catch {}
+        }
+        try { pop.showPopover(); } catch {}
+        this._popoverPromotedDialog = topDialog;
+      }
     }
     const rect = anchor.getBoundingClientRect();
     const popWidth = pop.offsetWidth;
@@ -1849,16 +3084,61 @@ export class TasUI {
     pop.setAttribute('aria-hidden', 'false');
   }
 
-  hideEvalPopover() {
+  updateEvalPopoverText(anchor) {
+    const head = this.$('tas-eval-pop-head');
+    const keysEl = this.$('tas-eval-pop-keys');
+    const body = this.$('tas-eval-pop-body');
+    const text = anchor.dataset.tipBody || '';
+    const keys = anchor.dataset.tipKeys || '';
+    if (head && head.textContent !== anchor.dataset.tipHead) head.textContent = anchor.dataset.tipHead;
+    if (keysEl) {
+      if (keysEl.dataset.keys !== keys) {
+        keysEl.dataset.keys = keys;
+        if (keys) keysEl.innerHTML = renderKeyComboHtml(keys);
+        else keysEl.textContent = '';
+      }
+      if (keysEl.hidden !== !keys) keysEl.hidden = !keys;
+    }
+    if (body) {
+      if (body.dataset.tipRendered !== text) {
+        body.dataset.tipRendered = text;
+        const html = renderTipBodyHtml(text);
+        if (html !== null) body.innerHTML = html;
+        else body.textContent = text;
+      }
+      if (body.hidden !== !text) body.hidden = !text;
+    }
+  }
+
+  hideEvalPopover(immediate = false) {
+    this._visibleTipAnchor = null;
     this._hoverTipAnchor = null;
     if (this._tipTimer) {
       clearTimeout(this._tipTimer);
       this._tipTimer = 0;
     }
+    if (this._tipHideTimer) {
+      clearTimeout(this._tipHideTimer);
+      this._tipHideTimer = 0;
+    }
     const pop = this.$?.('tas-eval-popover');
     if (pop?.dataset?.open === '1') {
       delete pop.dataset.open;
       pop.setAttribute('aria-hidden', 'true');
+    }
+    if (typeof pop?.hidePopover === 'function' && pop.matches?.(':popover-open')) {
+      if (immediate) {
+        try { pop.hidePopover(); } catch {}
+        this._popoverPromotedDialog = null;
+      } else {
+        this._tipHideTimer = setTimeout(() => {
+          this._tipHideTimer = 0;
+          if (pop.dataset?.open !== '1' && pop.matches?.(':popover-open')) {
+            try { pop.hidePopover(); } catch {}
+            this._popoverPromotedDialog = null;
+          }
+        }, 230);
+      }
     }
   }
 
@@ -1917,7 +3197,25 @@ export class TasUI {
     }
   }
 
-  stopRecording({ keepKeys = false, focusTimeline = false, keepFrameQueue = false } = {}) {
+  /** The single entry point for changing the capture mode.
+   *  `captureMode` (which options are shown) and `recording` (a live capture is
+   *  running) used to be two independent booleans, which let the segmented
+   *  button and the J key disagree. Every writer now goes through here so the
+   *  invariant "recording implies live" always holds.
+   *  Any explicit mode choice ends a running capture: the user asked for a
+   *  different editing mode, so the live tape must be committed first. */
+  setCaptureMode(mode, { focusTimeline = true } = {}) {
+    if (mode !== 'frame' && mode !== 'live') return;
+    if (this.recording || this.recordingPending) this.stopRecording({ focusTimeline });
+    if (this.captureMode !== mode) {
+      this.captureMode = mode;
+      this.refresh();
+    }
+    if (focusTimeline && !this.recording) this.focusEditor('timeline');
+  }
+
+  stopRecording({ keepKeys = false, focusTimeline = false, keepFrameQueue = false, keepStepHold = false } = {}) {
+    if (!keepStepHold) this.finishStepHold();
     // Invalidate preparation that may still be awaiting disk I/O or replay.
     this.recordingRequest = (this.recordingRequest ?? 0) + 1;
     const wasRecording = this.recording;
@@ -1936,16 +3234,18 @@ export class TasUI {
     if (focusTimeline) this.focusEditor('timeline');
   }
 
-  togglePlayback(scope = 'map') {
+  togglePlayback(scope = 'map', { pauseAny = false } = {}) {
     const wasRecording = this.recording;
     const wasPlaying = !this.hooks.paused();
     const wasBusy = this.busy;
     const sameScope = this.playScope === scope;
     this.mousePad = null;
+    this.cancelScrollSeek?.();
+    this.finishStepHold?.();
     this.stopRecording();
     this.playScope = scope;
     if (!wasRecording && !wasBusy && !(scope === 'map' && this.session.roundEnded)) {
-      const willPause = wasPlaying && sameScope;
+      const willPause = wasPlaying && (sameScope || pauseAny);
       if (!willPause && this.hooks.hasUnloadedControllers?.(this.currentControllers())) {
         this.run(async () => {
           await this.ensureActiveMapControllers();
@@ -1962,6 +3262,8 @@ export class TasUI {
 
   async startRecording() {
     const mode = this.recordMode;
+    // Live capture always runs in live mode; the invariant is kept here so a
+    // recording can never be started while the frame options are on screen.
     this.captureMode = 'live';
     this.stopRecording({ keepKeys: true });
     if (this.session.roundEnded) {
@@ -1978,7 +3280,7 @@ export class TasUI {
       this.busy = true; this.refresh();
       const missing = this.unloadedActiveMapControllers();
       if (missing) {
-        await this.hooks.ensureControllers?.(missing, { showLoader: true });
+        await this.hooks.ensureControllers?.(missing, { showLoader: false, onProgress: info => this.noteModelProgress(info) });
         if (cancelled()) return;
       }
       await this.backup(mode === 'overwrite' ? this.words.overwrite : this.words.recording);
@@ -2009,9 +3311,16 @@ export class TasUI {
   }
 
   recordFrame() {
-    if (!this.recording || this.busy) return;
-    if (this.session.roundEnded) { this.stopRecording({ focusTimeline: true }); return; }
-    if (this.recordMode !== 'overwrite' && this.session.frame < this.session.length) { this.stopRecording(); return; }
+    if (!this.recording || this.busy || this._liveAdvancing) return;
+    // A live capture exists to write what the player does, now. It must never
+    // stop on its own for a bookkeeping reason, so both "the round is over" and
+    // "the cursor slipped behind the tape" re-arm and keep going instead of
+    // silently ending the take.
+    if (this.session.roundEnded) { this.continueLiveRecording(); return; }
+    if (this.recordMode !== 'overwrite' && this.session.frame < this.session.length) {
+      this.rearmLiveRecording();
+      return;
+    }
     const map = this.session.activeMapIndex;
     // Live keys are separate from the persistent manual edit settings.
     const masks = this.liveInput();
@@ -2021,8 +3330,72 @@ export class TasUI {
     this.taps = [0, 0]; this.unsaved = true;
     this.autoSave();
     if ((flags & 64) || this.session.roundEnded || map !== this.session.activeMapIndex) {
-      this.stopRecording({ focusTimeline: true });
+      // The round boundary is not the end of the take: open the next round and
+      // keep recording, which is what "实时操作" means to the person playing.
+      this.continueLiveRecording();
     } else this.playbackDirty = true;
+  }
+
+  /** Carry a running live capture across a round boundary. Falls back to a
+   *  clean stop (keeping everything already recorded) when the round cannot be
+   *  advanced — never a silent freeze. */
+  continueLiveRecording() {
+    if (this._liveAdvancing) return this._liveAdvance;
+    this._liveAdvancing = true;
+    const zh = this.language === 'zh';
+    this._liveAdvance = (async () => {
+      try {
+        if (!this.recording) return;
+        if (!this.session.roundEnded || typeof this.session.advanceToNextMap !== 'function') {
+          this.stopRecording({ focusTimeline: true });
+          this.status(zh
+            ? '实时录制停在本局结束处；前进到下一局后按 J 可继续。'
+            : 'Live capture stopped at the round boundary; press J again after moving on.');
+          return;
+        }
+        this.status(zh ? '本局结束，正在进入下一局继续实时录制…' : 'Round complete — opening the next round and keeping the capture running…');
+        await this.withSeek(async () => { await this.session.advanceToNextMap(); });
+        if (!this.recording) return;
+        this.afterSeek({ keepKeys: true, keepFrameQueue: true });
+        this.taps = [0, 0];
+        this.status(this.words.live);
+      } catch (error) {
+        // Never roll back a good take because the next round refused to open.
+        this.stopRecording({ focusTimeline: true });
+        this.status(error?.message ?? String(error), true);
+      } finally {
+        this._liveAdvancing = false;
+        this._liveAdvance = null;
+      }
+    })();
+    return this._liveAdvance;
+  }
+
+  /** Put the cursor back on the append point instead of ending the take when it
+   *  drifted behind the tape (a settled round can leave `playableLength` short
+   *  of the tape length, which used to stop live recording instantly). */
+  rearmLiveRecording() {
+    if (this._liveAdvancing) return this._liveAdvance;
+    this._liveAdvancing = true;
+    const zh = this.language === 'zh';
+    this._liveAdvance = (async () => {
+      try {
+        if (!this.recording) return;
+        const target = Math.max(this.session.length ?? 0, this.session.playableLength ?? 0);
+        if (this.session.frame >= target) return;
+        await this.withSeek(async () => { await this.session.seekAsync(target); });
+        if (!this.recording) return;
+        this.afterSeek({ keepKeys: true, keepFrameQueue: true });
+        this.status(zh ? '已对齐到末尾继续实时录制' : 'Re-armed at the tape end — live capture continues');
+      } catch (error) {
+        this.stopRecording({ focusTimeline: true });
+        this.status(error?.message ?? String(error), true);
+      } finally {
+        this._liveAdvancing = false;
+        this._liveAdvance = null;
+      }
+    })();
+    return this._liveAdvance;
   }
 
   cancelRecording(error) {
@@ -2063,8 +3436,21 @@ export class TasUI {
   flushPlaybackUI() {
     if (!this.playbackDirty || !this.active || this.busy || this.seeking) return;
     this.playbackDirty = false;
+    // The editor is outside the fullscreen stage. Keep the global transport
+    // current but do not rebuild invisible rows or scroll the hidden timeline.
+    if (this.hooks?.fullscreen?.()) {
+      this.fullscreenEditorDirty = true;
+      this.refreshGlobal(true);
+      return;
+    }
     if (this.session.maps[this.session.activeMapIndex] !== this.renderedMap) this.refresh();
     else this.refreshFrameView(true);
+  }
+
+  restoreFullscreenEditor() {
+    if (!this.fullscreenEditorDirty || !this.active || !this.session || this.hooks?.fullscreen?.()) return;
+    this.fullscreenEditorDirty = false;
+    this.refresh();
   }
 
   focusZone(target) {
@@ -2131,6 +3517,16 @@ export class TasUI {
     this.$('tas-project-path').textContent = current.path || info.location || (zh ? '当前浏览器' : 'This browser');
     const revealBtn = this.$('tas-project-reveal');
     if (revealBtn) revealBtn.hidden = !(info.mode === 'disk' && this.hooks.revealProject);
+    const browserNote = this.$('tas-project-browser-note');
+    if (browserNote) {
+      const isBrowser = info.mode === 'browser';
+      browserNote.hidden = !isBrowser;
+      browserNote.textContent = isBrowser
+        ? (zh
+          ? '网页版提示：工程与草稿不会保存在服务器，仅保存在当前电脑的浏览器本地；清除浏览器数据后项目会丢失，重要进度请及时「导出工程」。'
+          : 'Web notice: Projects and drafts are not stored on a server — only locally in this browser. Clearing browser data will erase them; use Export to keep backups.')
+        : '';
+    }
     const list = this.$('tas-project-list');
     const buttons = info.projects.map(project => {
       const button = document.createElement('button');
@@ -2154,6 +3550,8 @@ export class TasUI {
   }
 
   onPointerDown(event) {
+    const middle = this._middleScroll;
+    if (middle && !(event.button === 1 && middle.wrap.contains(event.target))) this.finishMiddleTimelineScroll(true);
     if (!this.active || this.seeking || this.dialogOpen || this.$('tas-library')?.open || this.$('tas-new-dialog')?.open ||
         this.$('tas-video-dialog')?.open || this.$('tas-assist-dialog')?.open ||
         event.target?.closest?.('dialog[open]') || (event.button !== undefined && event.button !== 0)) return;
@@ -2178,8 +3576,12 @@ export class TasUI {
     if (zone) this.lastZone = zone;
     if (zone === 'game' && !this.frameChord) return;
     // Transport buttons finish their own action on click. Stopping here would
-    // turn a click on "Stop recording" into a second recording request.
-    const transport = ['tas-record', 'tas-play', 'tas-global-play', 'pause'].includes(event.target?.id);
+    // turn a click on "Stop recording" into a second recording request, and it
+    // would pre-empt the capture-mode buttons so their own click handler could
+    // no longer tell which mode was asked for.
+    const target = event.target;
+    const transport = ['tas-record', 'tas-play', 'tas-global-play', 'pause'].includes(target?.id) ||
+      !!target?.closest?.('[data-capture-mode], [data-live-write]');
     if (!transport && (this.recording ||
         (this.recordingPending && !this.dialogOpen && this.focusZone(event.relatedTarget) === 'game'))) {
       this.stopRecording();
@@ -2212,6 +3614,19 @@ export class TasUI {
     return this.session.controllersAt?.(frame) ?? this.session.config.controllers;
   }
 
+  /** Display role ('red' | 'black') of a seat, following the pairing recorded
+   *  with the project. Presentation only: the engine keeps spawning and
+   *  drawing its random numbers by seat index, so the tape is never swapped. */
+  seatRole(seat) {
+    const roles = this.session?.roles;
+    return roles ? roles[seat === 1 ? 1 : 0] : (seat === 0 ? 'red' : 'black');
+  }
+
+  isRedSeat(seat) { return this.seatRole(seat) === 'red'; }
+
+  /** Localized role name of a seat (红方 / 黑方). */
+  seatRoleName(seat) { return this.isRedSeat(seat) ? this.words.red : this.words.black; }
+
   syncGeneratorPickers() {
     if (!this.session) return;
     let changed = false;
@@ -2222,6 +3637,66 @@ export class TasUI {
       changed = true;
     });
     if (changed && this.configRoot?.querySelectorAll) syncPickers(this.configRoot);
+  }
+
+  /** Re-label the role-dependent static markup after the session changes.
+   *  build() only runs on construction and language switches, so the recorded
+   *  red/black pairing has to be applied to the already-rendered nodes. */
+  syncSeatRoleMarkup() {
+    if (!this.session) return;
+    const zh = this.language === 'zh';
+    const roleKey = `${this.seatRole(0)}/${this.seatRole(1)}`;
+    // Pooled timeline rows keep their old role class and aria-labels, so drop
+    // the whole row cache whenever the pairing actually changes.
+    if (this._roleKey !== undefined && this._roleKey !== roleKey) {
+      this.timelineView = null;
+      this.displayedPadMask = null;
+    }
+    this._roleKey = roleKey;
+    // Some hosts (headless test doubles) expose partial nodes; every write is optional.
+    const setRoleClass = (element, role, prefix = 'role-') => {
+      const list = element?.classList;
+      if (!list?.remove || !list?.add) return;
+      list.remove(`${prefix}red`, `${prefix}black`);
+      list.add(`${prefix}${role}`);
+    };
+    for (const seat of [0, 1]) {
+      const role = this.seatRole(seat);
+      const name = this.seatRoleName(seat);
+      const configPicker = this.$(`tas-controller-${seat}`)?.closest?.('[data-theme-picker]');
+      if (configPicker) {
+        setRoleClass(configPicker, role);
+        const label = configPicker.querySelector?.(`#tas-controller-${seat}-label`);
+        if (label && label.textContent !== name) label.textContent = name;
+        if (configPicker.dataset) configPicker.dataset.tipHead = zh ? `切换${name}操作方` : `Switch ${name} controller`;
+        if (this.configRoot?.querySelectorAll) syncPickers(this.configRoot);
+      }
+      const assistPicker = this.$(`tas-assist-source-${seat}`)?.closest?.('[data-theme-picker]');
+      if (assistPicker) setRoleClass(assistPicker, role);
+      const tag = this.panelRoot?.querySelector?.(`[data-seat-role-tag="${seat}"]`);
+      if (tag) {
+        tag.classList?.toggle?.('tas-red', role === 'red');
+        if (tag.textContent !== name) tag.textContent = name;
+      }
+      const selectButton = this.panelRoot?.querySelector?.(`[data-seat-select="${seat}"]`);
+      if (selectButton) {
+        if (selectButton.dataset) {
+          selectButton.dataset.seatRole = role;
+          selectButton.dataset.tipBody = zh ? `切换操作面板与键盘编辑目标为${name}` : `Edit and inspect ${name} in the deck and timeline`;
+        }
+        if (selectButton.textContent !== name) selectButton.textContent = name;
+      }
+      const heading = this.panelRoot?.querySelector?.(`[data-seat-heading="${seat}"]`);
+      if (heading) {
+        heading.classList?.toggle?.('tas-red', role === 'red');
+        const fold = heading.firstElementChild;
+        if (fold) {
+          const textNode = [...(fold.childNodes ?? [])].find(node => node.nodeType === 3);
+          if (textNode) textNode.nodeValue = `${name} `;
+          if (fold.dataset) fold.dataset.tipHead = zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`;
+        }
+      }
+    }
   }
 
   isAiSeat(seat, frame) {
@@ -2303,7 +3778,15 @@ export class TasUI {
     return this.resolvedMask(input[seat], seat, this.session.frame, true) ?? 0;
   }
 
-  pressFrameKey(code, seat, bit) {
+  _isHoldFrameShift(event) {
+    return !!(event?.shiftKey ||
+      event?.getModifierState?.('Shift') ||
+      (Object.prototype.hasOwnProperty.call(NUMPAD_MOVE_MASK, event?.code) &&
+       event?.getModifierState?.('NumLock') === true &&
+       !/^[0-9]$/.test(String(event?.key ?? ''))));
+  }
+
+  pressFrameKey(code, seat, bit, { holdFrame = false } = {}) {
     if (this.session.roundEnded) return;
     this.mousePad = null;
     if (!this.validFrameChord()) {
@@ -2312,10 +3795,11 @@ export class TasUI {
       input[seat] = this.editMask(seat, this.actionsForEdit(input, seat, { chord: true }));
       this.frameChord = {
         session: this.session, map: this.session.maps?.[this.session.activeMapIndex], index,
-        input, seat, held: new Map(),
+        input, seat, held: new Map(), holdFrame: false,
       };
     }
     const chord = this.frameChord;
+    if (holdFrame) chord.holdFrame = true;
     // Treat ↑ and W as the same action while either is held. Once both are
     // released, pressing either again toggles the action on this same frame.
     if (![...chord.held.values()].includes(bit)) chord.input[seat] ^= bit;
@@ -2323,25 +3807,51 @@ export class TasUI {
     this.timelineFollow = true;
   }
 
-  releaseFrameKey(code) {
+  pressFrameMoveCombo(code, seat, moveMask, { holdFrame = false } = {}) {
+    if (this.session.roundEnded) return;
+    this.mousePad = null;
+    if (!this.validFrameChord()) {
+      const index = this.session.frame;
+      const input = this.session.currentInput();
+      input[seat] = this.editMask(seat, this.actionsForEdit(input, seat, { chord: true }));
+      this.frameChord = {
+        session: this.session, map: this.session.maps?.[this.session.activeMapIndex], index,
+        input, seat, held: new Map(), holdFrame: false,
+      };
+    }
     const chord = this.frameChord;
+    if (holdFrame) chord.holdFrame = true;
+    // Set the 4 movement bits (0..15) directly from the 9-grid while preserving the fire bit (16).
+    const curMask = this.actionMask(chord.input[seat], seat);
+    chord.input[seat] = this.editMask(seat, (curMask & 16) | (moveMask & 15));
+    chord.held.set(code, `move:${moveMask}`);
+    this.timelineFollow = true;
+  }
+
+  releaseFrameKey(code, { holdFrame = false } = {}) {
+    const chord = this.frameChord;
+    if (chord && holdFrame) chord.holdFrame = true;
     if (!chord?.held.delete(code) || chord.held.size) return;
     const valid = this.validFrameChord();
     this.frameChord = null;
     if (!valid) return;
     // Commit one combination and one undo entry after the last physical keyup.
-    this.commitFrameInput(chord.index, chord.input, chord.seat, { replaceAdvance: true });
+    // Holding Shift commits in place without auto-stepping.
+    const autoStep = chord.holdFrame ? false : this.autoAdvance !== false;
+    this.commitFrameInput(chord.index, chord.input, chord.seat, { autoStep, replaceAdvance: true });
   }
 
-  clearCurrentFrameSeat(seat = this.inputSeat()) {
+  clearCurrentFrameSeat(seat = this.inputSeat(), { holdFrame = false } = {}) {
     if (!this.session || this.busy || this.session.roundEnded || seat < 0) return;
     if (!this.hooks.paused() || this.recording) this.stopRecording();
     this.clearKeyboard();
     const index = this.session.frame;
     const input = this.frameInput(index);
     input[seat] = this.editMask(seat, 0);
-    const autoStep = this.isAiSeat(seat) ? false : this.autoAdvance !== false;
+    const autoStep = (holdFrame || this.isAiSeat(seat)) ? false : this.autoAdvance !== false;
     this.commitFrameInput(index, input, seat, { autoStep, replaceAdvance: true });
+    // Clearing a frame is a delete: pulse the row so it never disappears silently.
+    this._rowFlashAnim = { frame: index, at: typeof performance !== 'undefined' ? performance.now() : Date.now(), kind: 'clear' };
   }
 
   frameKeyAction(action) {
@@ -2415,7 +3925,7 @@ export class TasUI {
     const input = this.frameInput(frame);
     if (options.fromShortcut) this.mousePad = null;
     input[seat] = this.editMask(seat, entry.mask & TAS_ACTION_MASK);
-    const autoStep = options.autoStep ?? (!this.isAiSeat(seat) && this.autoAdvance !== false);
+    const autoStep = options.holdFrame ? false : (options.autoStep ?? (!this.isAiSeat(seat) && this.autoAdvance !== false));
     this._adoptedFlash = { frame, seat, at: typeof performance !== 'undefined' ? performance.now() : Date.now() };
     this.commitFrameInput(frame, input, seat, {
       autoStep,
@@ -2433,10 +3943,112 @@ export class TasUI {
     return this.applySeatIntent(this.inputSeat(), this.session?.frame, options);
   }
 
+  timelineDisplayLength(session = this.session) {
+    if (!session) return 0;
+    const live = Math.max(session.length ?? 0, session.playableLength ?? session.length ?? 0);
+    const ghostEnd = session.ghostEnd ?? 0;
+    return ghostEnd > live ? ghostEnd - 1 : live;
+  }
+
+  hasCurrentSeatGhost(frame = this.session?.frame) {
+    if (!this.session || this.session.roundEnded) return false;
+    if (frame !== this.session.length) return false;
+    return !!this.session.ghostInputAt?.(frame);
+  }
+
+  truncateFromCurrentFrame() {
+    if (!this.session || this.busy || this.recording || this.session.roundEnded) return 0;
+    const frame = this.session.frame;
+    if (frame >= this.session.length) return 0;
+    if (!this.hooks.paused()) this.stopRecording();
+    this.clearKeyboard();
+    this.mousePad = null;
+    const removed = this.session.truncateFrom?.(frame) ?? 0;
+    if (!removed) return 0;
+    this._ghostFadeAnim = { from: frame, at: typeof performance !== 'undefined' ? performance.now() : Date.now(), kind: 'trim' };
+    this.timelineFollow = true;
+    this.changed();
+    this.status(this.language === 'zh'
+      ? `已将第 ${frame} 帧起 ${removed} 帧转为灰色残影（Shift+Enter 采纳原操作，Ctrl+Z 撤销）`
+      : `Moved ${removed} frames from F${frame} to grey ghost trail (Shift+Enter to adopt, Ctrl+Z to undo)`);
+    return removed;
+  }
+
+  restoreGhostFrames() {
+    if (!this.session || this.busy || this.recording || this.session.roundEnded) return 0;
+    if (!this.hooks.paused()) this.stopRecording();
+    this.clearKeyboard();
+    const prevLength = this.session.length ?? 0;
+    const restored = this.session.restoreGhosts?.() ?? 0;
+    if (!restored) return 0;
+    this._ghostFadeAnim = { from: prevLength, at: typeof performance !== 'undefined' ? performance.now() : Date.now(), kind: 'restore' };
+    this.timelineFollow = true;
+    this.changed();
+    this.status(this.language === 'zh' ? `已恢复 ${restored} 帧旧记录` : `Restored ${restored} ghost frames`);
+    return restored;
+  }
+
+  clearGhostFrames() {
+    if (!this.session || this.busy || this.recording) return false;
+    if (!(this.session.ghostCount > 0)) return false;
+    const reduced = !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const ghostNodes = (!reduced && this.timelineView?.rows)
+      ? [...this.timelineView.rows.values()]
+        .filter(r => r.ghostRow && typeof r.node?.animate === 'function')
+        .map(r => r.node)
+      : [];
+    if (ghostNodes.length && typeof Promise !== 'undefined') {
+      const anims = ghostNodes.map(node => node.animate(
+        [{ opacity: 0.62, transform: 'translateY(0px)' }, { opacity: 0, transform: 'translateY(-3px)' }],
+        { duration: 150, easing: 'ease-out', fill: 'forwards' },
+      ));
+      Promise.allSettled(anims.map(a => a.finished)).then(() => {
+        for (const a of anims) { try { a.cancel(); } catch {} }
+        if (this.session?.clearGhosts?.()) this.refresh();
+      });
+      return true;
+    }
+    if (!this.session.clearGhosts?.()) return false;
+    this.refresh();
+    return true;
+  }
+
+  applySeatGhost(seat, frame = this.session?.frame, options = {}) {
+    if (!this.session || this.busy || this.recording || this.session.roundEnded) return false;
+    if ((seat !== 0 && seat !== 1) || frame !== this.session.frame || frame !== this.session.length) return false;
+    const ghostPair = this.session.ghostInputAt?.(frame);
+    if (!ghostPair) return false;
+    if (!this.hooks.paused()) this.stopRecording();
+    this.clearKeyboard();
+    const input = this.frameInput(frame);
+    if (options.fromShortcut) this.mousePad = null;
+    const raw = ghostPair[seat] ?? 0;
+    input[seat] = this.isAiSeat(seat)
+      ? raw
+      : this.editMask(seat, raw & TAS_ACTION_MASK);
+    const autoStep = options.holdFrame ? false : (options.autoStep ?? (!this.isAiSeat(seat) && this.autoAdvance !== false));
+    this._adoptedFlash = { frame, seat, at: typeof performance !== 'undefined' ? performance.now() : Date.now() };
+    this.commitFrameInput(frame, input, seat, {
+      autoStep,
+      keepOnPad: options.keepOnPad ?? false,
+      replaceAdvance: true,
+      forceAdvance: !!options.fromShortcut && autoStep,
+      keepOverride: this.isAiSeat(seat) && !!(raw & TAS_OVERRIDE_BIT),
+    });
+    return true;
+  }
+
   commitFrameInput(index, input, seat, options = {}) {
     const { autoStep = this.autoAdvance !== false, keepOnPad = false, replaceAdvance = false, forceAdvance = false, keepOverride = false } = options;
     if (this.session.markers?.settlement != null && index >= this.session.markers.settlement) return;
-    if (this.hooks?.hasUnloadedControllers?.(this.currentControllers(index))) {
+    const canStepCurrent = index === this.session.frame && !this.session.roundEnded;
+    const atEnd = canStepCurrent && index === this.session.length;
+    const stepExisting = canStepCurrent && (replaceAdvance || forceAdvance);
+    const needsStep = autoStep && (atEnd || stepExisting);
+    // Only simulating a new frame needs the AI controllers. Rewriting an already
+    // recorded input is pure tape editing, so it must never wait for a model
+    // that is still loading — the timeline stays editable while models arrive.
+    if (needsStep && this.hooks?.hasUnloadedControllers?.(this.currentControllers(index))) {
       this.run(async () => {
         await this.ensureActiveMapControllers();
         this.commitFrameInput(index, input, seat, options);
@@ -2451,10 +4063,7 @@ export class TasUI {
       const natural = this.session.naturalFrameAction?.(index, seat, input);
       if (natural === (input[seat] & TAS_ACTION_MASK)) input[seat] = natural;
     }
-    const atEnd = index === this.session.frame && index === this.session.length && !this.session.roundEnded;
-    const overwriteStep = replaceAdvance && this.frameOverwrite && index === this.session.frame && !this.session.roundEnded;
-    const shortcutStep = forceAdvance && index === this.session.frame && !this.session.roundEnded;
-    if (autoStep && (atEnd || overwriteStep || shortcutStep)) this.session.step(input);
+    if (needsStep) this.session.step(input);
     else this.session.edit(index, input);
     if (keepOnPad) {
       const selection = this.mousePad?.map === map ? [...this.mousePad.input] : [0, 0];
@@ -2483,40 +4092,133 @@ export class TasUI {
     } else this.playbackDirty = true;
   }
 
-  scheduleRepeatFrameView() {
-    if (typeof requestAnimationFrame !== 'function') {
-      this.refreshFrameView(true);
+  get stepHoldPressed() { return !!this._stepHold; }
+  get stepHoldMoving() { return !!this._stepHold?.running && !this._stepHold?.pending; }
+
+  startStepPress(direction, zone, owner) {
+    this.finishStepHold();
+    if (direction < 0) {
+      // A deliberate backward press invalidates the old editing chord before
+      // any queued replay; keys entered during the seek belong to its target.
+      this.frameChord = null;
+      this.frameInputGeneration = (this.frameInputGeneration ?? 0) + 1;
+    }
+    const after = performance.now() + STEP_HOLD_DELAY_MS;
+    const step = () => {
+      if (owner?.idleOnly && direction > 0) this.mousePad = null;
+      return this.stepFrame(direction, zone, { keepFrameQueue: direction < 0 });
+    };
+    let pending;
+    try {
+      if (this.frameQueue || this.busy || (direction < 0 && zone === 'global')) pending = this.frameAction(step);
+      else {
+        const result = step();
+        if (result?.then) {
+          pending = result.catch(error => this.reportStepError(error));
+          this.frameQueue = pending;
+          const clear = () => { if (this.frameQueue === pending) this.frameQueue = null; };
+          pending.then(clear, clear);
+        }
+      }
+    } catch (error) {
+      this.reportStepError(error);
       return;
     }
-    if (this._repeatRefreshRaf) return;
-    this._repeatRefreshRaf = requestAnimationFrame(() => {
-      this._repeatRefreshRaf = 0;
-      if (this.active && this.session && !this.busy) {
-        this.refreshFrameView(true);
-      }
-    });
+    this._stepHold = { direction, zone, owner, after, session: this.session, running: false, pending: false, clocked: false };
+    return pending;
   }
 
-  stepFrame(direction, zone = 'timeline', { keepFrameQueue = false, repeat = false } = {}) {
+  reportStepError(error) {
+    this.finishStepHold();
+    console.error('TAS step failed', error);
+    this.status(error.message ?? String(error), true);
+  }
+
+  stepHoldForFrame(now) {
+    const hold = this._stepHold;
+    if (!hold) return null;
+    if (!this.active || this.session !== hold.session || this.dialogOpen || !this.hooks.paused()) {
+      this.finishStepHold();
+      return null;
+    }
+    if (now < hold.after || this.busy || this.frameQueue || this.frameChord || hold.pending) {
+      hold.clocked = false; // An asynchronous seek or edit is not catch-up debt.
+      return null;
+    }
+    if (!hold.running) {
+      hold.running = true;
+      this.hooks.beginStepHold?.();
+    }
+    return hold;
+  }
+
+  advanceStepHold(hold) {
+    if (this._stepHold !== hold) return false;
+    const { frame, activeMapIndex } = this.session;
+    const advanced = () => this.session.frame !== frame || this.session.activeMapIndex !== activeMapIndex;
+    const result = (hold.owner?.idleOnly && hold.direction > 0 ? (this.mousePad = null) : null,
+      this.stepFrame(hold.direction, hold.zone, { keepFrameQueue: hold.direction < 0, hold }));
+    if (result?.then) {
+      hold.pending = true;
+      hold.clocked = false;
+      result.then(() => {
+        if (this._stepHold !== hold) return;
+        hold.pending = false;
+        if (!advanced()) this.finishStepHold();
+      }, error => {
+        if (this._stepHold === hold) this.reportStepError(error);
+        else console.error('TAS step failed', error);
+      });
+      return false;
+    }
+    if (advanced()) return true;
+    this.finishStepHold();
+    return false;
+  }
+
+  finishStepHold() {
+    const hold = this._stepHold;
+    if (!hold) return;
+    this._stepHold = null;
+    if (!hold.running) return;
+    this.hooks.endStepHold?.();
+    if (!this.active || this.session !== hold.session || this.busy) return;
+    this.playbackDirty = false;
+    this.autoSave();
+    this.refresh();
+    this.hooks.intentWake?.();
+  }
+
+  repeatStepFrameView() {
+    this.hooks.renderDirty?.();
+    this.playbackDirty = true;
+  }
+  stepFrame(direction, zone = 'timeline', { keepFrameQueue = false, hold = null } = {}) {
     if (!this.session || this.busy) return;
     this.cancelScrollSeek?.();
     if (direction > 0 && this.hooks?.hasUnloadedControllers?.(this.currentControllers())) {
-      return this.ensureActiveMapControllers().then(() => this.stepFrame(direction, zone, { keepFrameQueue, repeat: false }));
+      return this.ensureActiveMapControllers().then(() => {
+        if (!hold || this._stepHold === hold) return this.stepFrame(direction, zone, { keepFrameQueue, hold });
+      });
     }
     if (direction < 0) {
-      if (zone === 'global') return this.seekGlobal(Math.max(0, this.session.globalTimeline().frame - 1));
+      if (zone === 'global' && (!hold || this.session.frame <= 0)) {
+        const frame = this.session.globalTimeline().frame;
+        if (frame <= 0) return;
+        return this.seekGlobal(frame - 1, { keepStepHold: !!hold });
+      }
       if (this.session.frame <= 0) return;
       if (this.recording || !this.hooks.paused()) this.stopRecording({ keepKeys: zone === 'game', keepFrameQueue });
-      // Fast synchronous backward step (zero busy flicker, zero dropped canvas draws, O(1) via rolling rewind cache).
-      if (typeof this.session.stepBack === 'function' && this.session.stepBack({ roundOnly: true })) {
+      // Keep the presentation clock alive when restoring during a hold.
+      if (typeof this.session.stepBack === 'function' && this.session.stepBack({ roundOnly: true, preservePresentation: !!hold })) {
         this.resetFrameOverwriteEdit?.();
         this.mousePad = null;
         if (zone !== 'game') this.clearKeyboard({ keepFrameQueue: true });
         if (this.centerFollow !== true) this.clearPlayheadMorph?.();
         this.timelineFollow = true;
-        if (repeat) {
-          this.hooks.renderDirty?.();
-          this.scheduleRepeatFrameView();
+        if (hold) {
+          this.hooks.syncRewindColors?.();
+          this.repeatStepFrameView();
         } else {
           this.hooks.resetClock?.();
           this.autoSave();
@@ -2525,7 +4227,7 @@ export class TasUI {
         }
         return;
       }
-      return this.seek(Math.max(0, this.session.frame - 1), { keepKeys: zone === 'game', keepFrameQueue });
+      return this.seek(Math.max(0, this.session.frame - 1), { keepKeys: zone === 'game', keepFrameQueue, keepStepHold: !!hold });
     }
     if (this.frameChord) return; // A held editing chord advances only on its final release.
     if (this.recording || !this.hooks.paused()) this.stopRecording({ keepKeys: true });
@@ -2533,9 +4235,8 @@ export class TasUI {
     if (this.session.roundEnded && this.session.stepFrozenFrame()) {
       this.resetFrameOverwriteEdit?.();
       this.timelineFollow = true;
-      if (repeat) {
-        this.hooks.renderDirty?.();
-        this.scheduleRepeatFrameView();
+      if (hold) {
+        this.repeatStepFrameView();
       } else {
         this.autoSave();
         this.refresh();
@@ -2543,7 +4244,7 @@ export class TasUI {
       return;
     }
     if (this.session.canStepIntoNextMap) {
-      this.stopRecording();
+      this.stopRecording({ keepStepHold: !!hold });
       return this.withSeek(async options => {
         if (await this.session.stepIntoNextMap(options)) {
           this.afterSeek();
@@ -2557,11 +4258,8 @@ export class TasUI {
       this.resetFrameOverwriteEdit?.();
       if (this.session.frame < this.session.length) this.mousePad = null;
       this.timelineFollow = true;
-      if (repeat) {
-        // Fast repeat path for holding >: skip full-DOM refresh, autoSave, and worker restarts,
-        // and coalesce DOM updates to 1x/rAF so sustained stepping stays locked at 60 FPS!
-        this.hooks.renderDirty?.();
-        this.scheduleRepeatFrameView();
+      if (hold) {
+        this.repeatStepFrameView();
       } else {
         this.autoSave();
         this.refresh();
@@ -2574,10 +4272,9 @@ export class TasUI {
     this.resetFrameOverwriteEdit?.();
     this.taps = [0, 0];
     this.timelineFollow = true;
-    if (repeat) {
+    if (hold) {
       this.unsaved = true;
-      this.hooks.renderDirty?.();
-      this.scheduleRepeatFrameView();
+      this.repeatStepFrameView();
     } else {
       this.changed();
     }
@@ -2717,11 +4414,22 @@ export class TasUI {
   }
 
   onKey(event) {
+    if (this._middleScroll && !event.repeat) this.finishMiddleTimelineScroll(event.key === 'Escape');
     if (!this.active || !this.session || this.dialogOpen || this.$('tas-library')?.open ||
-        this.$('tas-new-dialog')?.open || this.$('tas-video-dialog')?.open || this.$('tas-assist-dialog')?.open) return;
+        this.$('tas-new-dialog')?.open || this.$('tas-video-dialog')?.open || this.$('tas-assist-dialog')?.open ||
+        globalThis.document?.querySelector?.('dialog[open]')) return;
     const target = event.target;
     let zone = this.focusZone(target) ?? this.lastZone ?? 'timeline';
     const globalSlider = target?.id === 'tas-global-range';
+    const isInputTag = String(target?.tagName || '').toUpperCase() === 'INPUT' || !!target?.matches?.('input');
+    const inputType = String(target?.type || '').toLowerCase();
+    const isRangeSlider = globalSlider || target?.id === 'tas-round-range' || (isInputTag && inputType === 'range');
+    const isDigitsOnlyField = target?.id === 'tas-frame' || target?.id === 'tas-seed';
+    const isNonTextInput = isInputTag &&
+      ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file'].includes(inputType);
+    const isFreeTextInput = !!target?.isContentEditable ||
+      !!target?.matches?.('textarea') ||
+      (isInputTag && !isNonTextInput && !isDigitsOnlyField);
     const key = CODE_SHORTCUT[event.code] ?? event.key.toLowerCase();
     const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
     if (key === 'escape' && target?.id === 'tas-seed') {
@@ -2730,11 +4438,60 @@ export class TasUI {
       this.focusEditor('timeline');
       return;
     }
-    if (target?.isContentEditable || (!globalSlider && target?.matches?.('textarea, select, input'))) return;
-    if (event.isComposing && !CODE_SHORTCUT[event.code] && !CODE_BITS[event.code]) return;
+    if (event.isComposing && !this.hotkeys().ownsCode(event.code) && !NUMPAD_ALL_CODES.has(event.code)) return;
+    // Every bindable shortcut goes through the keymap so a custom key behaves
+    // exactly like the shipped one. Numpad spellings stay available as extra
+    // aliases because they are a layout convenience, not a preference.
+    const action = this.hotkeys().resolve(event.code, key);
+    // Unambiguous global playback (G / Numpad -) and frame stepping (< / > / Numpad / * .) work everywhere
+    // outside free-text inputs — including over sliders, numeric fields, selects & dropdowns.
+    const isGlobalPlayKey = action === 'playback' || event.code === 'NumpadSubtract';
+    const isStepBack = action === 'step-back' || event.code === 'NumpadDivide' || key === '，';
+    const isNumpadSkip = event.code === 'NumpadDecimal';
+    const isStepFwd = action === 'step-forward' || event.code === 'NumpadMultiply' || isNumpadSkip || key === '。';
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isFreeTextInput && (isGlobalPlayKey || isStepBack || isStepFwd)) {
+      consume();
+      if (isDigitsOnlyField) {
+        if (target?.id === 'tas-seed') target.value = mapSeed(this.session.config, this.session.activeMapIndex) ?? '';
+        else if (target?.id === 'tas-frame') { delete target.dataset?.framePreview; target.value = String(this.session.frame ?? 0); }
+        target.blur?.();
+      }
+      const openMenu = target?.closest?.('[role="listbox"]');
+      const openTrigger = target?.closest?.('.controller-trigger');
+      if ((openMenu && openMenu.getAttribute?.('aria-hidden') !== 'true') || openTrigger?.getAttribute?.('aria-expanded') === 'true') {
+        try { closePickers?.(); } catch {}
+      }
+      if (isGlobalPlayKey) {
+        if (!event.repeat) this.togglePlayback('global', { pauseAny: true });
+        return;
+      }
+      if (this.busy && !this.frameQueue) return;
+      // Both directions ignore OS repeat: one exact step on initial press,
+      // then a shared clock until the same physical button/key is released.
+      if (!event.repeat) {
+        return this.startStepPress(isStepBack ? -1 : 1, zone, {
+          key: event.code || (isStepBack ? 'back' : 'forward'),
+          idleOnly: isNumpadSkip,
+        });
+      }
+      return;
+    }
+    if (target?.isContentEditable || (!isRangeSlider && target?.matches?.('textarea, select, input'))) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(key)) {
       consume();
-      if (!event.repeat && !this.busy) return this.run(() => this.history(key === 'y' || event.shiftKey ? 'redo' : 'undo'));
+      const dir = key === 'y' || event.shiftKey ? 'redo' : 'undo';
+      if (!this.busy || this._historyRunning) {
+        if (event.repeat && (this._historyQueue?.length ?? 0) >= 1) return;
+        return this.queueHistory(dir);
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === 'delete' || key === 'backspace') && !this.seeking) {
+      consume();
+      if (!event.repeat && (!this.busy || this.frameQueue)) {
+        if (zone !== 'timeline') this.focusEditor('timeline');
+        return this.frameKeyAction(() => this.truncateFromCurrentFrame());
+      }
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -2743,7 +4500,7 @@ export class TasUI {
       if (!event.repeat && !this.busy) this.togglePlayback('global');
       return;
     }
-    if (globalSlider && !this.hooks.paused() && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown',
+    if (isRangeSlider && !this.hooks.paused() && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown',
       'home', 'end', 'pageup', 'pagedown'].includes(key)) {
       consume();
       return;
@@ -2751,34 +4508,32 @@ export class TasUI {
     const menu = target?.closest?.('[role="listbox"]');
     const trigger = target?.closest?.('.controller-trigger');
     if ((menu && menu.getAttribute?.('aria-hidden') !== 'true') || trigger?.getAttribute?.('aria-expanded') === 'true') return;
-    if (key === '/' || key === '／') {
+    if (key === '/' || key === '／' || action === 'auto-advance') {
       consume();
       if (!event.repeat) this.setAutoAdvance(this.autoAdvance === false);
       return;
     }
     if (key === ' ' && target?.closest?.('button, summary, a[href]')) return;
-    if (key === 'g') {
-      consume();
-      if (!event.repeat) this.togglePlayback('map');
-      return;
-    }
-    if (key === 'f') {
+    if (action === 'fullscreen') {
       consume();
       if (!event.repeat) this.hooks.toggleFullscreen?.();
       return;
     }
-    if (key === 'q' || key === 'e') {
+    if (action === 'prev-map' || action === 'next-map') {
       consume();
-      if (!event.repeat && !this.busy) return this.run(() => this.navigateMap(key === 'q' ? -1 : 1));
+      if (!event.repeat && !this.busy) return this.run(() => this.navigateMap(action === 'prev-map' ? -1 : 1));
       return;
     }
-    if (key === 'j') {
+    if (action === 'record') {
       consume();
       if (event.repeat) return;
       if (this.recording || this.recordingPending) return this.stopRecording({ focusTimeline: true });
+      // Live capture always runs in live mode; switching there first keeps the
+      // segmented button and this shortcut from ever disagreeing.
+      this.setCaptureMode('live', { focusTimeline: false });
       return this.run(() => this.startRecording());
     }
-    if (key === 'x' && !this.seeking) {
+    if (action === 'seat' && !this.seeking) {
       consume();
       if (!event.repeat && !this.busy) {
         this.switchInputSeat(1 - this.inputSeat());
@@ -2786,18 +4541,31 @@ export class TasUI {
       }
       return;
     }
-    if (key === 'tab' && !event.shiftKey) {
+    const isNumpadEnter = event.code === 'NumpadEnter';
+    const isSafeMainEnter = (event.code === 'Enter' || key === 'enter') && !isNumpadEnter &&
+      !target?.closest?.('button, a[href], summary, input, select, textarea, [role="button"], [role="option"]');
+    if ((key === 'tab' && !event.shiftKey) || isNumpadEnter || isSafeMainEnter) {
       consume();
       if (this.seeking || this.busy) return;
+      if (event.shiftKey && (isNumpadEnter || isSafeMainEnter) && this.hasCurrentSeatGhost()) {
+        if (event.repeat) {
+          const seat = this.inputSeat();
+          if (this.isAiSeat(seat) || this.autoAdvance === false || !this.hasCurrentSeatGhost()) return;
+        }
+        return this.run(() => { this.applySeatGhost(this.inputSeat(), this.session.frame, { fromShortcut: true }); });
+      }
+      const holdFrame = !!event.shiftKey;
       if (event.repeat) {
         const seat = this.inputSeat();
-        if (this.isAiSeat(seat) || this.autoAdvance === false || !this.session.intentAt?.(this.session.frame, seat)) return;
+        if (holdFrame || this.isAiSeat(seat) || this.autoAdvance === false || !this.session.intentAt?.(this.session.frame, seat)) return;
       }
-      return this.run(() => { this.applyCurrentSeatIntent({ fromShortcut: true }); });
+      return this.run(() => { this.applyCurrentSeatIntent({ fromShortcut: true, holdFrame }); });
     }
-    if (key === 'i' && !this.seeking) {
+    if (action === 'intent' && !this.seeking) {
       consume();
       if (event.repeat || this.busy) return;
+      // Shift on the intent key is the assist-overlay toggle, matching the way
+      // the deck's "Assist" button and its tooltip advertise Shift+I.
       if (event.shiftKey) {
         this.setAssistRender(!this.assist.render);
         return;
@@ -2812,76 +4580,48 @@ export class TasUI {
     if ((key === 'backspace' || key === 'delete') && zone === 'timeline' && !this.seeking) {
       consume();
       if (event.repeat || (this.busy && !this.frameQueue)) return;
-      return this.frameKeyAction(() => this.clearCurrentFrameSeat());
+      const holdFrame = this._isHoldFrameShift(event);
+      return this.frameKeyAction(() => this.clearCurrentFrameSeat(this.inputSeat(), { holdFrame }));
     }
-    const back = event.code === 'Comma' || key === ',' || key === '<' || key === '，';
-    if (back || event.code === 'Period' || key === '.' || key === '>' || key === '。') {
+    if (Object.prototype.hasOwnProperty.call(NUMPAD_MOVE_MASK, event.code)) {
       consume();
-      if (this.busy && !this.frameQueue) return;
-      this.cancelScrollSeek?.();
-      if (event.repeat) this._stepKeyRepeating = true;
-      if (back) {
-        // Cancel now, not when a queued seek starts: keys entered after this
-        // navigation belong to its destination, even across multiple back-steps.
-        this.frameChord = null;
-        this.frameInputGeneration = (this.frameInputGeneration ?? 0) + 1;
-        if (!this.frameQueue && !this.busy && zone !== 'global') {
-          try {
-            const res = this.stepFrame(-1, zone, { keepFrameQueue: true, repeat: !!event.repeat });
-            if (res && typeof res.then === 'function') {
-              const pending = res.catch(error => {
-                console.error('TAS back-step failed', error);
-                this.status(error.message ?? String(error), true);
-              });
-              this.frameQueue = pending;
-              const clear = () => { if (this.frameQueue === pending) this.frameQueue = null; };
-              pending.then(clear, clear);
-              return pending;
-            }
-          } catch (error) {
-            console.error('TAS back-step failed', error);
-            this.status(error.message ?? String(error), true);
-          }
-          return;
-        }
-        return this.frameAction(() => this.stepFrame(-1, zone, { keepFrameQueue: true, repeat: !!event.repeat }));
+      const seat = this.inputSeat();
+      if (seat < 0 || event.repeat) return;
+      const moveMask = NUMPAD_MOVE_MASK[event.code];
+      const holdFrame = this._isHoldFrameShift(event);
+      if (zone !== 'game' || target?.closest?.('button, summary, a[href]')) {
+        zone = 'timeline';
+        this.focusEditor('timeline');
       }
-      if (!this.frameQueue && !this.busy) {
-        // Direct synchronous fast path for both initial press and sustained > hold:
-        // avoids async frameQueue/run() microtask gaps and double refresh(), keeping stepping 1:1 with zero drops!
-        try {
-          const res = this.stepFrame(1, zone, { repeat: !!event.repeat });
-          if (res && typeof res.then === 'function') {
-            const pending = res.catch(error => {
-              console.error('TAS step failed', error);
-              this.status(error.message ?? String(error), true);
-            });
-            this.frameQueue = pending;
-            const clear = () => { if (this.frameQueue === pending) this.frameQueue = null; };
-            pending.then(clear, clear);
-            return pending;
-          }
-        } catch (error) {
-          console.error('TAS step failed', error);
-          this.status(error.message ?? String(error), true);
-        }
-        return;
+      if (zone === 'timeline') {
+        if (this.busy && !this.frameQueue) return;
+        if (!this.hooks.paused() || this.recording) this.stopRecording();
+        return this.frameKeyAction(() => this.pressFrameMoveCombo(event.code, seat, moveMask, { holdFrame }));
       }
-      return this.frameAction(() => this.stepFrame(1, zone, { keepFrameQueue: false, repeat: !!event.repeat }));
+      const code = event.code;
+      if (this.keyBindings.has(code)) return;
+      this.mousePad = null;
+      this.keyBindings.set(code, { seat, bit: moveMask });
+      this.keys[seat] |= moveMask;
+      this.taps[seat] |= moveMask;
+      if (this.recording) this.playbackDirty = true;
+      else this.refresh();
+      return;
     }
-    const bit = CODE_BITS[event.code] ?? KEY_BITS[key];
+    const bit = this.hotkeys().moveBitFor(event.code, key);
     if (!bit) return;
     consume();
     const seat = this.inputSeat();
     if (seat < 0 || event.repeat) return;
-    if (bit !== 16 && (zone !== 'game' || target?.closest?.('button, summary, a[href]'))) {
+    const holdFrame = this._isHoldFrameShift(event);
+    if ((bit !== 16 || event.code === 'NumpadAdd') && (zone !== 'game' || target?.closest?.('button, summary, a[href]'))) {
       zone = 'timeline';
       this.focusEditor('timeline');
     }
     if (zone === 'timeline') {
       if (this.busy && !this.frameQueue) return;
       if (!this.hooks.paused() || this.recording) this.stopRecording();
-      return this.frameKeyAction(() => this.pressFrameKey(event.code || key, seat, bit));
+      return this.frameKeyAction(() => this.pressFrameKey(event.code || key, seat, bit, { holdFrame }));
     }
     const code = event.code || key;
     if (this.keyBindings.has(code)) return;
@@ -2894,28 +4634,21 @@ export class TasUI {
   }
 
   onKeyUp(event) {
-    if (this._stepKeyRepeating && (event.code === 'Period' || event.code === 'Comma' ||
-        event.key === '.' || event.key === '>' || event.key === ',' || event.key === '<')) {
-      this._stepKeyRepeating = false;
-      if (this._repeatRefreshRaf) {
-        cancelAnimationFrame(this._repeatRefreshRaf);
-        this._repeatRefreshRaf = 0;
-      }
-      if (this.active && this.session && !this.busy) {
-        this.hooks.resetClock?.();
-        this.autoSave();
-        this.refresh();
-        this.hooks.intentWake?.();
-      }
-    }
+    const hold = this._stepHold;
+    const stepKey = hold?.owner.key;
+    if (stepKey && ((event.code && stepKey === event.code) || (!event.code &&
+        (hold.direction < 0 ? [',', '<', '，'] : ['.', '>', '。']).includes(event.key)))) this.finishStepHold();
     const code = event.code || event.key.toLowerCase();
     const binding = this.keyBindings.get(code);
     if (!binding) {
-      if ((CODE_BITS[event.code] ?? KEY_BITS[event.key.toLowerCase()]) && (this.frameChord || this.frameQueue)) {
+      const isActionRelease = !!this.hotkeys().moveBitFor(event.code, event.key.toLowerCase()) ||
+        Object.prototype.hasOwnProperty.call(NUMPAD_MOVE_MASK, event.code);
+      if (isActionRelease && (this.frameChord || this.frameQueue)) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        const holdFrame = this._isHoldFrameShift(event);
         // Queue releases too: a seek may still be resolving before keydown runs.
-        return this.frameKeyAction(() => this.releaseFrameKey(code));
+        return this.frameKeyAction(() => this.releaseFrameKey(code, { holdFrame }));
       }
       return;
     }
@@ -2934,25 +4667,48 @@ export class TasUI {
     if (!this.$('tas-play')) return;
     // Keep the committed controls and timeline on screen during replay. Native
     // inert blocks editing without flashing every button to its disabled style.
-    const finishingSeek = this.panelRoot.inert && !this.seeking;
+    const finishingSeek = !!this._seekInertActive && !this.seeking;
     if (this.seeking || finishingSeek) {
-      const controls = this.$('tas-global').querySelector('.tas-global-controls');
-      const enteringSeek = this.seeking && !this.panelRoot.inert;
-      if (enteringSeek && this.globalSeekTarget != null) {
-        this.seekControls = [...controls.children].filter(child => child.id !== 'tas-global-track');
+      const controls = this.$('tas-global')?.querySelector?.('.tas-global-controls') ?? null;
+      const enteringSeek = this.seeking && !this._seekInertActive;
+      if (enteringSeek) {
+        let panelSurfaces = [this.panelRoot];
+        if (this.roundSeekTarget != null) {
+          const drawer = this.$('tas-transport-drawer');
+          const transport = drawer?.querySelector?.('.tas-transport');
+          const scrubber = transport?.querySelector?.('.tas-round-scrubber');
+          if (drawer && transport && scrubber && this.panelRoot.children) {
+            panelSurfaces = [
+              ...[...this.panelRoot.children].filter(el => el !== drawer),
+              ...[...transport.children].filter(el => el !== scrubber),
+              ...[...scrubber.children].filter(el => el.id !== 'tas-round-track'),
+            ];
+          }
+        }
+        if (this.globalSeekTarget != null && controls) {
+          this.seekControls = [...controls.children].filter(child => child.id !== 'tas-global-track');
+        }
+        this.seekSurfaces = [this.configRoot, this.toolsRoot, this.utilityRoot, ...panelSurfaces,
+          ...(this.seekControls ?? (controls ? [controls] : []))].filter(Boolean);
       }
-      const surfaces = [this.configRoot, this.toolsRoot, this.utilityRoot, this.panelRoot,
-        ...(this.seekControls ?? [controls])];
+      const surfaces = this.seekSurfaces ?? [this.configRoot, this.toolsRoot, this.utilityRoot, this.panelRoot,
+        ...(this.seekControls ?? (controls ? [controls] : []))].filter(Boolean);
       if (enteringSeek) {
         const focused = document.activeElement;
         this.seekFocus = surfaces.some(surface => surface.contains(focused)) ? focused : null;
       }
-      for (const surface of surfaces) surface.inert = this.seeking;
-      if (this.seeking) return;
+      // Arming a live capture also briefly blocks input. Freeze the surfaces the
+      // same way a seek does instead of repainting every control as disabled:
+      // that repaint greyed the whole editor for a frame, which read as a flash.
+      const freezing = !!(this.seeking || (this.recordingPending && this.busy));
+      for (const surface of surfaces) surface.inert = freezing;
+      this._seekInertActive = freezing;
+      if (freezing) return;
       if (this.seekFocus?.isConnected && document.activeElement === document.body)
         this.seekFocus.focus({ preventScroll: true });
       this.seekFocus = null;
       this.seekControls = null;
+      this.seekSurfaces = null;
     }
     const w = this.words;
     this.playbackDirty = false;
@@ -2995,14 +4751,19 @@ export class TasUI {
     this.$('tas-video-cancel').disabled = !this.videoExportController || this.videoExportController.signal.aborted;
     this.$('tas-help').disabled = this.busy || !session;
     this.refreshAssistStatus();
-    this.$('tas-undo').disabled = this.busy || !session?.canUndo || this.recording;
-    this.$('tas-redo').disabled = this.busy || !session?.canRedo || this.recording;
+    this.$('tas-undo').disabled = (this.busy && !this._historyRunning) || !session?.canUndo || this.recording;
+    this.$('tas-redo').disabled = (this.busy && !this._historyRunning) || !session?.canRedo || this.recording;
     const recordButton = this.$('tas-record');
     recordButton.disabled = this.busy || !session;
     const zh = this.language === 'zh';
-    recordButton.textContent = this.recording ? (zh ? '停止' : 'Stop') : (zh ? '录制' : 'Record');
-    recordButton.setAttribute('aria-label', this.recording ? w.stopRecord : w.recording);
-    recordButton.setAttribute('aria-pressed', String(this.recording));
+    // A pending capture is already "on" for the user: the preparation only
+    // awaits disk I/O or a replay, so the button must not look idle meanwhile.
+    const recordActive = this.recording || this.recordingPending;
+    const recordText = this.recording ? (zh ? '停止' : 'Stop') : (zh ? '录制' : 'Record');
+    if (recordButton.textContent !== recordText) recordButton.textContent = recordText;
+    recordButton.setAttribute('aria-label', recordActive ? w.stopRecord : w.recording);
+    recordButton.setAttribute('aria-pressed', String(recordActive));
+    recordButton.setAttribute('aria-busy', String(!!this.recordingPending && !this.recording));
     this.$('tas-frame-options').hidden = this.captureMode === 'live';
     this.$('tas-live-options').hidden = this.captureMode !== 'live';
     for (const button of this.panelRoot.querySelectorAll('[data-capture-mode]')) {
@@ -3017,7 +4778,9 @@ export class TasUI {
     }
     const autoAdvance = this.autoAdvance !== false;
     this.$('tas-auto-advance').setAttribute('aria-pressed', String(autoAdvance));
-    this.$('tas-auto-state').textContent = this.language === 'zh' ? (autoAdvance ? '开' : '关') : (autoAdvance ? 'On' : 'Off');
+    const autoState = this.$('tas-auto-state');
+    const autoText = zh ? (autoAdvance ? '开' : '关') : (autoAdvance ? 'On' : 'Off');
+    if (autoState.textContent !== autoText) autoState.textContent = autoText;
     this.syncCenterToggleButton();
     if (!this.timelineFold) this.syncHeaderHistoryPosition();
 
@@ -3025,6 +4788,7 @@ export class TasUI {
     syncPickers(this.configRoot);
     syncPickers(this.toolsRoot);
     syncPickers(this.panelRoot);
+    this.syncDeckIndicators();
     this.status(this.message, this.error);
     this.refreshDraftStatus();
   }
@@ -3113,8 +4877,7 @@ export class TasUI {
       if (!el) continue;
       const configured = this.assistSourceChoice(seat);
       const select = this.$(`tas-assist-source-${seat}`);
-      if (select && select.value !== configured) {
-        select.value = configured;
+      if (this.syncAssistSourceSelect(select, configured)) {
         const picker = select.closest?.('[data-theme-picker]')?.parentElement;
         if (picker) syncPickers(picker);
       }
@@ -3124,17 +4887,26 @@ export class TasUI {
         : hasEvalHeadController(resolved) ? (zh ? ' · 权重评分+胜率' : ' · Weights + Win%')
         : isScorableSource(resolved) ? (zh ? ' · 权重评分' : ' · Weight scoring')
         : (zh ? ' · 仅推荐按键' : ' · Keys only');
-      el.textContent = configured === 'follow'
-        ? (zh ? `当前跟随：${name}${cap}` : `Active: ${name}${cap}`)
-        : configured === 'off'
-          ? (zh ? '本方不显示' : 'Disabled')
-          : (zh ? `固定来源：${name}${cap}` : `Fixed: ${name}${cap}`);
+      const active = this.session?.intentSources?.[seat] ?? configured;
+      const pending = !!this.assistSourceRequests?.[seat];
+      if (active !== configured) {
+        const desiredName = CONTROLLER_NAMES[configured] ?? configured;
+        el.textContent = zh
+          ? '已记住 ' + desiredName + '（' + (pending ? '加载中' : '不可用') + '），当前：' + name + cap
+          : 'Saved ' + desiredName + ' (' + (pending ? 'loading' : 'unavailable') + '); using ' + name + cap;
+      } else {
+        el.textContent = configured === 'follow'
+          ? (zh ? `当前跟随：${name}${cap}` : `Active: ${name}${cap}`)
+          : configured === 'off'
+            ? (zh ? '本方不显示' : 'Disabled')
+            : (zh ? `固定来源：${name}${cap}` : `Fixed: ${name}${cap}`);
+      }
     }
     const deckEvalSelect = this.$('tas-deck-eval-source');
     if (deckEvalSelect) {
       const activeSeat = this.inputSeat() === 1 ? 1 : 0;
       const desired = this.assistSourceChoice(activeSeat);
-      if (deckEvalSelect.value !== desired) deckEvalSelect.value = desired;
+      this.syncAssistSourceSelect(deckEvalSelect, desired);
       const followOpt = deckEvalSelect.querySelector?.('option[value="follow"]');
       const resolvedFollow = this.session
         ? ((this.currentControllers()[activeSeat] === 'manual' ? 'hybrid' : this.currentControllers()[activeSeat]))
@@ -3191,8 +4963,24 @@ export class TasUI {
   }
 
   assistSourceChoice(seat) {
-    return this.assistSourceRequests?.[seat]?.value ??
-      this.session?.intentSources?.[seat] ?? this.assist.sources[seat] ?? DEFAULT_ASSIST_SOURCE;
+    return this.assist.sources[seat] ?? DEFAULT_ASSIST_SOURCE;
+  }
+
+  syncAssistSourceSelect(select, desired) {
+    if (!select) return false;
+    const missing = select.querySelector?.('[data-assist-unavailable]');
+    if (missing && missing.value !== desired) missing.remove();
+    if (select.value === desired) return false;
+    if (select.ownerDocument && !Array.from(select.options ?? []).some(option => option.value === desired)) {
+      const option = select.ownerDocument.createElement('option');
+      option.dataset.assistUnavailable = '1';
+      option.value = desired;
+      option.disabled = true;
+      option.textContent = desired + (this.language === 'zh' ? '（不可用）' : ' (unavailable)');
+      select.append(option);
+    }
+    select.value = desired;
+    return true;
   }
 
   showAssistModelError(message) {
@@ -3225,25 +5013,37 @@ export class TasUI {
   }
 
   async setAssistSource(seat, value, { restoring = false } = {}) {
-    if (seat !== 0 && seat !== 1) return false;
+    value = assistSourceId(value);
+    if ((seat !== 0 && seat !== 1) || !value) return false;
+    if (!restoring) {
+      // Record the explicit choice before loading weights; source preference
+      // and whichever model can actually run are different state.
+      this.assist.sources[seat] = value;
+      saveAssistPrefs(this.assist);
+      this.hooks.persistAssistSource?.(seat, value);
+    }
     this.assistSourceRequests ??= [];
-    const request = { value, session: this.session };
+    const request = { session: this.session };
     this.assistSourceRequests[seat] = request;
     const current = () => this.assistSourceRequests[seat] === request && this.session === request.session;
     const selection = this._modelSelection = (this._modelSelection ?? 0) + 1;
     if (!restoring) this.showAssistModelError('');
     try {
-      if (value !== 'follow' && value !== 'off') {
-        await this.hooks.ensureControllers?.([value], { showLoader: !restoring });
+      if (value !== 'follow' && value !== 'off' && !this.hooks.canOffloadAssistController?.(value)) {
+        // Assist sources load in the background: the overlay would cover the
+        // timeline the user is still editing.
+        await this.hooks.ensureControllers?.([value], { showLoader: false, onProgress: info => { if (!restoring) this.noteModelProgress(info); } });
       }
       if (!current()) return false;
       this.session?.setIntentSource?.(seat, value);
-      this.assist.sources[seat] = value;
-      saveAssistPrefs(this.assist);
-      if (!restoring && this._modelSelection === selection) this.showAssistModelError('');
+      if (!restoring && this._modelSelection === selection) {
+        this.status('');
+        this.showAssistModelError('');
+      }
       return true;
     } catch (error) {
-      if (current() && this._modelSelection === selection) {
+      if (current()) this.session?.setIntentSource?.(seat, DEFAULT_ASSIST_SOURCE);
+      if (!restoring && current() && this._modelSelection === selection) {
         const name = CONTROLLER_NAMES[value] ?? value;
         const detail = error?.message ?? String(error);
         this.showAssistModelError(this.language === 'zh'
@@ -3319,9 +5119,54 @@ export class TasUI {
   }
 
   afterAssistChange() {
+    const wasRendered = this._assistRendered;
+    this._assistRendered = !!this.assist?.render;
     this.refresh();
+    // Turning the readout on or off rewrites a dozen little nodes in one frame.
+    // Dipping the panel's opacity across that frame turns a hard cut into a
+    // cross-fade, without needing every individual writer to animate.
+    if (wasRendered !== undefined && wasRendered !== this._assistRendered) this.animateAssistReadout();
     this.hooks.renderDirty?.();
     this.hooks.intentWake?.();
+  }
+
+  /** Cross-fade the evaluation readout after a visibility flip. */
+  animateAssistReadout() {
+    const deck = this.$?.('tas-tactical-deck');
+    if (!deck?.animate) return;
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (!this.active) return;
+    deck.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 190, easing: 'ease-out' });
+  }
+
+  /** Reveal the summary bar instead of snapping it into place. */
+  showReviewBar(bar) {
+    if (!bar) return;
+    this._reviewBarHiding = false;
+    if (!bar.hidden) return;
+    bar.hidden = false;
+    bar.style?.removeProperty?.('opacity');
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    bar.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  }
+
+  /** Fade the summary bar out and only then drop it from layout, so the deck
+   *  never jumps by a line the instant assist is switched off. */
+  hideReviewBar(bar) {
+    if (!bar || bar.hidden) return;
+    const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || typeof bar.animate !== 'function') { bar.hidden = true; return; }
+    if (this._reviewBarHiding) return;
+    this._reviewBarHiding = true;
+    const anim = bar.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: 'ease-in' });
+    const finish = () => {
+      this._reviewBarHiding = false;
+      // A re-enable during the fade must win over the pending hide.
+      if (this.assist?.render && this.assist?.surfaces?.score !== false) return;
+      bar.hidden = true;
+      bar.style?.removeProperty?.('opacity');
+    };
+    anim?.finished?.then(finish, finish);
   }
 
   refreshAssist() {
@@ -3395,13 +5240,34 @@ export class TasUI {
     const win = this.$?.('tas-review-win');
     if (!bar || !summaryHost || !win) return;
     const session = this.session;
+    const preferred = this.inputSeat() === 1 ? 1 : 0;
     if (!session || !this.assist?.render || this.assist.surfaces?.score === false) {
-      bar.hidden = true;
+      this.hideReviewBar(bar);
+      this.refreshReviewWin(win, preferred, null, null, null);
       this.lastReviewSummary = null;
       return;
     }
-    if (playback && this.lastReviewSummary) return;
-    const preferred = this.inputSeat() === 1 ? 1 : 0;
+    this.showReviewBar(bar);
+    const curFrame = session.frame;
+    const curInput = this.frameInput(curFrame);
+    const curPending = curFrame === session.length && session.activeMapIndex === session.maps.length - 1 &&
+      session.markers?.settlement == null && !session.roundEnded;
+    const readWinForSeat = (targetSeat, allowPreview) => {
+      const entry = session.intentAt?.(curFrame, targetSeat);
+      const prob = winProbability(entry?.eval);
+      const nextEntry = curPending ? null : (session.intentAt?.(curFrame + 1, targetSeat) ?? null);
+      const nextProb = winProbability(nextEntry?.eval);
+      const actual = this.resolvedMask(curInput[targetSeat], targetSeat, curFrame, allowPreview);
+      const hasLogits = entry?.logits?.length >= 18 && Array.prototype.slice.call(entry.logits, 0, 18).every(Number.isFinite);
+      const delta = prob !== null && nextProb !== null && hasLogits && actual !== null ? nextProb - prob : null;
+      return { entry, prob, delta, actual, nextEntry };
+    };
+    if (playback && this.lastReviewSummary) {
+      // Keep the expensive round summary fixed while playing, not the current-position win-rate meter.
+      const w = readWinForSeat(preferred, false);
+      this.refreshReviewWin(win, preferred, w.entry, w.prob, w.delta);
+      return;
+    }
     let seat = preferred;
     let summary = this.scoreSummaryForSeat(seat);
     if (!summary) {
@@ -3409,45 +5275,41 @@ export class TasUI {
       const alt = this.scoreSummaryForSeat(other);
       if (alt) { seat = other; summary = alt; }
     }
-    // Even if only the current pending/edited frame has logits or T0.5 eval, show live feedback.
-    const curFrame = session.frame;
-    const curInput = this.frameInput(curFrame);
-    const curActual = this.resolvedMask(curInput[seat], seat, curFrame, !playback && !session.roundEnded && !this.busy);
-    const curEntry = session.intentAt?.(curFrame, seat);
-    const curPending = curFrame === session.length && session.activeMapIndex === session.maps.length - 1 &&
-      session.markers?.settlement == null && !session.roundEnded;
-    const curScore = curEntry?.logits && curActual !== null
-      ? scoreAction(curEntry, curActual, curPending ? null : (session.intentAt?.(curFrame + 1, seat) ?? null))
+    const deckWin = readWinForSeat(preferred, !playback && !session.roundEnded && !this.busy);
+    const curScore = deckWin.entry?.logits && deckWin.actual !== null
+      ? scoreAction(deckWin.entry, deckWin.actual, deckWin.nextEntry)
       : null;
-    const curWin = winProbability(curEntry?.eval);
 
-    if (!summary && !curScore && curWin === null) {
-      bar.hidden = true;
-      this.lastReviewSummary = null;
-      return;
-    }
+    this.refreshReviewWin(win, preferred, deckWin.entry, deckWin.prob, curScore?.winDelta ?? deckWin.delta);
+
     this.lastReviewSummary = summary;
+    this.lastReviewSeat = seat;
     const zh = this.language === 'zh';
-    const seatLabel = seat === 0 ? this.words.red : this.words.black;
+    const seatLabel = this.seatRoleName(seat);
     const parts = [];
     const digits = Math.max(3, String(session.length).length);
-    bar.style.setProperty('--tas-round-number-width', `${digits}ch`);
+    bar.style?.setProperty?.('--tas-round-number-width', `${digits}ch`);
+    const barDs = bar.dataset ?? (bar.dataset = {});
+    const gradeOrder = [
+      ['best', 'high', '最佳', 'Best'],
+      ['great', 'high', '优秀', 'Great'],
+      ['good', 'good', '良好', 'Good'],
+      ['inaccuracy', 'mid', '偏弱', 'Weak'],
+      ['mistake', 'mid', '失误', 'Mistake'],
+      ['blunder', 'low', '极差', 'Blunder'],
+    ];
 
     if (summary) {
+      barDs.empty = '0';
       const avg = summary.average;
       const splitTip = summary.moveAverage != null && summary.fireAverage != null
         ? (zh ? `走位均分 ${summary.moveAverage.toFixed(1)} · 射击均分 ${summary.fireAverage.toFixed(1)}`
           : `Move avg ${summary.moveAverage.toFixed(1)} · Fire avg ${summary.fireAverage.toFixed(1)}`)
         : '';
-      parts.push(`<span class="tas-review-avg" data-tip-head="${zh ? `${seatLabel}已评分 ${summary.count} 帧均分 ${avg.toFixed(1)}` : `${seatLabel} mean ${avg.toFixed(1)} (${summary.count} frames)`}" data-tip-body="${splitTip}">${seatLabel}${zh ? '评分' : ' Score'} <b>${avg.toFixed(1)}</b></span>`);
+      parts.push(`<span class="tas-review-avg" data-tip-head="${zh ? `${seatLabel}已评分 ${summary.count} 帧均分 ${avg.toFixed(1)}` : `${seatLabel} mean ${avg.toFixed(1)} (${summary.count} frames)`}" data-tip-body="${splitTip}"><span>${seatLabel}${zh ? '评分' : ' Score'}</span><b>${avg.toFixed(1)}</b></span>`);
       const counts = summary.counts;
-      const stats = [
-        ['blunder', 'low', '极差', 'Blunder'],
-        ['mistake', 'mid', '失误', 'Mistake'],
-        ['inaccuracy', 'mid', '偏弱', 'Weak'],
-        ['best', 'high', '最佳', 'Best'],
-      ].map(([grade, level, labelZh, labelEn]) =>
-        `<span class="tas-review-stat" data-level="${level}">${zh ? labelZh : labelEn} <b>${counts[grade] ?? 0}</b></span>`);
+      const stats = gradeOrder.map(([grade, level, labelZh, labelEn]) =>
+        `<span class="tas-review-stat" data-level="${level}"><span>${zh ? labelZh : labelEn}</span><b>${counts[grade] ?? 0}</b></span>`);
       parts.push(`<span class="tas-review-counts">${stats.join('<i class="tas-review-dot" aria-hidden="true">·</i>')}</span>`);
 
       const hasIssues = summary.badFrames.length > 0;
@@ -3455,41 +5317,106 @@ export class TasUI {
         const w = summary.worst;
         const wMeta = gradeMeta(w.grade);
         const wLabel = zh ? wMeta.zh : wMeta.en;
-        const dropText = w.winDelta !== null && w.winDelta <= -0.05 ? `${Math.round(w.winDelta * 100)}%` : '';
+        const dropTip = w.winDelta !== null && w.winDelta <= -0.05
+          ? (zh ? ` · 胜率 ${Math.round(w.winDelta * 100)}%` : ` · Win ${Math.round(w.winDelta * 100)}%`)
+          : '';
         parts.push(
           `<span class="tas-review-nav">` +
             `<button type="button" class="tas-review-step" data-jump-issue="-1" data-tip-head="${zh ? '上一处失误' : 'Previous mistake'}" data-tip-body="">‹</button>` +
-            `<button type="button" class="tas-review-worst" data-grade="${w.grade}" data-jump-frame="${w.frame}" data-tip-head="${zh ? `跳转最差帧：第 ${w.frame} 帧（${w.score}分 · ${wLabel}）` : `Jump to worst frame: F${w.frame} (${w.score} · ${wLabel})`}" data-tip-body="${zh ? '点击立即定位到该失误帧进行复盘改招' : 'Click to seek directly to this frame'}">${zh ? '最大失误' : 'Worst'} <span class="tas-issue-prefix">${zh ? '帧' : 'F'}</span><span class="tas-issue-frame">${w.frame}</span> <b><span class="tas-score-number">${w.score}</span>${zh ? '分' : ''} ${wLabel}</b><b class="tas-win-delta">${dropText}</b></button>` +
+            `<button type="button" class="tas-review-worst" data-grade="${w.grade}" data-jump-frame="${w.frame}" data-tip-head="${zh ? `跳转最差帧：第 ${w.frame} 帧（${w.score}分 · ${wLabel}${dropTip}）` : `Jump to worst frame: F${w.frame} (${w.score} · ${wLabel}${dropTip})`}" data-tip-body="${zh ? '点击立即定位到该失误帧进行复盘改招' : 'Click to seek directly to this frame'}">${zh ? '最大失误' : 'Worst'} <span class="tas-issue-prefix">${zh ? '帧' : 'F'}</span><span class="tas-issue-frame">${w.frame}</span> <b><span class="tas-score-number">${w.score}</span>${zh ? '分' : ''} ${wLabel}</b></button>` +
             `<button type="button" class="tas-review-step" data-jump-issue="1" data-tip-head="${zh ? '下一处失误' : 'Next mistake'}" data-tip-body="">›</button>` +
           `</span>`
         );
       }
-    }
-
-    win.hidden = curWin === null;
-    if (curWin !== null) {
-      const pct = Math.round(curWin * 100);
-      const delta = curScore?.winDelta ?? null;
-      const dPct = delta === null ? 0 : Math.round(delta * 100);
-      const evalName = CONTROLLER_NAMES[curEntry?.source] ?? curEntry?.source ?? 'AI';
-      win.dataset.tipHead = zh ? `${evalName} 实时局势评估` : `${evalName} live position eval`;
-      win.dataset.tipBody = zh
-        ? `胜 ${Math.round(curEntry.eval.win * 100)}% · 平 ${Math.round((curEntry.eval.draw + (curEntry.eval.timeout ?? 0)) * 100)}% · 负 ${Math.round(curEntry.eval.loss * 100)}%`
-        : `Win ${Math.round(curEntry.eval.win * 100)}% · Draw ${Math.round((curEntry.eval.draw + (curEntry.eval.timeout ?? 0)) * 100)}% · Loss ${Math.round(curEntry.eval.loss * 100)}%`;
-      this.$('tas-review-win-fill').style.width = `${pct}%`;
-      this.$('tas-review-win-pct').textContent = `${pct}%`;
-      const swing = this.$('tas-review-win-delta');
-      swing.textContent = Math.abs(dPct) >= 3 ? `${dPct > 0 ? '+' : ''}${dPct}%` : '';
-      swing.dataset.sign = dPct < 0 ? 'neg' : 'pos';
+    } else {
+      barDs.empty = '1';
+      parts.push(`<span class="tas-review-avg" data-tip-head="${zh ? `${seatLabel}本局总评待生成` : `${seatLabel} round summary pending`}" data-tip-body="${zh ? '暂无已录评分帧；写入第 1 帧或待评分完成后将自动汇总均分与各评级次数' : 'No scored recorded frames yet; populates once frames are recorded and scored'}"><span>${seatLabel}${zh ? '评分' : ' Score'}</span><b>-</b></span>`);
+      const stats = gradeOrder.map(([, level, labelZh, labelEn]) =>
+        `<span class="tas-review-stat" data-level="${level}"><span>${zh ? labelZh : labelEn}</span><b>-</b></span>`);
+      parts.push(`<span class="tas-review-counts">${stats.join('<i class="tas-review-dot" aria-hidden="true">·</i>')}</span>`);
     }
 
     const html = parts.join('');
-    bar.hidden = !html && win.hidden;
-    if (summaryHost.dataset.reviewHtml !== html) {
-      summaryHost.dataset.reviewHtml = html;
+    bar.hidden = false;
+    const summaryDs = summaryHost.dataset ?? (summaryHost.dataset = {});
+    if (summaryDs.reviewHtml !== html) {
+      summaryDs.reviewHtml = html;
       summaryHost.innerHTML = html;
     }
     for (const button of summaryHost.querySelectorAll?.('button') ?? []) button.disabled = this.busy;
+  }
+
+  refreshReviewWin(win, seat, entry, probability, delta = null) {
+    // Keep the win-rate bar permanently anchored under Overall even before evaluation arrives.
+    if (win.hidden !== false) win.hidden = false;
+    const winDs = win.dataset ?? null;
+    if (winDs) {
+      if (winDs.seat !== String(seat)) winDs.seat = String(seat);
+      const role = this.seatRole(seat);
+      if (winDs.seatRole !== role) winDs.seatRole = role;
+    }
+    const zh = this.language === 'zh';
+    const fill = this.$('tas-review-win-fill');
+    const readout = this.$('tas-review-win-pct');
+    const swing = this.$('tas-review-win-delta');
+    if (probability === null) {
+      if (winDs && winDs.empty !== '1') winDs.empty = '1';
+      const srcId = this.effectiveIntentSourceId?.(seat) ?? 'off';
+      const srcName = this.effectiveIntentSourceName?.(seat) ?? 'AI';
+      const head = !this.assist?.render || this.assist.surfaces?.score === false
+        ? (zh ? '胜率评估已关闭' : 'Win-rate eval off')
+        : srcId === 'off'
+          ? (zh ? '本方辅助已关闭' : 'Seat assist off')
+          : !hasEvalHeadController(srcId)
+            ? (zh ? `${srcName} 不含胜率评估头` : `${srcName} has no win-rate head`)
+            : (zh ? `${srcName} 胜率待计算` : `${srcName} win rate pending`);
+      const body = !this.assist?.render || this.assist.surfaces?.score === false || srcId === 'off'
+        ? ''
+        : !hasEvalHeadController(srcId)
+          ? (zh ? '切换至 T0.5 / T0.8r2 / T1.0 等含胜率头的模型即可显示实时胜率' : 'Switch to T0.5 / T0.8r2 / T1.0 for live win-rate eval')
+          : (zh ? '后台计算完成后将自动更新实时胜率与单帧变化' : 'Will populate automatically once evaluation finishes');
+      if (winDs && (winDs.tipHead !== head || winDs.tipBody !== body)) {
+        winDs.tipHead = head;
+        winDs.tipBody = body;
+        if (this._visibleTipAnchor === win) this.updateEvalPopoverText(win);
+      }
+      if (fill?.style && fill.style.width !== '0%') fill.style.width = '0%';
+      if (readout && readout.textContent !== '--%') readout.textContent = '--%';
+      if (swing) {
+        if (swing.getAttribute?.('aria-hidden') !== 'false') swing.setAttribute?.('aria-hidden', 'false');
+        if (swing.textContent !== '—') swing.textContent = '—';
+        if (swing.dataset && swing.dataset.sign !== 'zero') swing.dataset.sign = 'zero';
+      }
+      return;
+    }
+    if (winDs && winDs.empty !== '0') winDs.empty = '0';
+    const pct = Math.round(probability * 100);
+    const dPct = delta === null ? 0 : Math.round(delta * 100);
+    const evalName = CONTROLLER_NAMES[entry?.source] ?? entry?.source ?? 'AI';
+    const outcomes = entry?.eval ?? {};
+    const displayOutcome = value => Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '–';
+    const directWin = displayOutcome(outcomes.win);
+    const draw = displayOutcome((outcomes.draw ?? 0) + (outcomes.timeout ?? 0));
+    const loss = displayOutcome(outcomes.loss);
+    const head = zh ? `${evalName} 实时局势评估` : `${evalName} live position eval`;
+    const body = zh
+      ? `折算胜率 ${pct}%（直接胜率 + 一半平局，最后取整）\n直接胜率 ${directWin} · 平 ${draw} · 负 ${loss}`
+      : `Win rate ${pct}% (outright win + half of draws, then rounded)\nOutright win ${directWin} · Draw ${draw} · Loss ${loss}`;
+    if (winDs && (winDs.tipHead !== head || winDs.tipBody !== body)) {
+      winDs.tipHead = head;
+      winDs.tipBody = body;
+      if (this._visibleTipAnchor === win) this.updateEvalPopoverText(win);
+    }
+    const value = `${pct}%`;
+    if (fill?.style && fill.style.width !== value) fill.style.width = value;
+    if (readout && readout.textContent !== value) readout.textContent = value;
+    if (swing) {
+      const difference = dPct < 0 ? `${dPct}%` : `+${dPct}%`;
+      const sign = dPct < 0 ? 'neg' : dPct > 0 ? 'pos' : 'zero';
+      if (swing.getAttribute?.('aria-hidden') !== 'false') swing.setAttribute?.('aria-hidden', 'false');
+      if (swing.textContent !== difference) swing.textContent = difference;
+      if (swing.dataset && swing.dataset.sign !== sign) swing.dataset.sign = sign;
+    }
   }
 
   visibleIntent(frame, seat, actual, pending) {
@@ -3517,12 +5444,13 @@ export class TasUI {
     const ghosts = [];
     const frame = session.frame, input = this.frameInput(frame);
     const idleLabel = this.language === 'zh' ? '无操作' : 'Idle';
-    const allowPreview = this.hooks.paused() && !this.busy && !this._stepKeyRepeating;
+    const allowPreview = this.hooks.paused() && !this.busy && !this.stepHoldMoving;
     for (let seat = 0; seat < 2; seat++) {
       const intent = this.visibleIntent(frame, seat, this.resolvedMask(input[seat], seat, frame, allowPreview));
       if (!intent) continue;
       ghosts.push({
         seat,
+        red: this.isRedSeat(seat),
         size: intent.pose?.size,
         idle: intent.mask === 0,
         firing: !!(intent.mask & 16),
@@ -3570,7 +5498,7 @@ export class TasUI {
       const fireWord = (intent.mask & 16) ? (zh ? '开火' : 'Fire') : (zh ? '停火' : 'Hold');
       const target = intent.kind === 'idle' ? (zh ? '静止停火' : 'Hold idle') : `${moveGlyph} ${fireWord}`;
       label = canApply
-        ? (zh ? `采纳 ${target} (Tab)` : `Apply ${target} (Tab)`)
+        ? (zh ? `采纳 ${target}` : `Apply ${target}`)
         : target;
     } else if (intent.kind === 'idle') {
       label = zh ? '静止' : 'Idle';
@@ -3588,11 +5516,22 @@ export class TasUI {
     if ('disabled' in badge) badge.disabled = !canApply;
     const tip = this.assistTooltipParts(intent, score);
     badge.dataset.tipHead = tip.head;
+    if (surface === 'pad' && canApply) badge.dataset.tipKeys = 'Tab / Enter';
+    else delete badge.dataset.tipKeys;
     badge.dataset.tipBody = canApply
-      ? [tip.body, zh ? '点击应用建议操作' : 'Click to apply the suggested input'].filter(Boolean).join('\n')
+      ? [tip.body, zh ? '点击或按 [[Tab]] 应用建议操作' : 'Click or press [[Tab]] to apply'].filter(Boolean).join('\n')
       : tip.body;
     badge.removeAttribute?.('title');
-    badge.textContent = label;
+    if (surface === 'pad' && canApply && 'innerHTML' in badge) {
+      const sig = `${label}|Tab`;
+      if (badge.dataset.btnSig !== sig) {
+        badge.dataset.btnSig = sig;
+        badge.innerHTML = `<span>${escHtml(label)}</span>${renderKeyComboHtml('Tab')}`;
+      }
+    } else {
+      if (badge.dataset?.btnSig) delete badge.dataset.btnSig;
+      if (badge.textContent !== label) badge.textContent = label;
+    }
   }
 
   assistTooltipParts(intent, score = null) {
@@ -3667,21 +5606,120 @@ export class TasUI {
 
   _positionPlayhead(playheadY) {
     const y = Number.isFinite(playheadY) ? playheadY : 0;
+    if (this._playheadSwitchAnim && Math.abs(y - (this._lastPlayheadY ?? y)) >= 0.5) {
+      try { this._playheadSwitchAnim.cancel(); } catch {}
+      this._playheadSwitchAnim = null;
+    }
     this._lastPlayheadY = y;
-    const shell = this.$?.('tas-timeline-shell');
-    const bar = shell?.querySelector?.('.tas-center-playhead');
+    let bar = this._playheadBar;
+    if (!bar?.isConnected) {
+      const shell = this.$?.('tas-timeline-shell');
+      bar = this._playheadBar = shell?.querySelector?.('.tas-center-playhead') ?? null;
+    }
     if (bar?.style) {
       bar.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
     }
   }
 
-  setTimelineScrollTop(wrap, value) {
+  _animatePlayheadTransition(fromY, toY) {
+    if (!Number.isFinite(fromY) || !Number.isFinite(toY) || Math.abs(toY - fromY) < 1) return;
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    let bar = this._playheadBar;
+    if (!bar?.isConnected) {
+      const shell = this.$?.('tas-timeline-shell');
+      bar = this._playheadBar = shell?.querySelector?.('.tas-center-playhead') ?? null;
+    }
+    if (typeof bar?.animate !== 'function') return;
+    if (this._playheadSwitchAnim) {
+      try { this._playheadSwitchAnim.cancel(); } catch {}
+      this._playheadSwitchAnim = null;
+    }
+    const anim = bar.animate(
+      [
+        { transform: `translate3d(0, ${fromY.toFixed(2)}px, 0)` },
+        { transform: `translate3d(0, ${toY.toFixed(2)}px, 0)` },
+      ],
+      { duration: 220, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+    );
+    this._playheadSwitchAnim = anim;
+    const clear = () => { if (this._playheadSwitchAnim === anim) this._playheadSwitchAnim = null; };
+    anim.onfinish = clear;
+    anim.oncancel = clear;
+  }
+
+  _syncPlayheadInset(wrap) {
+    if (!wrap || typeof document === 'undefined') return;
+    const shell = this.$?.('tas-timeline-shell');
+    if (!shell?.style) return;
+    const offsetWidth = wrap.offsetWidth ?? 0;
+    const clientWidth = wrap.clientWidth ?? 0;
+    if (!offsetWidth || !clientWidth) return;
+    const inset = Math.max(0, Math.round(offsetWidth - clientWidth));
+    if (this._playheadInsetRight !== inset) {
+      this._playheadInsetRight = inset;
+      shell.style.setProperty('--tas-playhead-inset-right', `${inset}px`);
+    }
+  }
+
+  setFreeTimelineJumping(active) {
+    const shell = typeof document !== 'undefined' ? this.$?.('tas-timeline-shell') : null;
+    if (!shell?.dataset) return;
+    if (active) {
+      if (shell.dataset.freeJumping !== '1') shell.dataset.freeJumping = '1';
+    } else if (shell.dataset.freeJumping !== undefined) {
+      delete shell.dataset.freeJumping;
+    }
+  }
+
+  willScrollInFreeMode(targetFrame) {
+    if (this.centerFollow === true || !this.session) return false;
+    const wrap = this.panelRoot?.querySelector?.('.tas-table-wrap');
+    const height = wrap?.clientHeight || 0;
+    if (!wrap || !height) return false;
+    const scrollTop = wrap.scrollTop;
+    const rowTop = Math.max(0, targetFrame) * TIMELINE_ROW_HEIGHT;
+    return rowTop < scrollTop || rowTop + TIMELINE_ROW_HEIGHT > scrollTop + height;
+  }
+
+  setTimelineFastScroll(active, { autoClearMs = 0 } = {}) {
+    const shell = typeof document !== 'undefined' ? this.$?.('tas-timeline-shell') : null;
+    if (this._fastScrollTimer) {
+      clearTimeout(this._fastScrollTimer);
+      this._fastScrollTimer = 0;
+    }
+    if (active) {
+      if (shell?.dataset && shell.dataset.fastScroll !== '1') shell.dataset.fastScroll = '1';
+      if (autoClearMs > 0) {
+        this._fastScrollTimer = setTimeout(() => {
+          this._fastScrollTimer = 0;
+          if (!this._middleScroll && !this._timelineScrollRaf) {
+            const s = typeof document !== 'undefined' ? this.$?.('tas-timeline-shell') : null;
+            if (s?.dataset?.fastScroll !== undefined) delete s.dataset.fastScroll;
+          }
+        }, autoClearMs);
+      }
+    } else if (!this._middleScroll && !this._timelineScrollRaf) {
+      if (shell?.dataset?.fastScroll !== undefined) delete shell.dataset.fastScroll;
+    }
+  }
+
+  setTimelineScrollTop(wrap, value, { maxScroll = null } = {}) {
     if (!wrap) return;
     const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (maxScroll != null) {
+      // Avoid synchronous scrollTop layout readback inside 60/144fps rAF loops.
+      const clamped = Math.max(0, Math.min(maxScroll, value));
+      wrap.scrollTop = clamped;
+      this._expectedScrollTop = clamped;
+      this._expectedScrollAt = now;
+      this._programmaticScrollUntil = now + 260;
+      return clamped;
+    }
     wrap.scrollTop = value;
     this._expectedScrollTop = wrap.scrollTop;
     this._expectedScrollAt = now;
     this._programmaticScrollUntil = now + 260;
+    return this._expectedScrollTop;
   }
 
   _noteProgrammaticScroll(wrap) {
@@ -3698,6 +5736,23 @@ export class TasUI {
     this._programmaticScrollUntil = 0;
   }
 
+  handoffPlayheadMorph(shell = this.$?.('tas-timeline-shell')) {
+    if (!shell?.dataset || shell.dataset.playheadMorph === undefined) return;
+    // Disable tr.current & th box-shadow transitions for 1 paint frame so the handoff from
+    // .tas-center-playhead -> tr.current is 100% pixel-identical with ZERO white blink/flash!
+    shell.dataset.playheadHandoff = '1';
+    delete shell.dataset.playheadMorph;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (shell.dataset?.playheadHandoff === '1') delete shell.dataset.playheadHandoff;
+        });
+      });
+    } else {
+      delete shell.dataset.playheadHandoff;
+    }
+  }
+
   clearPlayheadMorph() {
     if (this._playheadMorphTimer) {
       clearTimeout(this._playheadMorphTimer);
@@ -3705,7 +5760,7 @@ export class TasUI {
     }
     const shell = this.$?.('tas-timeline-shell');
     if (shell?.dataset?.playheadMorph !== undefined) {
-      delete shell.dataset.playheadMorph;
+      this.handoffPlayheadMorph(shell);
     }
   }
 
@@ -3721,7 +5776,7 @@ export class TasUI {
     return Math.max(0, Math.min(maxScroll, frame * H - centerOffset));
   }
 
-  applyCenterVisualPosition(wrap, visualFrame, total, height, glideScroll, { clampPlayhead = true } = {}) {
+  applyCenterVisualPosition(wrap, visualFrame, total, height, glideScroll, { clampPlayhead = true, fast = false } = {}) {
     if (!wrap) return;
     this._visualFrame = visualFrame;
     const layout = this._playheadLayout(wrap, total, height);
@@ -3730,13 +5785,13 @@ export class TasUI {
     const targetScroll = glideScroll === undefined
       ? this.centeredTimelineScroll(visualFrame, layout)
       : Math.max(0, Math.min(maxScroll, glideScroll));
-    this.setTimelineScrollTop(wrap, targetScroll);
-    // Read back the actual browser-committed scrollTop so the playhead never
-    // jitters by ±0.5–1px from integer/DPR scrollTop rounding.
-    const actualScroll = wrap.scrollTop;
+    // Use the committed scrollTop at rest; skip synchronous readback during hot rAF glides.
+    const actualScroll = this.setTimelineScrollTop(wrap, targetScroll, fast ? { maxScroll } : undefined) ?? targetScroll;
     const rawY = rowTop - actualScroll;
     const playheadY = clampPlayhead ? Math.max(0, Math.min(visible - H, rawY)) : rawY;
+    if (!fast) this._syncPlayheadInset?.(wrap);
     this._positionPlayhead(playheadY);
+    return actualScroll;
   }
 
   animateCenterLockOn(wrap, targetFrame, { initialVelocity = 0, initialScroll } = {}) {
@@ -3769,7 +5824,7 @@ export class TasUI {
     }
     // Exact analytical critically-damped harmonic spring (zeta = 1, zero overshoot):
     // C1-continuous in both position & velocity across rapid Free <-> Lock toggles.
-    const omega = 18;
+    const omega = 24;
     const now0 = performance.now();
     const motion = {
       kind: 'lock',
@@ -3867,7 +5922,8 @@ export class TasUI {
       motion.lastTs = now;
       const len = this.session.playableLength ?? this.session.length ?? 0;
       const tot = Math.max(this.session.length ?? 0, len) + 1;
-      const lay = this._playheadLayout(el, tot, el.clientHeight);
+      const height = el.clientHeight;
+      const lay = this._playheadLayout(el, tot, height);
       const decay = Math.exp(-motion.friction * dt);
       let nextPos = motion.scrollPos + motion.vel * (1 - decay) / motion.friction;
       let nextVel = motion.vel * decay;
@@ -3877,17 +5933,16 @@ export class TasUI {
       motion.scrollPos = nextPos;
       motion.vel = nextVel;
       this._scrollVel = nextVel;
-      this.setTimelineScrollTop(el, nextPos);
-      const actualScroll = el.scrollTop;
+      const actualScroll = this.setTimelineScrollTop(el, nextPos) ?? nextPos;
       const curFrame = this.session.frame ?? 0;
       this._positionPlayhead(curFrame * H - actualScroll);
-      this.refreshRows(true, actualScroll, el.clientHeight);
+      this.visibleTimelineRows(el, actualScroll, height);
       if (hitEdge || Math.abs(nextVel) <= 18) {
         this.cancelSmoothTimelineScroll();
         this.clearProgrammaticScrollGuard();
         const shell = this.$?.('tas-timeline-shell');
         if (shell?.dataset?.playheadMorph === 'to-free' && !this._playheadMorphTimer) {
-          delete shell.dataset.playheadMorph;
+          this.handoffPlayheadMorph(shell);
         }
         return;
       }
@@ -3896,103 +5951,334 @@ export class TasUI {
     this._timelineScrollRaf = requestAnimationFrame(step);
   }
 
-  glideToFrame(wrap, targetFrame, { instant = false } = {}) {
+  glideToFrame(wrap, targetFrame, { instant = false, animatePlayhead = false } = {}) {
     if (!wrap || !this.session) return;
     const length = this.session.playableLength ?? this.session.length ?? 0;
     const total = Math.max(this.session.length ?? 0, length) + 1;
     if (instant || typeof requestAnimationFrame !== 'function') {
+      const prevPlayheadY = this._lastPlayheadY;
       this.cancelSmoothTimelineScroll();
-      this.applyCenterVisualPosition(wrap, targetFrame, total, wrap.clientHeight);
-      this.refreshRows(true, wrap.scrollTop, wrap.clientHeight);
+      const height = wrap.clientHeight;
+      const layout = this._playheadLayout(wrap, total, height);
+      const targetScroll = this.centeredTimelineScroll(targetFrame, layout);
+      this._visualFrame = targetFrame;
+      // Establish exact spacers & rows for the target map BEFORE writing wrap.scrollTop so a short->long
+      // map switch never clamps scrollTop to the previous map's height and triggers a meaningless auto-scroll!
+      this.refreshRows(false, targetScroll, height);
+      this.applyCenterVisualPosition(wrap, targetFrame, total, height, targetScroll);
+      if (animatePlayhead && Number.isFinite(prevPlayheadY)) {
+        this._animatePlayheadTransition(prevPlayheadY, this._lastPlayheadY);
+      }
       this._noteProgrammaticScroll(wrap);
       return;
     }
     if (!Number.isFinite(this._visualFrame)) {
       this._visualFrame = this.session.frame ?? 0;
     }
-    if (this._scrollMotion?.kind === 'glide' && this._timelineScrollRaf) {
+    const carryScroll = Number.isFinite(this._scrollMotion?.scrollPos) ? this._scrollMotion.scrollPos : wrap.scrollTop;
+    const cachedHeight = wrap.clientHeight;
+    const layout0 = this._playheadLayout(wrap, total, cachedHeight);
+    const targetScroll0 = this.centeredTimelineScroll(targetFrame, layout0);
+    const frameDist0 = Math.abs(targetFrame - this._visualFrame);
+    const pixelDist0 = Math.abs(targetScroll0 - carryScroll);
+    if (this._scrollMotion?.kind === 'glide' && this._timelineScrollRaf && frameDist0 <= 6 && !this._scrollMotion.timed) {
       this._scrollMotion.targetFrame = targetFrame;
       this._glideTargetFrame = targetFrame;
       return;
     }
-    const carryScroll = Number.isFinite(this._scrollMotion?.scrollPos) ? this._scrollMotion.scrollPos : wrap.scrollTop;
     if (this._scrollMotion) {
-      // Cleanly replace any non-glide motion (e.g. mid-flight lock or free-scroll) from exact current state.
+      // Cleanly replace any non-glide or timed motion from exact current visual position.
       this.cancelSmoothTimelineScroll();
     }
-    if (Math.abs(targetFrame - this._visualFrame) < 0.01 &&
-        Math.abs(carryScroll - this.centeredTimelineScroll(targetFrame, this._playheadLayout(wrap, total))) < 0.75) {
-      this.applyCenterVisualPosition(wrap, targetFrame, total, wrap.clientHeight);
-      this.refreshRows(true, wrap.scrollTop, wrap.clientHeight);
+    if (frameDist0 < 0.01 && pixelDist0 < 0.75) {
+      this.applyCenterVisualPosition(wrap, targetFrame, total, cachedHeight);
+      this.refreshRows(true, wrap.scrollTop, cachedHeight);
       this._noteProgrammaticScroll(wrap);
       return;
     }
-    // Use floating-point scroll state so browser integer rounding never stalls easing.
+    // Large jumps (> 6 frames) scale smoothly with sqrt(distance) while keeping the playhead
+    // physically locked to center across the middle of the tape and peeling off only at edges.
+    const startIdealScroll0 = this.centeredTimelineScroll(this._visualFrame, layout0);
+    const startScrollResidual = carryScroll - startIdealScroll0;
+    const timed = frameDist0 > 6;
+    const durationMs = timed
+      ? Math.min(460, Math.max(170, 120 + Math.sqrt(Math.max(pixelDist0, frameDist0 * TIMELINE_ROW_HEIGHT)) * 3.8))
+      : 0;
+    const now0 = performance.now();
     const motion = {
       kind: 'glide',
+      timed,
       targetFrame,
+      startFrame: this._visualFrame,
+      startScroll: carryScroll,
+      startScrollResidual,
       scrollPos: carryScroll,
-      lastTs: performance.now(),
+      startTs: now0,
+      firstTick: true,
+      durationMs,
+      lastTs: now0,
+      height: cachedHeight,
     };
     this._scrollMotion = motion;
     this._glideTargetFrame = targetFrame;
     this._glideScrollTop = carryScroll;
-    this._timelineScrollLastTs = motion.lastTs;
-    const step = () => {
+    this._timelineScrollLastTs = now0;
+    this._syncPlayheadInset?.(wrap);
+    if (timed) this.setTimelineFastScroll(true);
+    const step = (rafTs) => {
       if (this._scrollMotion !== motion) return;
       const el = this.panelRoot?.querySelector?.('.tas-table-wrap');
       if (!el || !this.session || this.centerFollow !== true || motion.targetFrame == null) {
         this.cancelSmoothTimelineScroll();
         return;
       }
-      const now = performance.now();
-      const dt = Math.min(0.15, Math.max(0.004, (now - (motion.lastTs || now)) / 1000));
+      const now = Number.isFinite(rafTs) ? rafTs : performance.now();
+      if (motion.firstTick) {
+        motion.firstTick = false;
+        // If click-frame paint/refresh stalled > 24ms before first rAF, rebase smoothly to 16ms so the glide doesn't jump.
+        if (Number.isFinite(rafTs) && (now - motion.startTs) > 24) {
+          motion.startTs = now - 16;
+          motion.lastTs = now - 16;
+        }
+      }
+      const dt = Math.min(0.08, Math.max(0.004, (now - motion.lastTs) / 1000));
       motion.lastTs = now;
       this._timelineScrollLastTs = now;
       const len = this.session.playableLength ?? this.session.length ?? 0;
       const tot = Math.max(this.session.length ?? 0, len) + 1;
-      const height = el.clientHeight;
+      const height = motion.height || el.clientHeight;
       const layout = this._playheadLayout(el, tot, height);
       const targetScroll = this.centeredTimelineScroll(motion.targetFrame, layout);
+      const prevScroll = motion.scrollPos;
+      if (motion.timed) {
+        const u = Math.min(1, Math.max(0, (now - motion.startTs) / motion.durationMs));
+        if (u >= 1) {
+          const finalFrame = motion.targetFrame;
+          this.cancelSmoothTimelineScroll();
+          const committed = this.applyCenterVisualPosition(el, finalFrame, tot, height);
+          this.visibleTimelineRows(el, committed ?? targetScroll, height);
+          this.rememberViewPosition('timeline', el);
+          return;
+        }
+        // Smooth front-responsive S-curve: immediate launch without violent frame-1 teleport, crisp landing.
+        const easeOut = 1 - Math.pow(1 - u, 3);
+        const smoothstep = u * u * (3 - 2 * u);
+        const eased = 0.35 * easeOut + 0.65 * smoothstep;
+        const frame = motion.startFrame + (motion.targetFrame - motion.startFrame) * eased;
+        const idealScroll = this.centeredTimelineScroll(frame, layout);
+        motion.scrollPos = Math.max(0, Math.min(layout.maxScroll, idealScroll + motion.startScrollResidual * (1 - eased)));
+        this._scrollVel = (motion.scrollPos - prevScroll) / dt;
+        this._glideScrollTop = motion.scrollPos;
+        const committed = this.applyCenterVisualPosition(el, frame, tot, height, motion.scrollPos, { clampPlayhead: false, fast: true });
+        this.visibleTimelineRows(el, committed ?? motion.scrollPos, height);
+        this._timelineScrollRaf = requestAnimationFrame(step);
+        return;
+      }
       const scrollDiff = targetScroll - motion.scrollPos;
       const diff = motion.targetFrame - this._visualFrame;
       if (Math.abs(diff) <= 0.015 && Math.abs(scrollDiff) <= 0.4) {
         const finalFrame = motion.targetFrame;
         this.cancelSmoothTimelineScroll();
-        this.applyCenterVisualPosition(el, finalFrame, tot, height);
-        this.refreshRows(true, el.scrollTop, el.clientHeight);
-        this._noteProgrammaticScroll(el);
+        const committed = this.applyCenterVisualPosition(el, finalFrame, tot, height);
+        this.visibleTimelineRows(el, committed ?? targetScroll, height);
+        this.rememberViewPosition('timeline', el);
         return;
       }
-      const alpha = 1 - Math.exp(-dt * 18);
-      const prevScroll = motion.scrollPos;
-      motion.scrollPos += scrollDiff * alpha;
+      const decay = Math.exp(-dt * 30);
+      const alpha = 1 - decay;
+      const frame = this._visualFrame + diff * alpha;
+      motion.startScrollResidual *= decay;
+      const idealScroll = this.centeredTimelineScroll(frame, layout);
+      motion.scrollPos = Math.max(0, Math.min(layout.maxScroll, idealScroll + motion.startScrollResidual));
       this._scrollVel = (motion.scrollPos - prevScroll) / dt;
       this._glideScrollTop = motion.scrollPos;
-      const frame = this._visualFrame + diff * alpha;
       // Leave playhead unclamped while mid-glide so interrupting an off-screen lock never pins it to an edge.
-      this.applyCenterVisualPosition(el, frame, tot, height, motion.scrollPos, { clampPlayhead: false });
-      this.refreshRows(true, el.scrollTop, el.clientHeight);
-      this._noteProgrammaticScroll(el);
+      const committed = this.applyCenterVisualPosition(el, frame, tot, height, motion.scrollPos, { clampPlayhead: false, fast: true });
+      this.visibleTimelineRows(el, committed ?? motion.scrollPos, height);
       this._timelineScrollRaf = requestAnimationFrame(step);
     };
     this._timelineScrollRaf = requestAnimationFrame(step);
   }
 
-  syncPlaybackScroll(alpha = 0) {
-    if (!this.active || !this.session || this.centerFollow !== true || this.busy || this.seeking || !this.timelineFollow) return;
+  visibleTimelineRows(wrap, top = wrap.scrollTop, height = wrap.clientHeight) {
+    const session = this.session;
+    if (!session) return;
+    const length = this.timelineDisplayLength(session);
+    const view = this.timelineView;
+    const visible = timelineWindow(length, top, height, TIMELINE_ROW_HEIGHT, 0);
+    const frame = session.frame;
+    let needsRefill = !view || view.map !== session.maps?.[session.activeMapIndex] || view.total !== visible.total ||
+      view.frame !== frame || view.start > visible.start || view.end < visible.end;
+    if (!needsRefill && (this._middleScroll || this._timelineScrollRaf || (view.scrollSpeedRows ?? 0) >= 2)) {
+      // Proactive lead-edge refill keeps pre-rendered rows ahead of Chromium's async compositor thread,
+      // eliminating white flashes even during high-speed middle-mouse autoscroll or long jump glides.
+      const dir = top > (view.scrollTop ?? top) ? 1 : top < (view.scrollTop ?? top) ? -1 : (view.scrollDir ?? 0);
+      const speedRows = Math.max(Math.abs(top - (view.scrollTop ?? top)) / TIMELINE_ROW_HEIGHT, view.scrollSpeedRows ?? 0);
+      const leadMargin = Math.min(64, Math.max(8, Math.ceil(speedRows * 2.4 + 6)));
+      const needTop = dir <= 0 ? Math.max(0, visible.start - leadMargin) : visible.start;
+      const needBot = dir >= 0 ? Math.min(visible.total, visible.end + leadMargin) : visible.end;
+      if (view.start > needTop || view.end < needBot) needsRefill = true;
+    }
+    if (needsRefill) {
+      this.refreshRows(true, top, height);
+    } else if (this.centerFollow === true && Number.isFinite(this._visualFrame)) {
+      const visual = Math.max(0, Math.min(length, Math.round(this._visualFrame)));
+      if (view.visualFrame !== visual) {
+        view.rows.get(view.visualFrame)?.node.classList.toggle('tas-playhead-row', false);
+        view.rows.get(visual)?.node.classList.toggle('tas-playhead-row', true);
+        view.visualFrame = visual;
+      }
+    } else if (this.centerFollow !== true) {
+      this._positionPlayhead(frame * TIMELINE_ROW_HEIGHT - top);
+    }
+  }
+
+  resizeTimelineViewport(wrap) {
+    if (this._middleScroll || !this.hooks.paused() || this.stepHoldMoving) return;
+    this._syncPlayheadInset?.(wrap);
+    const height = wrap.clientHeight;
+    let top = wrap.scrollTop;
+    if (this.centerFollow === true && this.timelineFollow && !this.busy && !this.seeking &&
+        !this._timelineScrollRaf && !this._scrollSeeking && !this._timelinePointerDown && !this._timelineTouchActive) {
+      const total = this.timelineDisplayLength(this.session) + 1;
+      top = this.applyCenterVisualPosition(wrap, this.session.frame, total, height) ?? top;
+    }
+    this.visibleTimelineRows(wrap, top, height);
+  }
+
+  syncPlaybackScroll(alpha = 0, direction = 0) {
+    if (!this.active || !this.session || this.centerFollow !== true || this.busy || this.seeking || !this.timelineFollow || this._middleScroll) return;
     const wrap = this.panelRoot?.querySelector?.('.tas-table-wrap');
     if (!wrap) return;
-    this.cancelSmoothTimelineScroll();
+    if (this._timelineScrollRaf) this.cancelSmoothTimelineScroll();
     const clamped = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0));
-    const length = this.session.playableLength ?? this.session.length ?? 0;
-    const total = Math.max(this.session.length ?? 0, length) + 1;
-    this.applyCenterVisualPosition(wrap, this.session.frame + clamped, total, wrap.clientHeight);
-    this.refreshRows(true, wrap.scrollTop, wrap.clientHeight);
-    this._noteProgrammaticScroll(wrap);
+    const total = this.timelineDisplayLength(this.session) + 1;
+    const height = wrap.clientHeight;
+    const visualFrame = this.session.frame + (direction ? -direction * (1 - clamped) : clamped);
+    const top = this.applyCenterVisualPosition(wrap, visualFrame, total, height);
+    this.visibleTimelineRows(wrap, top, height);
+  }
+
+  noteTimelineDrawerMotion() {
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    // The drawers are layout transitions (220ms). Keep idle replay/evaluation
+    // and notification repaint out of the animation window until
+    // the final size has committed. The game and transport are not paused.
+    this.timelineDrawerQuietUntil = performance.now() + 260;
+  }
+
+  get timelineDrawerAnimating() { return performance.now() < (this.timelineDrawerQuietUntil ?? 0); }
+  get timelineScrolling() { return !!this._timelineScrollRaf; }
+  get middleTimelineScrolling() { return !!(this._middleScroll?.down || this._middleScroll?.pending); }
+
+  beginMiddleTimelineScroll(wrap, event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !this.active ||
+        !this.session || this.busy || this.seeking || this.recording || this.recordingPending || this.dialogOpen) return;
+    // Only observe: mouse default, pointer ownership, scroll speed and the
+    // autoscroll glyph belong to the browser.
+    if (this._middleScroll) {
+      this.finishMiddleTimelineScroll(true);
+      if (this.busy) return;
+    }
+    this.finishStepHold();
+    this.cancelSmoothTimelineScroll();
+    this.cancelScrollSeek();
+    this.clearProgrammaticScrollGuard();
+    this._thumbDragDirty = false;
+    this.hideEvalPopover?.();
+    this._middleScroll = { wrap, session: this.session, map: this.session.activeMapIndex,
+      locked: this.centerFollow === true, pointerId: event.pointerId, down: true,
+      lastTop: wrap.scrollTop, height: wrap.clientHeight, target: this.session.frame,
+      pending: false, timer: 0, fade: 0, raf: 0 };
+    this.setTimelineFastScroll(true);
+    if (typeof requestAnimationFrame === 'function') {
+      const state = this._middleScroll;
+      const poll = () => {
+        if (this._middleScroll !== state) return;
+        this.observeMiddleTimelineScroll(state);
+        if (this._middleScroll === state) state.raf = requestAnimationFrame(poll);
+      };
+      state.raf = requestAnimationFrame(poll);
+    }
+  }
+
+  observeMiddleTimelineScroll(state) {
+    if (!this.active || !state.wrap.isConnected || this.session !== state.session || this.session.activeMapIndex !== state.map) {
+      this.finishMiddleTimelineScroll(false);
+      return;
+    }
+    const wrap = state.wrap;
+    const top = wrap.scrollTop;
+    const height = state.height || wrap.clientHeight;
+    if (Math.abs(top - state.lastTop) > .5) {
+      state.lastTop = top;
+      state.pending = true;
+      this.timelineFollow = false;
+      if (state.locked) {
+        if (!this.hooks.paused()) this.hooks.pause(true);
+        const playable = this.session.playableLength ?? this.session.length;
+        const total = Math.max(this.session.length, playable) + 1;
+        const preview = timelineScrubPosition(top, height, total, playable, this.session.frame);
+        this._visualFrame = preview.frame;
+        state.target = Math.round(preview.frame);
+        this._positionPlayhead(preview.y);
+      }
+      this.deferNativeTimelineCommit(state);
+      this.visibleTimelineRows(wrap, top, height);
+    }
+  }
+
+  deferNativeTimelineCommit(state) {
+    clearTimeout(state.timer);
+    clearTimeout(state.fade);
+    // Chromium emits scrollend for individual autoscroll ticks and may consume
+    // Escape itself. A quiet window coalesces the native stream into one seek.
+    state.timer = setTimeout(() => {
+      if (this._middleScroll !== state || state.down) return;
+      if (state.releaseEnds) this.finishMiddleTimelineScroll(true);
+      else this.commitMiddleTimelineTarget(state);
+    }, 180);
+    state.fade = setTimeout(() => {
+      if (this._middleScroll === state && !state.down) this.finishMiddleTimelineScroll(true);
+    }, 4600);
+  }
+
+  onMiddleTimelineRelease(event) {
+    const state = this._middleScroll;
+    if (!state || event.button !== 1 || event.pointerId !== state.pointerId || !state.down) return;
+    state.down = false;
+    state.releaseEnds = state.pending;
+    this.deferNativeTimelineCommit(state);
+  }
+
+  commitMiddleTimelineTarget(state) {
+    if (!state.pending) return;
+    state.pending = false;
+    if (!state.locked || !this.active || this.busy || this.session !== state.session ||
+        this.session.activeMapIndex !== state.map || state.target === this.session.frame) return;
+    const target = state.target;
+    // Keep the native viewport where the user left it while replay resolves.
+    void this.run(() => this.withSeek(async options => {
+      await this.session.seekAsync(target, options);
+      this.afterSeek({ followTimeline: false });
+      this.autoSave();
+    }));
+  }
+
+  finishMiddleTimelineScroll(commit) {
+    const state = this._middleScroll;
+    if (!state) return;
+    this._middleScroll = null;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    clearTimeout(state.timer);
+    clearTimeout(state.fade);
+    this.setTimelineFastScroll(false);
+    if (state.wrap?.isConnected) this.rememberViewPosition('timeline', state.wrap);
+    if (commit) this.commitMiddleTimelineTarget(state);
   }
 
   onTimelineWheel(event, timeline) {
+    if (this._middleScroll) this.finishMiddleTimelineScroll(true);
     if (this.centerFollow !== true) {
       this.timelineFollow = false;
       this.clearPlayheadMorph?.();
@@ -4039,7 +6325,8 @@ export class TasUI {
   }
 
   onTimelineScroll(timeline) {
-    if (!this.active) return;
+    if (!this.active || this._startupViewportRestore) return;
+    if (this._middleScroll?.wrap === timeline) { this.observeMiddleTimelineScroll(this._middleScroll); return; }
     const anchor = this._hoverTipAnchor;
     this.hideEvalPopover?.();
     // A programmatic scroll can leave the same frame badge under the pointer with no new pointerover.
@@ -4055,7 +6342,7 @@ export class TasUI {
        (now - (this._expectedScrollAt ?? 0)) < 350)
     );
     if (!programmatic) this.hooks?.noteTimelineInteraction?.();
-    if (programmatic) { this.refreshRows(true); return; }
+    if (programmatic) { this.visibleTimelineRows(timeline); return; }
     if (this.centerFollow !== true) {
       if (this._freeScrollTop != null && now > (this._freeScrollTs ?? 0)) {
         const dt = (now - this._freeScrollTs) / 1000;
@@ -4081,31 +6368,11 @@ export class TasUI {
     this.cancelSmoothTimelineScroll();
     const playable = this.session.playableLength ?? this.session.length ?? 0;
     const total = Math.max(this.session.length ?? 0, playable) + 1;
-    const { visible, maxScroll, centerOffset, H } = this._playheadLayout(timeline, total, timeline.clientHeight);
-    // Smooth continuous playhead tracking during native scrollbar thumb dragging:
-    // sweeps smoothly 0 -> centerOffset at top, stays rock-solid centered in the middle,
-    // and sweeps smoothly centerOffset -> bottom at the tail (zero ±13.5px sawtooth jump!).
-    let contPlayheadY;
-    if (maxScroll <= 0) {
-      contPlayheadY = Math.max(0, Math.min(visible - H, (this.session.frame ?? 0) * H));
-    } else if (timeline.scrollTop < centerOffset) {
-      contPlayheadY = centerOffset * Math.max(0, timeline.scrollTop / Math.max(1, centerOffset));
-    } else {
-      const tailSpan = Math.max(1, visible - H - centerOffset);
-      if (timeline.scrollTop > maxScroll - tailSpan) {
-        const r = Math.min(1, Math.max(0, (timeline.scrollTop - (maxScroll - tailSpan)) / tailSpan));
-        contPlayheadY = centerOffset + tailSpan * r;
-      } else {
-        contPlayheadY = centerOffset;
-      }
-    }
-    let target;
-    if (timeline.scrollTop <= 1) target = 0;
-    else if (maxScroll > 0 && timeline.scrollTop >= maxScroll - 1) target = playable;
-    else target = Math.min(playable, Math.max(0, Math.round((timeline.scrollTop + contPlayheadY) / H)));
+    const scrub = timelineScrubPosition(timeline.scrollTop, timeline.clientHeight, total, playable, this.session.frame);
+    const target = Math.round(scrub.frame);
     this._visualFrame = target;
     this._thumbDragDirty = true;
-    this._positionPlayhead(contPlayheadY);
+    this._positionPlayhead(scrub.y);
     this.refreshRows(true, timeline.scrollTop, timeline.clientHeight);
     if (target !== this.session.frame && target !== this._scrollSeekTarget) {
       this.queueScrollSeek(target);
@@ -4159,7 +6426,7 @@ export class TasUI {
     this._scrollSeekLoop = loop;
   }
 
-  cancelSmoothTimelineScroll() {
+  cancelSmoothTimelineScroll({ preserveFreeJump = false } = {}) {
     if (this._timelineScrollRaf) {
       cancelAnimationFrame(this._timelineScrollRaf);
       this._timelineScrollRaf = 0;
@@ -4171,6 +6438,8 @@ export class TasUI {
     this._glideScrollTop = null;
     this._timelineScrollLastTs = 0;
     this._timelineScrollAnim = null;
+    this.setTimelineFastScroll(false);
+    if (!preserveFreeJump) this.setFreeTimelineJumping?.(false);
   }
 
   smoothScrollTimeline(wrap, target, { instant = false, playback = false } = {}) {
@@ -4211,14 +6480,14 @@ export class TasUI {
         if (Math.abs(diff) <= 0.75) {
           const finalTop = motion.targetScroll;
           this.cancelSmoothTimelineScroll();
-          this.setTimelineScrollTop(el, finalTop);
-          this.refreshRows(true);
+          const committed = this.setTimelineScrollTop(el, finalTop) ?? finalTop;
+          this.visibleTimelineRows(el, committed, el.clientHeight);
           return;
         }
         const alpha = 1 - Math.exp(-dt * 20);
         motion.scrollPos += diff * alpha;
-        this.setTimelineScrollTop(el, motion.scrollPos);
-        this.refreshRows(true);
+        const committed = this.setTimelineScrollTop(el, motion.scrollPos) ?? motion.scrollPos;
+        this.visibleTimelineRows(el, committed, el.clientHeight);
         this._timelineScrollRaf = requestAnimationFrame(step);
       };
       this._timelineScrollRaf = requestAnimationFrame(step);
@@ -4230,31 +6499,49 @@ export class TasUI {
     }
     const carryVel = Number.isFinite(this._scrollVel) ? this._scrollVel : 0;
     const startScroll = Number.isFinite(this._scrollMotion?.scrollPos) ? this._scrollMotion.scrollPos : wrap.scrollTop;
-    this.cancelSmoothTimelineScroll();
+    const dist = Math.abs(target - startScroll);
+    const hidePlayhead = this.centerFollow !== true && dist >= TIMELINE_ROW_HEIGHT;
+    this.cancelSmoothTimelineScroll({ preserveFreeJump: hidePlayhead });
+    if (hidePlayhead) this.setFreeTimelineJumping?.(true);
     const now0 = performance.now();
+    const omega = Math.max(12, Math.min(28, 28 / (1 + Math.sqrt(dist) / 68)));
+    const maxDuration = Math.min(520, Math.max(240, 190 + Math.sqrt(dist) * 4.2));
+    const cachedHeight = wrap.clientHeight;
     const motion = {
       kind: 'free-ease',
       scrollPos: startScroll,
       endScroll: target,
       vel: carryVel,
-      omega: 18,
+      omega,
+      maxDuration,
       startTs: now0,
+      firstTick: true,
       lastTs: now0,
+      height: cachedHeight,
+      hidePlayhead,
     };
     this._scrollMotion = motion;
     this._scrollVel = carryVel;
     this._timelineScrollTarget = target;
     this._timelineScrollMode = 'ease';
     this._timelineScrollAnim = { startTop: startScroll, target, startTs: now0 };
-    const step = () => {
+    this.setTimelineFastScroll(true);
+    const step = (rafTs) => {
       if (this._scrollMotion !== motion) return;
       const el = this.panelRoot?.querySelector?.('.tas-table-wrap');
       if (!el) {
         this.cancelSmoothTimelineScroll();
         return;
       }
-      const now = performance.now();
-      const dt = Math.max(0.001, (now - motion.lastTs) / 1000);
+      const now = Number.isFinite(rafTs) ? rafTs : performance.now();
+      if (motion.firstTick) {
+        motion.firstTick = false;
+        if (Number.isFinite(rafTs) && (now - motion.startTs) > 24) {
+          motion.startTs = now - 16;
+          motion.lastTs = now - 16;
+        }
+      }
+      const dt = Math.min(0.08, Math.max(0.001, (now - motion.lastTs) / 1000));
       motion.lastTs = now;
       const x0 = motion.scrollPos - motion.endScroll;
       const v0 = motion.vel;
@@ -4265,15 +6552,26 @@ export class TasUI {
       motion.scrollPos = motion.endScroll + x1;
       motion.vel = v1;
       this._scrollVel = v1;
-      if ((Math.abs(x1) <= 0.5 && Math.abs(v1) <= 18) || (now - motion.startTs) >= 900) {
+      const height = motion.height || el.clientHeight;
+      if ((Math.abs(x1) <= 0.5 && Math.abs(v1) <= 18) || (now - motion.startTs) >= motion.maxDuration) {
         const finalTop = motion.endScroll;
-        this.cancelSmoothTimelineScroll();
-        this.setTimelineScrollTop(el, finalTop);
-        this.refreshRows(true);
+        const revealOnLand = !!motion.hidePlayhead;
+        this.cancelSmoothTimelineScroll({ preserveFreeJump: revealOnLand });
+        const committed = this.setTimelineScrollTop(el, finalTop) ?? finalTop;
+        this.visibleTimelineRows(el, committed, height);
+        if (revealOnLand) {
+          const shell = typeof document !== 'undefined' ? this.$?.('tas-timeline-shell') : null;
+          if (shell?.dataset?.freeJumping === '1') {
+            void shell.offsetWidth;
+            delete shell.dataset.freeJumping;
+          }
+        }
+        this.rememberViewPosition('timeline', el);
         return;
       }
-      this.setTimelineScrollTop(el, motion.scrollPos);
-      this.refreshRows(true);
+      const maxScroll = Math.max(0, (this.timelineView?.total ?? 1) * TIMELINE_ROW_HEIGHT - height);
+      const committed = this.setTimelineScrollTop(el, motion.scrollPos, { maxScroll }) ?? motion.scrollPos;
+      this.visibleTimelineRows(el, committed, height);
       this._timelineScrollRaf = requestAnimationFrame(step);
     };
     this._timelineScrollRaf = requestAnimationFrame(step);
@@ -4285,8 +6583,20 @@ export class TasUI {
     const length = session?.playableLength ?? session?.length ?? 0;
     const wrap = this.panelRoot.querySelector('.tas-table-wrap');
     const height = wrap.clientHeight;
-    const scrollTop = wrap.scrollTop;
-    const total = Math.max(session?.length ?? 0, length) + 1;
+    let scrollTop = wrap.scrollTop;
+    const total = this.timelineDisplayLength(session) + 1;
+    if (session && height && this._restoreTimelineTop != null) {
+      if (this.centerFollow === true) {
+        this._restoreTimelineTop = null;
+      } else {
+        const restored = Math.min(this._restoreTimelineTop, Math.max(0, total * TIMELINE_ROW_HEIGHT - height));
+        this._visualFrame = frame;
+        this.refreshRows(false, restored, height); // Establish spacers & fresh visible rows before writing scrollTop.
+        scrollTop = this.setTimelineScrollTop(wrap, restored) ?? restored;
+        this._positionPlayhead(frame * TIMELINE_ROW_HEIGHT - scrollTop);
+        this._restoreTimelineTop = null;
+      }
+    }
     const mapId = session?.maps?.[session.activeMapIndex]?.id ?? null;
     const mapSwitched = this._lastScrollMapId !== null && mapId !== this._lastScrollMapId;
     this._lastScrollMapId = mapId;
@@ -4298,26 +6608,50 @@ export class TasUI {
     this.syncGeneratorPickers();
     this.refreshGlobal(playback);
     const frameField = this.$('tas-frame');
-    if (document.activeElement !== frameField || this.busy || finishingSeek) frameField.value = frame;
-    if (frameField.max !== String(length)) frameField.max = length;
+    if (frameField.dataset?.framePreview !== '1' && (document.activeElement !== frameField || this.busy || finishingSeek)) {
+      if (frameField.value !== String(frame)) frameField.value = frame;
+      if (frameField.getAttribute?.('aria-valuenow') !== String(frame)) frameField.setAttribute?.('aria-valuenow', frame);
+    }
+    if (frameField.getAttribute?.('aria-valuemax') !== String(length)) {
+      frameField.setAttribute?.('aria-valuemax', length);
+      frameField.style?.setProperty?.('--frame-digits', Math.max(2, String(length).length));
+    }
     const lengthField = this.$('tas-length');
-    const lengthText = `/ ${length}`;
+    const lengthText = String(length);
     if (lengthField.textContent !== lengthText) lengthField.textContent = lengthText;
+    const roundRange = this.$?.('tas-round-range');
+    const roundTrack = this.$?.('tas-round-track');
+    if (roundRange && roundTrack) {
+      const roundPending = this.roundSeekTarget != null;
+      const disabled = (this.busy && !roundPending) || !session || length <= 0;
+      if (roundRange.disabled !== disabled) roundRange.disabled = disabled;
+      if (roundRange.max !== String(length)) roundRange.max = length;
+      if (!this.roundPreview) {
+        const shownFrame = roundPending ? Math.min(length, Math.max(0, this.roundSeekTarget)) : frame;
+        if (roundRange.value !== String(shownFrame)) roundRange.value = shownFrame;
+        const pct = length > 0 ? Math.min(100, Math.max(0, 100 * shownFrame / length)) : 0;
+        const mode = (playback || snapNow || this.stepHoldMoving) ? 'playback' : 'click';
+        this.setScrubProgress(roundTrack, pct, mode);
+      }
+    }
     for (const [id, disabled] of [['tas-first', frame === 0], ['tas-back', frame === 0], ['tas-end', frame === length]]) {
       const button = this.$(id), value = this.busy || disabled;
       if (button.disabled !== value) button.disabled = value;
     }
+    if (mapSwitched) this._suppressDeckAnimOnce = true;
     this.refreshKeypad(playback);
     this.refreshRoundInfo(playback);
+    this.refreshQuickAdvance(playback);
     if (centerLocked) {
       const activeScrollSeek = this._scrollSeeking && !this._scrollSeekController?.signal?.aborted;
       const activeLockSameFrame = this._scrollMotion?.kind === 'lock' && this._scrollMotion.targetFrame === frame;
-      if (activeScrollSeek || activeLockSameFrame || (!this.hooks?.paused?.() && playback)) {
+      if (this._middleScroll || activeScrollSeek || activeLockSameFrame || (playback && (!this.hooks?.paused?.() || this.stepHoldMoving))) {
         // Active wheel/thumb seek, in-flight lock-acquire transition, or 60fps playback already owns scroll & playhead.
         this.refreshRows(playback, scrollTop, height);
       } else if (this.timelineFollow) {
         const instant = snapNow || typeof requestAnimationFrame !== 'function';
-        this.glideToFrame(wrap, frame, { instant });
+        const animatePlayhead = mapSwitched && !wasHidden && !this._startupViewportRestore && !playback;
+        this.glideToFrame(wrap, frame, { instant, animatePlayhead });
       } else {
         this.refreshRows(playback, scrollTop, height);
       }
@@ -4336,13 +6670,17 @@ export class TasUI {
     if (target !== scrollTop) {
       const instant = snapNow || typeof requestAnimationFrame !== 'function';
       if (instant) {
+        this.setFreeTimelineJumping?.(false);
         this.refreshRows(playback, target, height);
         this.smoothScrollTimeline(wrap, target, { instant: true });
       } else {
+        const isFreeJump = !(playback || this.recording) && Math.abs(target - scrollTop) >= TIMELINE_ROW_HEIGHT;
+        if (isFreeJump) this.setFreeTimelineJumping?.(true);
         this.refreshRows(playback, scrollTop, height);
         this.smoothScrollTimeline(wrap, target, { instant: false, playback: !!(playback || this.recording) });
       }
     } else {
+      if (this._scrollMotion?.kind !== 'free-ease') this.setFreeTimelineJumping?.(false);
       this.refreshRows(playback, scrollTop, height);
     }
   }
@@ -4369,15 +6707,18 @@ export class TasUI {
     const actionable = !!session && !this.busy && !this.recording && !ended;
     const actualMove = Math.floor(r21MaskToAction(mask & 31) / 2);
     const actualFire = (mask & 16) ? 1 : 0;
-    const splitKey = split ? `${split.move.index}:${split.move.score}:${split.move.tier}:${split.fire.score}:${split.fire.grade}` : '';
-    const padKey = `${seat}/${rawMask}/${mask}/${controller}/${showPadAssist ? '1' : '0'}/${this.assist?.surfaces?.score !== false ? '1' : '0'}/${this.assist?.mode ?? 'frame'}/${this.assistKey(intent, `${actionable ? '1' : '0'}/${score?.score ?? ''}/${score?.grade ?? ''}/${splitKey}/${intent?.rollout ? 'r' : ''}`)}`;
+    const splitKey = split ? `${split.move.index}:${split.move.score}:${split.move.tier}:${split.fire.score}:${split.fire.grade}:${Math.round(split.fire.prob * 100)}` : '';
+    const seatRed = this.isRedSeat(seat);
+    const padKey = `${seat}/${seatRed ? 'r' : 'b'}/${rawMask}/${mask}/${controller}/${showPadAssist ? '1' : '0'}/${this.assist?.surfaces?.score !== false ? '1' : '0'}/${this.assist?.mode ?? 'frame'}/${this.assistKey(intent, `${actionable ? '1' : '0'}/${score?.score ?? ''}/${score?.grade ?? ''}/${splitKey}/${intent?.rollout ? 'r' : ''}`)}`;
     if (playback && this.displayedPadMask === padKey && this.displayedPadEnded === ended) return;
     this.displayedPadMask = padKey;
     this.displayedPadEnded = ended;
     const keypad = this.panelRoot.querySelector('.tas-keypad');
     if (keypad) {
-      keypad.classList.toggle('tas-red', seat === 0);
-      keypad.setAttribute('aria-label', `${seat === 1 ? w.black : w.red} · ${zh ? '当前帧走位 9 档与独立射击评价' : 'Current frame 9-tier move & fire evaluation'}`);
+      keypad.classList.toggle('tas-red', seatRed);
+      // A temporarily unavailable eval should not move the controls.
+      keypad.dataset.assistCentered = showPadAssist && this.effectiveIntentSourceId(seat) !== 'off' ? '0' : '1';
+      keypad.setAttribute('aria-label', `${this.seatRoleName(seat)} · ${zh ? '当前帧走位 9 档与独立射击评价' : 'Current frame 9-tier move & fire evaluation'}`);
     }
     this.updateIntentBadge(this.$('tas-pad-intent'), intent, { surface: 'pad', showKeys: true, actionable, score });
     const isAi = !!session && this.isAiSeat(seat);
@@ -4421,40 +6762,24 @@ export class TasUI {
         button.disabled = moveDisabled;
         button.setAttribute('aria-pressed', String(pressed));
         if (combo) {
-          const fireMismatch = !!(combo.score >= 40 && combo.fireStrong && combo.preferredFire !== actualFire);
           button.dataset.moveTier = String(combo.tier);
           button.dataset.bestMove = combo.isBest ? '1' : '0';
-          button.dataset.fireReq = fireMismatch ? (combo.preferredFire ? 'fire' : 'hold') : '';
+          delete button.dataset.fireReq;
           button.classList.toggle('tas-assist-ghost', combo.isBest && !pressed);
-          if (fireReqEl) {
-            fireReqEl.textContent = fireMismatch ? (combo.preferredFire ? '•' : (zh ? '停' : 'H')) : '';
-          }
+          if (fireReqEl) fireReqEl.textContent = '';
           if (wordEl) wordEl.textContent = zh ? combo.zh : combo.en;
           if (scoreEl) scoreEl.textContent = String(combo.score);
-          const reqSuffixZh = fireMismatch ? (combo.preferredFire ? '（需开火）' : '（需停火）') : '';
-          const reqSuffixEn = fireMismatch ? (combo.preferredFire ? ' (fire req)' : ' (hold req)') : '';
           button.dataset.tipHead = zh
-            ? `${def.zh} · 走位${combo.zh} ${combo.score}分${reqSuffixZh}`
-            : `${def.en} · Move ${combo.en} ${combo.score}${reqSuffixEn}`;
+            ? `${def.zh} · 走位${combo.zh} ${combo.score}分`
+            : `${def.en} · Move ${combo.en} ${combo.score}`;
+          button.dataset.tipKeys = zh ? `小键盘 ${idx + 1}` : `Num ${idx + 1}`;
           const capNote = combo.bestCapped
             ? (zh ? `\n当前局面极度被动（胜率仅 ${Math.round((split.winProb ?? 0) * 100)}%），此招为相对最优解`
               : `\nDesperate position (${Math.round((split.winProb ?? 0) * 100)}% win); best available option`)
             : '';
-          let fireNote = '';
-          if (fireMismatch) {
-            const actualSummaryZh = pressed && score
-              ? `当前${actualFire ? '开火' : '停火'}综合仅 ${score.score} 分（${gradeMeta(score.grade).zh}）`
-              : `若保持当前${actualFire ? '开火' : '停火'}会大幅降分`;
-            const actualSummaryEn = pressed && score
-              ? `overall is ${score.score} (${gradeMeta(score.grade).en}) with current ${actualFire ? 'fire' : 'hold'}`
-              : `score drops sharply with current ${actualFire ? 'fire' : 'hold'}`;
-            fireNote = zh
-              ? `\n需配${combo.preferredFire ? '开火' : '停火'}才达 ${combo.score} 分，${actualSummaryZh}`
-              : `\nRequires ${combo.preferredFire ? 'fire' : 'hold'} for ${combo.score}; ${actualSummaryEn}`;
-          }
           button.dataset.tipBody = (zh
             ? `走位第 ${combo.rank} / 9 位 · 开火倾向 ${Math.round(combo.fireProb * 100)}%`
-            : `Move rank ${combo.rank} / 9 · Fire prob ${Math.round(combo.fireProb * 100)}%`) + fireNote + capNote;
+            : `Move rank ${combo.rank} / 9 · Fire prob ${Math.round(combo.fireProb * 100)}%`) + capNote;
         } else {
           delete button.dataset.moveTier;
           button.dataset.bestMove = '0';
@@ -4464,6 +6789,7 @@ export class TasUI {
           if (wordEl) wordEl.textContent = '';
           if (scoreEl) scoreEl.textContent = '';
           button.dataset.tipHead = zh ? def.zh : def.en;
+          button.dataset.tipKeys = zh ? `小键盘 ${idx + 1}` : `Num ${idx + 1}`;
           button.dataset.tipBody = '';
         }
       }
@@ -4472,19 +6798,11 @@ export class TasUI {
     if (moveSummary) {
       if (split?.move) {
         const mv = split.move;
-        const firePullsDown = !!(split.fire && split.fire.preferred !== actualFire && split.fire.score < 60 &&
-          (!score || (mv.score - score.score >= 20)));
         moveSummary.hidden = false;
         moveSummary.dataset.moveTier = String(mv.tier);
-        if (firePullsDown) {
-          moveSummary.dataset.fireMismatch = '1';
-          const needText = split.fire.preferred ? (zh ? '需开火' : 'Fire req') : (zh ? '需停火' : 'Hold req');
-          moveSummary.innerHTML = `<span>${zh ? `走位 ${mv.arrow}` : `Move ${mv.arrow}`}</span> <b class="tas-score-number">${mv.score}</b>${zh ? '分' : ''} · <em>${needText}</em>`;
-        } else {
-          delete moveSummary.dataset.fireMismatch;
-          const label = zh ? `走位 ${mv.arrow} · ${mv.zh}` : `Move ${mv.arrow} · ${mv.en}`;
-          moveSummary.innerHTML = `<span>${label}</span> <b class="tas-score-number">${mv.score}</b>${zh ? '分' : ''}`;
-        }
+        delete moveSummary.dataset.fireMismatch;
+        const label = zh ? `走位 ${mv.arrow} · ${mv.zh}` : `Move ${mv.arrow} · ${mv.en}`;
+        moveSummary.innerHTML = `<span>${label}</span> <b class="tas-score-number">${mv.score}</b>${zh ? '分' : ''}`;
       } else {
         const def = MOVE_COMBOS[actualMove];
         moveSummary.hidden = false;
@@ -4530,6 +6848,7 @@ export class TasUI {
         fireOffBtn.dataset.tipHead = zh ? `停火 · ${offC.reasonZh} ${offC.score}分` : `Hold · ${offC.reasonEn} ${offC.score}`;
         fireOffBtn.dataset.tipBody = zh ? `当前走位下停火倾向 ${holdPct}%` : `Hold probability ${holdPct}% for current move`;
         fireOnBtn.dataset.tipHead = zh ? `开火 · ${onC.reasonZh} ${onC.score}分` : `Fire · ${onC.reasonEn} ${onC.score}`;
+        fireOnBtn.dataset.tipKeys = zh ? '空格 / 小键盘 +' : 'Space / Num +';
         fireOnBtn.dataset.tipBody = zh ? `当前走位下开火倾向 ${firePct}%` : `Fire probability ${firePct}% for current move`;
       } else {
         delete fireOffBtn.dataset.moveTier;
@@ -4543,7 +6862,8 @@ export class TasUI {
         if (fireOnScore) fireOnScore.textContent = '';
         fireOffBtn.dataset.tipHead = zh ? '停火' : 'Hold fire';
         fireOffBtn.dataset.tipBody = '';
-        fireOnBtn.dataset.tipHead = zh ? '开火（空格）' : 'Fire (Space)';
+        fireOnBtn.dataset.tipHead = zh ? '开火' : 'Fire';
+        fireOnBtn.dataset.tipKeys = zh ? '空格 / 小键盘 +' : 'Space / Num +';
         fireOnBtn.dataset.tipBody = '';
       }
     }
@@ -4576,14 +6896,15 @@ export class TasUI {
       if (split?.fire) {
         const f = split.fire;
         const pct = Math.round(f.prob * 100);
+        const preferredPct = Math.max(pct, 100 - pct);
         fireMeter.dataset.empty = '0';
         if (probLabel) {
           const caption = pct >= 50
             ? (zh ? '当前走位开火倾向' : 'Fire prob')
             : (zh ? '当前走位停火倾向' : 'Hold prob');
-          probLabel.innerHTML = `${caption} <b class="tas-percent-number">${Math.max(pct, 100 - pct)}%</b>`;
+          probLabel.innerHTML = `${caption} <b class="tas-percent-number">${preferredPct}%</b>`;
         }
-        if (fill) fill.style.width = `${pct}%`;
+        if (fill) fill.style.width = `${preferredPct}%`;
       } else {
         fireMeter.dataset.empty = '1';
         if (probLabel) {
@@ -4607,18 +6928,16 @@ export class TasUI {
       } else if (!this.assist.surfaces?.pad) {
         detail.innerHTML = `<span class="tas-tactical-muted">${zh ? '操作面板辅助已关闭' : 'Deck assist off'}</span>`;
       } else if (split) {
-        const winPct = split.winProb !== null ? Math.round(split.winProb * 100) : null;
-        const winPart = winPct !== null ? `<span class="tas-verdict-win">${zh ? '胜' : 'W'} <b class="tas-percent-number">${winPct}%</b></span>` : '';
         if (score) {
           const gMeta = gradeMeta(score.grade);
           const gLabel = score.grade === 'best' && score.bestCapped
             ? (zh ? '最优' : 'Top')
             : (zh ? gMeta.zh : gMeta.en);
-          const gradePill = `<span class="tas-verdict-grade" data-grade="${score.grade}">${zh ? '综合' : ''} <b class="tas-score-number">${score.score}</b> ${gLabel}</span>`;
-          detail.innerHTML = `<span class="tas-tactical-source">${srcName}</span>${rolloutPill}${gradePill}${winPart}`;
+          const overall = `<span class="tas-verdict-grade" data-grade="${score.grade}"><span>${zh ? '总评' : 'Overall'}</span><strong>${gLabel}</strong><b class="tas-score-number">${score.score}</b></span>`;
+          detail.innerHTML = `<span class="tas-verdict-context"><span class="tas-tactical-source">${srcName}</span>${rolloutPill}${overall}</span>`;
         } else {
           const movePart = `<span class="tas-tactical-summary">${zh ? `走位 <b>${split.move.rank}/9</b>` : `Move <b>${split.move.rank}/9</b>`}</span>`;
-          detail.innerHTML = `<span class="tas-tactical-source">${srcName}</span>${rolloutPill}${movePart}${winPart}`;
+          detail.innerHTML = `<span class="tas-verdict-context"><span class="tas-tactical-source">${srcName}</span>${rolloutPill}${movePart}</span>`;
         }
       } else if (intent) {
         detail.innerHTML = `<span class="tas-tactical-source">${srcName}</span>${rolloutPill}<span class="tas-tactical-muted">${zh ? '仅推荐按键' : 'Keys only'}</span>`;
@@ -4651,6 +6970,7 @@ export class TasUI {
       button.disabled = this.busy || !session;
       button.setAttribute('aria-pressed', String(target === seat));
     }
+    if (!playback) this.syncDeckIndicators();
   }
 
   discoverDrafts() {
@@ -4677,13 +6997,14 @@ export class TasUI {
     const maps = this.session.maps ?? [{ id: 'current', length: this.session.length }];
     const seeds = maps.map((_, index) => mapSeed(this.session.config ?? {}, index));
     const signature = `${this.language}/${seeds.join(',')}`;
+    const firstLayout = this._restoreMapStrip || host.dataset.maps == null || this._startupViewportRestore;
     if (host.dataset.maps !== signature) {
       host.innerHTML = maps.map((_, index) => `<button type="button" data-map-index="${index}">${this.words.map} ${index + 1}${seeds[index] == null ? '' : ` <small>${seeds[index]}</small>`}</button>`).join('');
       host.dataset.maps = signature;
       delete host.dataset.active;
     }
     const current = this.session.activeMapIndex ?? 0;
-    if (host.dataset.active !== String(current)) {
+    if (firstLayout || host.dataset.active !== String(current)) {
       const previous = host.querySelector('[aria-current]');
       previous?.removeAttribute('aria-current');
       const tab = host.querySelector(`[data-map-index="${current}"]`);
@@ -4696,13 +7017,22 @@ export class TasUI {
         else if (start + tab.offsetWidth > host.scrollLeft + host.clientWidth - pad) {
           scrollTarget = Math.max(0, start + tab.offsetWidth - host.clientWidth + pad);
         }
-        if (scrollTarget !== null) {
+        const savedLeft = firstLayout ? this.viewLayout()?.maps : null;
+        const allowSmooth = (!firstLayout || this._startupAnimateEnter) &&
+          !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches &&
+          typeof host.scrollTo === 'function';
+        if (Number.isFinite(savedLeft) && savedLeft >= 0) {
           if (this._mapScrollRaf) { cancelAnimationFrame(this._mapScrollRaf); this._mapScrollRaf = 0; }
-          if (typeof host.scrollTo === 'function') host.scrollTo({ left: scrollTarget, behavior: 'smooth' });
+          if (allowSmooth && Math.abs(host.scrollLeft - savedLeft) >= 1) host.scrollTo({ left: savedLeft, behavior: 'smooth' });
+          else host.scrollLeft = savedLeft;
+        } else if (scrollTarget !== null) {
+          if (this._mapScrollRaf) { cancelAnimationFrame(this._mapScrollRaf); this._mapScrollRaf = 0; }
+          if (allowSmooth) host.scrollTo({ left: scrollTarget, behavior: 'smooth' });
           else host.scrollLeft = scrollTarget;
         }
       }
       host.dataset.active = String(current);
+      this._restoreMapStrip = false;
     }
     const active = maps[this.session.activeMapIndex ?? 0];
     const zh = this.language === 'zh';
@@ -4734,8 +7064,12 @@ export class TasUI {
     if (marks.deaths[0] != null && marks.deaths[0] === marks.deaths[1]) {
       items.push({ frame: marks.deaths[0], label: zh ? '双方阵亡' : 'Double KO', kind: 'double' });
     } else {
-      if (marks.deaths[0] != null) items.push({ frame: marks.deaths[0], label: zh ? '红方阵亡' : 'Red KO', kind: 'red' });
-      if (marks.deaths[1] != null) items.push({ frame: marks.deaths[1], label: zh ? '黑方阵亡' : 'Black KO', kind: 'black' });
+      // Label and colour each KO by the role its seat actually wears.
+      for (const seat of [0, 1]) {
+        if (marks.deaths[seat] == null) continue;
+        const red = this.isRedSeat(seat);
+        items.push({ frame: marks.deaths[seat], label: red ? (zh ? '红方阵亡' : 'Red KO') : (zh ? '黑方阵亡' : 'Black KO'), kind: red ? 'red' : 'black' });
+      }
     }
     if (marks.settlement != null) items.push({ frame: marks.settlement, label: zh ? '结算' : 'Settled', kind: 'settlement' });
     if (marks.end != null) items.push({ frame: marks.end, label: zh ? '本局结束' : 'Round end', kind: 'end' });
@@ -4745,8 +7079,9 @@ export class TasUI {
   refreshRoundInfo(playback = false) {
     const ammo = this.$('tas-ammo');
     if (!ammo) return;
-    const [red, black] = this.session?.ammo ?? [];
-    const ammoKey = `${this.language}/${red}/${black}`;
+    const counts = this.session?.ammo ?? [];
+    const rolesKey = this.session?.roles ? this.session.roles.join('/') : '';
+    const ammoKey = `${this.language}/${rolesKey}/${counts[0]}/${counts[1]}`;
     if (ammo.dataset.counts !== ammoKey) {
       ammo.dataset.counts = ammoKey;
       const label = this.language === 'zh' ? '弹药' : 'Ammo';
@@ -4758,20 +7093,189 @@ export class TasUI {
         return `<span class="tas-ammo-side${isRed ? ' tas-red' : ''}" data-tip-head="${sideName} ${this.language === 'zh' ? `剩余 ${count}/5 发子弹` : `${count}/5 bullets left`}" data-tip-body="">` +
           `<span class="tas-ammo-pips" aria-hidden="true">${pips}</span><b>${count}</b></span>`;
       };
-      ammo.innerHTML = red == null ? '' : `<span class="tas-ammo-label">${label}</span>${renderSide(red, true)}<span class="tas-ammo-sep" aria-hidden="true"></span>${renderSide(black, false)}`;
+      // Show the red side first, whichever seat happens to wear it.
+      const redSeat = this.isRedSeat(1) ? 1 : 0;
+      const blackSeat = 1 - redSeat;
+      ammo.innerHTML = counts[0] == null ? '' : `<span class="tas-ammo-label">${label}</span>${renderSide(counts[redSeat], true)}<span class="tas-ammo-sep" aria-hidden="true"></span>${renderSide(counts[blackSeat], false)}`;
     }
     const host = this.$('tas-milestones');
     const rawMarks = this.session?.markers;
     const key = rawMarks
-      ? `${this.language}/${rawMarks.deaths?.[0] ?? ''}/${rawMarks.deaths?.[1] ?? ''}/${rawMarks.settlement ?? ''}/${rawMarks.end ?? ''}`
+      ? `${this.language}/${rolesKey}/${rawMarks.deaths?.[0] ?? ''}/${rawMarks.deaths?.[1] ?? ''}/${rawMarks.settlement ?? ''}/${rawMarks.end ?? ''}`
       : `${this.language}/none`;
     if (host.dataset.marks !== key) {
       const marks = this.roundMarkers();
       host.dataset.marks = key;
-      host.innerHTML = marks.map(({ frame, label, kind }) => `<button type="button" class="tas-mark-${kind}" data-mark-frame="${frame}" data-tip-head="${label} · ${this.words.frame} ${frame}" data-tip-body="${this.language === 'zh' ? '点击立即定位到该事件帧' : 'Click to jump to this event frame'}">${label} <b>${frame}</b></button>`).join('');
+      host.innerHTML = marks.map(({ frame, label, kind }) => `<button type="button" class="tas-mark-${kind}" data-mark-frame="${frame}" data-tip-head="${label} · ${this.words.frame} ${frame}" data-tip-body="${this.language === 'zh' ? '点击立即定位到该事件帧' : 'Click to jump to this event frame'}"><span>${label}</span><b>${frame}</b></button>`).join('');
     }
     if (!playback) for (const button of host.children) button.disabled = this.busy;
     this.refreshReviewBar(playback);
+  }
+
+  refreshQuickAdvance(playback = false) {
+    const button = this.$('tas-quick-advance');
+    if (!button) return;
+    // The trim pill and the ghost bar swap places, and the row is right-aligned,
+    // so a hard `hidden` toggle snaps every neighbour sideways. Record where the
+    // controls sit first, then glide them into their new positions afterwards.
+    const motion = !playback && this.roundActionsMotionAllowed();
+    const before = motion ? this.snapshotRoundActions() : null;
+    const ds = button.dataset ?? (button.dataset = {});
+    const session = this.session;
+    const zh = this.language === 'zh';
+    const ended = !!session?.roundEnded;
+    const hasNextMap = !!session && (session.activeMapIndex ?? 0) < ((session.maps?.length ?? 1) - 1);
+    const atTail = !!session && (session.frame ?? 0) >= (session.length ?? 0);
+    const mode = ended ? (hasNextMap ? 'next-map' : 'next-round') : (atTail ? 'idle' : 'step');
+    const disabled = !session || this.busy || this.recording;
+    if (button.disabled !== disabled) button.disabled = disabled;
+    const sig = `${this.language}/${mode}`;
+    if (playback && ds.sig === sig) return;
+    ds.sig = sig;
+    ds.mode = mode;
+    if (mode === 'next-round' || mode === 'next-map') {
+      const label = zh ? '进入下一局 →' : 'Next round →';
+      if (button.textContent !== label) button.textContent = label;
+      ds.tipHead = zh ? '进入下一局' : 'Enter next round';
+      ds.tipKeys = mode === 'next-map'
+        ? (zh ? 'E / > / 小键盘 *' : 'E / > / Num *')
+        : (zh ? '> / 小键盘 *' : '> / Num *');
+      ds.tipBody = mode === 'next-map'
+        ? (zh ? '本局已结算，点击直接切换到下一张地图' : 'Round settled — click to open the next map')
+        : (zh ? '本局已结算，点击跳过结算过渡直接开始下一局' : 'Round settled — click to skip the post-round pause and start the next map');
+    } else if (mode === 'idle') {
+      const label = zh ? '空操作下一帧 →' : 'Idle next →';
+      if (button.textContent !== label) button.textContent = label;
+      ds.tipHead = zh ? '空操作进入下一帧' : 'Idle next frame';
+      ds.tipKeys = zh ? '小键盘 . / >' : 'Num . / >';
+      ds.tipBody = zh
+        ? '本帧不做任何操作，写入 1 帧空帧并前进；本局结束后可直接点击进入下一局'
+        : 'Write 1 idle frame with no keys pressed and advance; once settled, click to enter the next round';
+    } else {
+      const label = zh ? '下一帧 →' : 'Next frame →';
+      if (button.textContent !== label) button.textContent = label;
+      ds.tipHead = zh ? '前进一帧' : 'Step forward';
+      ds.tipKeys = zh ? '> / 小键盘 *' : '> / Num *';
+      ds.tipBody = zh
+        ? '前进到下一条已录帧；到达末尾时可写入空操作帧，本局结束后可一键进入下一局'
+        : 'Step to the next recorded frame; writes an idle frame at tail or enters next round once settled';
+    }
+    const trimBtn = this.$?.('tas-trim-after');
+    const ghostControls = this.$?.('tas-ghost-controls');
+    const ghostRestore = this.$?.('tas-ghost-restore');
+    const ghostClear = this.$?.('tas-ghost-clear');
+    const ghostCount = session?.ghostCount ?? 0;
+    const canTrim = !!session && !ended && (session.frame ?? 0) < (session.length ?? 0);
+    const showGhostBar = !!session && !ended && !canTrim && ghostCount > 0;
+    if (trimBtn) {
+      trimBtn.hidden = !canTrim;
+      trimBtn.disabled = disabled || !canTrim;
+      if (canTrim) {
+        const count = (session.length ?? 0) - (session.frame ?? 0);
+        const trimDs = trimBtn.dataset ?? (trimBtn.dataset = {});
+        trimDs.tipHead = zh ? `删除第 ${session.frame} 帧起的 ${count} 帧` : `Delete ${count} frames from F${session.frame}`;
+      }
+    }
+    if (ghostControls) {
+      ghostControls.hidden = !showGhostBar;
+      if (ghostRestore) {
+        ghostRestore.disabled = disabled || !showGhostBar;
+        const label = zh ? `恢复 ${ghostCount} 帧` : `Restore ${ghostCount}`;
+        if (ghostRestore.textContent !== label) ghostRestore.textContent = label;
+      }
+      if (ghostClear) ghostClear.disabled = disabled || !showGhostBar;
+    }
+    this.animateDeleteSlot(motion);
+    this.animateRoundActionsHandoff(before);
+  }
+
+  /** Animate the delete slot between "nothing", "删除" and "恢复残影".
+   *  The slot owns its own width, so a swap never pushes the quick-advance
+   *  button: the incoming control fades in where it lands and the slot's box
+   *  grows or shrinks over the same 190 ms. */
+  animateDeleteSlot(animate = true) {
+    const slot = this.$?.('tas-delete-slot');
+    if (!slot) return;
+    const width = slot.offsetWidth;
+    const previous = this._deleteSlotWidth;
+    this._deleteSlotWidth = width;
+    if (typeof slot.animate !== 'function') return;
+    if (!animate) return;
+    if (previous == null || Math.abs(previous - width) < 1) return;
+    // Own the width here and let the row handoff skip this node, otherwise the
+    // same box would be interpolated twice and the button would lurch.
+    if (slot.dataset) slot.dataset.selfAnimating = '1';
+    const anim = slot.animate(
+      [{ width: `${previous}px` }, { width: `${width}px` }],
+      { duration: 190, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+    );
+    const done = () => {
+      if (slot.dataset) delete slot.dataset.selfAnimating;
+    };
+    anim?.finished?.then(done, done);
+    // The child that just became visible rides the same curve instead of
+    // popping into place while the slot is still moving.
+    for (const child of slot.children) {
+      if (child.hidden || typeof child.animate !== 'function') continue;
+      child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 190, easing: 'ease-out' });
+    }
+  }
+
+  /** Whether the round-actions row may animate at all right now. */
+  roundActionsMotionAllowed() {
+    if (!this.active || !this.session || this.busy || this.recording) return false;
+    if (this.panelRoot?.classList?.contains?.('tas-rebuilding')) return false;
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return false;
+    return true;
+  }
+
+  /** Left edges of the round-actions children that are on screen right now. */
+  snapshotRoundActions() {
+    const row = this.$?.('tas-round-actions');
+    if (!row?.children?.length) return null;
+    const boxes = new Map();
+    for (const child of row.children) {
+      if (child.hidden) continue;
+      const rect = child.getBoundingClientRect?.();
+      if (rect && rect.width > 0) boxes.set(child, { left: rect.left, width: rect.width });
+    }
+    return boxes.size ? boxes : null;
+  }
+
+  /** Glide the round-actions row between two layouts.
+   *  Children that exist in both layouts slide from their old left edge, and a
+   *  control that was just revealed fades in where it landed. Nothing animates
+   *  its own width, so the row never pushes itself off the edge of the table. */
+  animateRoundActionsHandoff(before) {
+    if (!before) return;
+    const row = this.$?.('tas-round-actions');
+    if (!row?.children?.length) return;
+    const ease = 'cubic-bezier(.22, 1, .36, 1)';
+    for (const child of row.children) {
+      if (child.hidden || typeof child.animate !== 'function') continue;
+      // The delete slot animates its own width; translating it too would make
+      // it lurch, so it is deliberately left out of the row handoff.
+      if (child.dataset?.selfAnimating === '1') continue;
+      const rect = child.getBoundingClientRect?.();
+      if (!rect || !(rect.width > 0)) continue;
+      const previous = before.get(child);
+      if (previous) {
+        const dx = previous.left - rect.left;
+        if (Math.abs(dx) >= 0.5) {
+          child.animate(
+            [{ transform: `translateX(${dx}px)` }, { transform: 'translateX(0px)' }],
+            { duration: 190, easing: ease },
+          );
+        }
+      } else {
+        // A newly revealed control opens in place instead of appearing already
+        // finished while its neighbours were still moving.
+        child.animate(
+          [{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'scale(1)' }],
+          { duration: 190, easing: ease },
+        );
+      }
+    }
   }
 
   refreshGlobal(playback = false) {
@@ -4809,6 +7313,8 @@ export class TasUI {
     // the last tape changes its length without moving any map boundaries.
     if (!playback || !layout || layout.map !== map || layout.count !== project.maps.length ||
         (!lastMap && (this.recording || localLength !== layout.localLength))) {
+      // A partial host (test double) may not expose a whole-project timeline.
+      if (typeof project.globalTimeline !== 'function') return;
       const timeline = project.globalTimeline();
       const boundaries = timeline.segments.slice(1).map(segment => segment.start);
       layout = this.globalLayout = {
@@ -4822,7 +7328,8 @@ export class TasUI {
     const pending = this.globalSeekTarget != null;
     if (!this.globalPreview) range.value = pending ? this.globalSeekTarget : frame;
     const note = pending ? this.globalSeekLabel() : layout.provisional ? (this.language === 'zh' ? '待重算' : 'estimated') : '';
-    this.showGlobalPosition(range.value, length, note);
+    const scrubMode = (playback || this.globalPreview || this.stepHoldMoving || this._startupViewportRestore) ? 'playback' : 'click';
+    this.showGlobalPosition(range.value, length, note, { scrubMode });
     range.setAttribute('aria-valuetext', pending
       ? `${this.words.frame} ${range.value} · ${note}`
       : `${this.words.map} ${project.activeMapIndex + 1} · ${this.words.frame} ${project.frame}`);
@@ -4907,14 +7414,16 @@ export class TasUI {
       const span = 4 + ACTIONS.length * this.collapsedSeats.filter((_, index) => this.timelineActionsVisible(index)).length;
       this.timelineView.top.cells[0].colSpan = span;
       this.timelineView.bottom.cells[0].colSpan = span;
+      if (this.timelineView.pool) this.timelineView.pool.length = 0;
     }
   }
 
   createTimelineActions(doc, row, frame, seat, before = null) {
-    const name = seat === 0 ? this.words.red : this.words.black;
+    const name = this.seatRoleName(seat);
+    const red = this.isRedSeat(seat);
     return ACTIONS.map(action => {
       const cell = doc.createElement('td');
-      cell.className = seat === 0 ? 'tas-red' : '';
+      cell.className = red ? 'tas-red' : '';
       cell.dataset.actionsFor = String(seat);
       const button = doc.createElement('button');
       button.type = 'button';
@@ -5166,14 +7675,14 @@ export class TasUI {
     label.className = 'tas-frame-number';
     label.dataset.frame = String(frame);
     label.dataset.tipHead = this.language === 'zh' ? `第 ${frame} 帧` : `Frame ${frame}`;
-    label.dataset.tipBody = this.language === 'zh' ? '点击跳转 · < 上一帧 · > 下一帧' : 'Click to jump · < Previous frame · > Next frame';
+    label.dataset.tipBody = this.language === 'zh' ? '点击跳转，[[< / >]] 逐帧切换' : 'Click to jump, [[< / >]] to step';
     cell.append(label);
     node.append(cell);
     const seats = [0, 1].map(seat => {
       const collapsed = !!this.collapsedSeats[seat];
       const cell = doc.createElement('td');
       cell.dataset.sourceCell = String(seat);
-      cell.className = `tas-input-source${seat === 0 ? ' tas-red' : ''}${collapsed ? ' tas-seat-collapsed' : ''}`;
+      cell.className = `tas-input-source${this.isRedSeat(seat) ? ' tas-red' : ''}${collapsed ? ' tas-seat-collapsed' : ''}`;
       const source = doc.createElement('span');
       source.className = 'tas-source-label';
       const keys = doc.createElement('span');
@@ -5205,25 +7714,103 @@ export class TasUI {
     const events = doc.createElement('td');
     events.className = 'tas-row-events';
     node.append(events);
-    return { node, label, seats, events };
+    return { node, label, seats, events, frame };
+  }
+
+  reuseTimelineRow(row, frame) {
+    const fStr = String(frame);
+    row.node.dataset.tasRow = fStr;
+    row.label.dataset.frame = fStr;
+    row.label.dataset.tipHead = this.language === 'zh' ? `第 ${frame} 帧` : `Frame ${frame}`;
+    for (let s = 0; s < row.seats.length; s++) {
+      const seat = row.seats[s];
+      seat.badge.dataset.frame = fStr;
+      const seatName = this.seatRoleName(s);
+      const buttons = seat.buttons;
+      for (let i = 0; i < buttons.length; i++) {
+        const button = buttons[i];
+        button.dataset.frame = fStr;
+        button.setAttribute('aria-label', `${this.words.frame} ${frame} ${seatName} ${ACTIONS[i][this.language] ?? ACTIONS[i].zh}`);
+      }
+    }
+    row.node.classList.toggle('tas-playhead-row', false);
+    return row;
   }
 
   updateTimelineRow(row, frame, pending, markers, playable, { animate = false } = {}) {
     const current = frame === this.session.frame;
-    const locked = frame >= (this.session.markers?.settlement ?? Infinity) || frame > playable;
+    const liveLimit = Math.max(this.session.length ?? 0, playable);
+    const isGhostRow = frame > liveLimit;
+    const isFirstGhostRow = isGhostRow && frame === liveLimit + 1;
+    const ghostPair = (!this.session.roundEnded && frame >= (this.session.length ?? 0))
+      ? (this.session.ghostInputAt?.(frame) ?? null) : null;
+    const pendingGhost = !isGhostRow && pending && !!ghostPair;
+    const locked = isGhostRow || frame >= (this.session.markers?.settlement ?? Infinity) || frame > playable;
     const zh = this.language === 'zh';
-    if (row.current !== current || row.pending !== pending || row.locked !== locked) {
-      row.node.className = [current ? 'current' : '', pending ? 'tas-pending-row' : '', locked ? 'tas-closed-row' : ''].join(' ').trim();
-      row.label.textContent = `${frame}${pending ? ` ${this.words.pending}` : ''}`;
+    if (row.current !== current || row.pending !== pending || row.locked !== locked ||
+        row.ghostRow !== isGhostRow || row.firstGhost !== isFirstGhostRow || row.pendingGhost !== pendingGhost) {
+      row.node.className = [
+        current ? 'current' : '',
+        pending ? 'tas-pending-row' : '',
+        locked ? 'tas-closed-row' : '',
+        isGhostRow ? 'tas-ghost-row' : '',
+        isFirstGhostRow ? 'tas-ghost-row-first' : '',
+        pendingGhost ? 'tas-has-ghost' : '',
+      ].filter(Boolean).join(' ');
       row.current = current;
       row.pending = pending;
       row.locked = locked;
+      row.ghostRow = isGhostRow;
+      row.firstGhost = isFirstGhostRow;
+      row.pendingGhost = pendingGhost;
+      row.frame = -1; // Force label text sync below.
     }
-    const labelDisabled = this.busy || frame > playable;
+    const ghostAnim = this._ghostFadeAnim &&
+      (((typeof performance !== 'undefined' ? performance.now() : Date.now()) - this._ghostFadeAnim.at) < 280)
+      ? this._ghostFadeAnim : null;
+    // Only the rows right at the cut animate. A delete can move thousands of
+    // frames at once, and animating every one of them turns the whole table into
+    // a single flash; a handful reads as "the cut happened here" instead.
+    if (ghostAnim && animate && (frame - ghostAnim.from) < 6) {
+      if (ghostAnim.kind === 'trim' && (isGhostRow || pendingGhost)) {
+        triggerOneShotAnim(row.node, 'tas-anim-to-ghost', 260);
+      } else if (ghostAnim.kind === 'restore' && !isGhostRow) {
+        triggerOneShotAnim(row.node, 'tas-anim-from-ghost', 260);
+      }
+    }
+    // A single-frame change (undo of an input rewrite, clearing a frame) has no
+    // ghost stretch to speak of, so the row it landed on pulses instead.
+    if (animate && frame === this.session?.frame) {
+      const flash = this._rowFlashAnim;
+      if (flash && (((typeof performance !== 'undefined' ? performance.now() : Date.now()) - flash.at) < 260)) {
+        triggerOneShotAnim(row.node, 'tas-anim-row-flash', 240);
+        this._rowFlashAnim = null;
+      }
+    }
+    if (row.frame !== frame) {
+      row.label.textContent = `${frame}${pending ? ` ${this.words.pending}` : ''}`;
+      if (row.label.dataset) {
+        if (isGhostRow) {
+          row.label.dataset.tipHead = zh ? `第 ${frame} 帧（已删残影）` : `Frame ${frame} (deleted ghost)`;
+          row.label.dataset.tipBody = zh ? '推进到此帧后按 [[Shift+Enter]] 可采纳原操作，或点上方「恢复」/ [[Ctrl+Z]] 撤销' : 'Step here and press [[Shift+Enter]] to re-adopt, or click Restore / [[Ctrl+Z]]';
+        } else {
+          row.label.dataset.tipHead = zh ? `第 ${frame} 帧` : `Frame ${frame}`;
+          row.label.dataset.tipBody = zh ? '点击跳转，[[< / >]] 逐帧切换' : 'Click to jump, [[< / >]] to step';
+        }
+      }
+      row.frame = frame;
+    }
+    const labelDisabled = this.busy || isGhostRow || frame > playable;
     if (row.label.disabled !== labelDisabled) row.label.disabled = labelDisabled;
-    const markList = Array.isArray(markers) ? markers : [];
+    const markList = isGhostRow ? [] : (Array.isArray(markers) ? markers : []);
+    const activeSeat = this.inputSeat();
+    const pendingGhostMask = pendingGhost ? ((ghostPair?.[activeSeat] ?? 0) & TAS_ACTION_MASK) : -1;
     const annotation = markList.map(m => (typeof m === 'string' ? m : m.label)).join(' · ');
-    const eventKey = markList.map(m => (typeof m === 'string' ? m : `${m.kind}:${m.label}`)).join('|');
+    const eventKey = isGhostRow
+      ? (isFirstGhostRow ? `ghost:first:${this.language}` : 'ghost:row')
+      : pendingGhost
+        ? `ghost:adopt:${this.language}:${activeSeat}:${pendingGhostMask}:${this.busy || this.recording ? 1 : 0}`
+        : markList.map(m => (typeof m === 'string' ? m : `${m.kind}:${m.label}`)).join('|');
     const hasRedDeath = markList.some(m => typeof m === 'object' && m.kind === 'red');
     const hasBlackDeath = markList.some(m => typeof m === 'object' && m.kind === 'black');
     const hasDoubleDeath = markList.some(m => typeof m === 'object' && m.kind === 'double');
@@ -5233,40 +7820,83 @@ export class TasUI {
     if (row.eventKey !== eventKey) {
       row.eventKey = eventKey;
       row.events.removeAttribute?.('title');
-      if (annotation) {
-        row.events.dataset.tipHead = `${this.words.frame} ${frame} · ${annotation}`;
-        row.events.dataset.tipBody = '';
-      } else {
-        delete row.events.dataset.tipHead;
-        delete row.events.dataset.tipBody;
-      }
-      // Show concise settlement/end pills in the Event column; death events are shown inline right on the affected seat!
-      const nonDeathMarks = markList.filter(m => typeof m === 'string' || (m.kind !== 'red' && m.kind !== 'black' && m.kind !== 'double'));
-      if (nonDeathMarks.length && typeof row.events.replaceChildren === 'function' && row.events.ownerDocument) {
-        const pills = nonDeathMarks.map(m => {
-          const item = typeof m === 'string' ? { label: m, kind: 'end' } : m;
+      if (isGhostRow) {
+        delete row.events.dataset?.tipHead;
+        delete row.events.dataset?.tipBody;
+        if (isFirstGhostRow && typeof row.events.replaceChildren === 'function' && row.events.ownerDocument) {
           const pill = row.events.ownerDocument.createElement('span');
-          pill.className = `tas-event-pill tas-event-${item.kind}`;
-          pill.textContent = item.label;
-          return pill;
-        });
-        row.events.replaceChildren(...pills);
+          pill.className = 'tas-event-pill tas-ghost-pill';
+          pill.textContent = zh ? '残影' : 'Ghost';
+          pill.dataset.tipHead = zh ? '已删除帧的灰色残影参考' : 'Grey ghost trail of trimmed frames';
+          pill.dataset.tipBody = zh ? '可在上方点「恢复」或按 [[Ctrl+Z]] 撤销删除' : 'Click Restore above or press [[Ctrl+Z]] to undo';
+          row.events.replaceChildren(pill);
+        } else {
+          row.events.textContent = '';
+        }
+        for (let s = 0; s < 2; s++) {
+          const tag = row.seats[s]?.eventTag;
+          if (tag) tag.hidden = true;
+        }
+      } else if (pendingGhost && typeof row.events.replaceChildren === 'function' && row.events.ownerDocument) {
+        delete row.events.dataset?.tipHead;
+        delete row.events.dataset?.tipBody;
+        const adoptBtn = row.events.ownerDocument.createElement('button');
+        adoptBtn.type = 'button';
+        adoptBtn.tabIndex = -1;
+        adoptBtn.className = 'tas-ghost-adopt-btn';
+        adoptBtn.dataset.adoptGhost = '1';
+        adoptBtn.disabled = this.busy || this.recording;
+        adoptBtn.textContent = zh ? '原操作' : 'Prev';
+        const gGlyphs = pendingGhostMask
+          ? ACTIONS.filter(({ bit }) => pendingGhostMask & bit).map(({ glyph }) => glyph).join('')
+          : (zh ? '无操作' : 'Idle');
+        adoptBtn.dataset.tipHead = zh ? `采纳原操作（${gGlyphs}）` : `Adopt previous (${gGlyphs})`;
+        adoptBtn.dataset.tipKeys = 'Shift+Enter';
+        adoptBtn.dataset.tipBody = zh
+          ? '将本帧删除前的旧操作重新写入当前编辑方并前进；按住 Shift 点击可留在当前帧'
+          : 'Re-apply your previous action from before trimming; Shift-click to stay on this frame';
+        row.events.replaceChildren(adoptBtn);
+        for (let s = 0; s < 2; s++) {
+          const tag = row.seats[s]?.eventTag;
+          if (tag) tag.hidden = true;
+        }
       } else {
-        row.events.textContent = nonDeathMarks.map(m => (typeof m === 'string' ? m : m.label)).join(' · ');
-      }
-      // Inline seat-matched KO markers right where the eyes already look!
-      for (let s = 0; s < 2; s++) {
-        const tag = row.seats[s]?.eventTag;
-        if (!tag) continue;
-        const hit = hasDoubleDeath || (s === 0 && hasRedDeath) || (s === 1 && hasBlackDeath);
-        tag.hidden = !hit;
-        if (hit) {
-          tag.className = `tas-inline-event tas-inline-event-${hasDoubleDeath ? 'double' : (s === 0 ? 'red' : 'black')}`;
-          tag.textContent = hasDoubleDeath ? (zh ? '同归' : '2×KO') : (zh ? '阵亡' : 'KO');
-          tag.dataset.tipHead = hasDoubleDeath
-            ? (zh ? '双方同时阵亡（同归于尽）' : 'Both destroyed simultaneously')
-            : (s === 0 ? (zh ? '红方本帧阵亡' : 'Red destroyed on this frame') : (zh ? '黑方本帧阵亡' : 'Black destroyed on this frame'));
-          tag.dataset.tipBody = '';
+        if (annotation) {
+          row.events.dataset.tipHead = `${this.words.frame} ${frame} · ${annotation}`;
+          row.events.dataset.tipBody = '';
+        } else {
+          delete row.events.dataset.tipHead;
+          delete row.events.dataset.tipBody;
+        }
+        // Show concise settlement/end pills in the Event column; death events are shown inline right on the affected seat!
+        const nonDeathMarks = markList.filter(m => typeof m === 'string' || (m.kind !== 'red' && m.kind !== 'black' && m.kind !== 'double'));
+        if (nonDeathMarks.length && typeof row.events.replaceChildren === 'function' && row.events.ownerDocument) {
+          const pills = nonDeathMarks.map(m => {
+            const item = typeof m === 'string' ? { label: m, kind: 'end' } : m;
+            const pill = row.events.ownerDocument.createElement('span');
+            pill.className = `tas-event-pill tas-event-${item.kind}`;
+            pill.textContent = item.label;
+            return pill;
+          });
+          row.events.replaceChildren(...pills);
+        } else {
+          row.events.textContent = nonDeathMarks.map(m => (typeof m === 'string' ? m : m.label)).join(' · ');
+        }
+        // Inline seat-matched KO markers right where the eyes already look!
+        for (let s = 0; s < 2; s++) {
+          const tag = row.seats[s]?.eventTag;
+          if (!tag) continue;
+          const seatRed = this.isRedSeat(s);
+          const hit = hasDoubleDeath || (seatRed && hasRedDeath) || (!seatRed && hasBlackDeath);
+          tag.hidden = !hit;
+          if (hit) {
+            tag.className = `tas-inline-event tas-inline-event-${hasDoubleDeath ? 'double' : (seatRed ? 'red' : 'black')}`;
+            tag.textContent = hasDoubleDeath ? (zh ? '同归' : '2×KO') : (zh ? '阵亡' : 'KO');
+            tag.dataset.tipHead = hasDoubleDeath
+              ? (zh ? '双方同时阵亡（同归于尽）' : 'Both destroyed simultaneously')
+              : (seatRed ? (zh ? '红方本帧阵亡' : 'Red destroyed on this frame') : (zh ? '黑方本帧阵亡' : 'Black destroyed on this frame'));
+            tag.dataset.tipBody = '';
+          }
         }
       }
     }
@@ -5276,9 +7906,69 @@ export class TasUI {
     row.node.classList.toggle('tas-event-row-death-double', hasDoubleDeath);
     row.node.classList.toggle('tas-event-row-settlement', !hasDeath && hasSettlement);
     row.node.classList.toggle('tas-event-row-end', !hasDeath && !hasSettlement && hasEnd);
+    const controllers = this.currentControllers(isGhostRow ? liveLimit : frame);
+    if (isGhostRow) {
+      row.seats.forEach((seat, index) => {
+        const controller = controllers[index];
+        const raw = ghostPair?.[index] ?? 0;
+        const gMask = raw & TAS_ACTION_MASK;
+        const collapsed = !!this.collapsedSeats[index];
+        const isManualGhost = controller === 'manual' || !!(raw & TAS_OVERRIDE_BIT);
+        const label = isManualGhost ? (zh ? '旧操作' : 'Prev') : (CONTROLLER_NAMES[controller] ?? '—');
+        // Include the raw pair so a row always repaints when the ghost payload
+        // itself changes, not only when its mask or label does.
+        const ghostKey = `ghost/${collapsed ? 'c' : 'e'}/${raw}/${gMask}/${label}`;
+        seat.scoreGrade = '';
+        if (seat.mask === -1 && seat.disabled === true && seat.sourceKind === 'ghost' && seat.assistKey === ghostKey) return;
+        seat.cell?.classList?.toggle('tas-seat-collapsed', collapsed);
+        seat.badge.hidden = true;
+        const glyphs = collapsed
+          ? (gMask ? ACTIONS.filter(({ bit }) => gMask & bit).map(({ glyph }) => glyph).join('') : '·')
+          : '';
+        seat.source.hidden = collapsed;
+        seat.source.setAttribute('aria-hidden', String(collapsed));
+        seat.source.textContent = label;
+        seat.source.dataset.kind = 'ghost';
+        seat.source.removeAttribute?.('title');
+        seat.source.dataset.tipHead = zh ? `${label}（已删残影）` : `${label} (trimmed ghost)`;
+        seat.source.dataset.tipBody = '';
+        if (seat.keys) {
+          seat.keys.hidden = !collapsed;
+          seat.keys.setAttribute('aria-hidden', String(!collapsed));
+          seat.keys.textContent = glyphs;
+          seat.keys.removeAttribute?.('title');
+          if (collapsed) {
+            seat.keys.dataset.tipHead = `${label} · ${glyphs === '·' ? (zh ? '无操作' : 'Idle') : glyphs}`;
+            seat.keys.dataset.tipBody = '';
+          }
+        }
+        seat.buttons.forEach((button, i) => {
+          const { bit, glyph } = ACTIONS[i];
+          const hasBit = !!(gMask & bit);
+          button.removeAttribute?.('title');
+          delete button.dataset?.tipHead;
+          delete button.dataset?.tipKeys;
+          delete button.dataset?.tipBody;
+          button.setAttribute('aria-pressed', 'false');
+          button.classList.toggle('tas-assist-ghost', false);
+          button.classList.toggle('tas-ghost-key', hasBit);
+          if (button.dataset) button.dataset.rollout = '';
+          button.textContent = hasBit ? glyph : '·';
+          button.disabled = true;
+        });
+        seat.mask = -1;
+        seat.disabled = true;
+        seat.sourceKind = 'ghost';
+        seat.description = label;
+        seat.assistKey = ghostKey;
+      });
+      row.node.classList.toggle('tas-unsimulated', false);
+      row.node.classList.toggle('tas-row-blunder', false);
+      row.node.classList.toggle('tas-row-mistake', false);
+      return;
+    }
     const input = this.frameInput(frame);
-    const controllers = this.currentControllers(frame);
-    const preview = current && this.hooks.paused() && !this.busy && !this._stepKeyRepeating;
+    const preview = current && this.hooks.paused() && !this.busy && !this.stepHoldMoving;
     row.seats.forEach((seat, index) => {
       const controller = controllers[index];
       const raw = input[index];
@@ -5297,8 +7987,9 @@ export class TasUI {
       const intent = !locked && this.assist?.surfaces.timeline && this.visibleIntent(frame, index, mask, pending);
       const score = !locked && intent ? this.frameScore(frame, index, mask, pending) : null;
       const actionable = !disabled && !this.recording;
+      const prevGhostMask = pendingGhost ? ((ghostPair?.[index] ?? 0) & TAS_ACTION_MASK) : 0;
       const scoreTag = score ? `${score.score}/${score.grade}/${score.bestCapped ? 'c' : ''}/${score.winDelta != null ? Math.round(score.winDelta * 100) : ''}` : '';
-      const assistKey = this.assistKey(intent, `${collapsed ? 'c' : 'e'}/${actionable ? '1' : '0'}/${scoreTag}`);
+      const assistKey = this.assistKey(intent, `${collapsed ? 'c' : 'e'}/${actionable ? '1' : '0'}/${scoreTag}/g${pendingGhost ? prevGhostMask : -1}`);
       seat.scoreGrade = score?.grade ?? '';
       if (seat.mask === mask && seat.disabled === disabled && seat.sourceKind === sourceKind &&
           seat.description === description && seat.assistKey === assistKey) return;
@@ -5341,19 +8032,27 @@ export class TasUI {
         const { bit, glyph } = ACTIONS[i];
         const pressed = !!(mask & bit);
         const ghost = intent?.kind === 'hint' && !!(intent.mask & bit);
+        const hasGhostKey = pendingGhost && !pressed && !!(prevGhostMask & bit);
         const wasGhost = button.classList?.contains?.('tas-assist-ghost');
         button.removeAttribute?.('title');
         if (ghost && intentTip) {
           button.dataset.tipHead = intentTip.head;
+          delete button.dataset.tipKeys;
           button.dataset.tipBody = intentTip.body;
+        } else if (hasGhostKey) {
+          button.dataset.tipHead = zh ? '原操作（灰色残影）' : 'Previous action (ghost)';
+          button.dataset.tipKeys = 'Shift+Enter';
+          button.dataset.tipBody = zh ? '按 Shift+Enter 采纳本帧删除前的旧操作' : 'Press Shift+Enter to re-adopt your previous action';
         } else {
           delete button.dataset.tipHead;
+          delete button.dataset.tipKeys;
           delete button.dataset.tipBody;
         }
         button.setAttribute('aria-pressed', String(pressed));
         button.classList.toggle('tas-assist-ghost', ghost);
+        button.classList.toggle('tas-ghost-key', hasGhostKey);
         if (button.dataset) button.dataset.rollout = ghost && intent?.rollout ? '1' : '';
-        button.textContent = pressed || ghost ? glyph : '·';
+        button.textContent = pressed || ghost || hasGhostKey ? glyph : '·';
         if (seat.disabled !== disabled) button.disabled = disabled;
         if (adoptFlash && pressed) {
           triggerOneShotAnim(button, 'tas-anim-adopt', 320);
@@ -5388,10 +8087,27 @@ export class TasUI {
     const viewport = (height ?? wrap.clientHeight) || 360;
     const map = session.maps[session.activeMapIndex];
     let view = this.timelineView;
-    const screen = timelineWindow(Math.max(session.length, playable), top, viewport, TIMELINE_ROW_HEIGHT, 0);
+    const screen = timelineWindow(this.timelineDisplayLength(session), top, viewport, TIMELINE_ROW_HEIGHT, 0);
     if (this.seeking && (view?.map !== map || (view.start <= screen.start && view.end >= screen.end))) return;
-    const overscan = Math.min(30, 10 + Math.ceil(Math.abs(top - (view?.scrollTop ?? top)) / TIMELINE_ROW_HEIGHT));
-    const { start, end, total } = timelineWindow(Math.max(session.length, playable), top, viewport, TIMELINE_ROW_HEIGHT, overscan);
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    const prevTop = view?.scrollTop ?? top;
+    const deltaPx = top - prevTop;
+    const absDeltaRows = Math.abs(deltaPx) / TIMELINE_ROW_HEIGHT;
+    const prevPaceTs = view?.scrollPaceTs ?? 0;
+    const prevSpeed = (now - prevPaceTs) < 160 ? (view?.scrollSpeedRows ?? 0) : 0;
+    const scrollSpeedRows = absDeltaRows > prevSpeed ? absDeltaRows : (prevSpeed * 0.65 + absDeltaRows * 0.35);
+    const scrollDir = deltaPx > 0.5 ? 1 : deltaPx < -0.5 ? -1 : ((now - prevPaceTs) < 160 ? (view?.scrollDir ?? 0) : 0);
+    const fastScroll = !!(this._middleScroll || this._timelineScrollRaf || scrollSpeedRows >= 3);
+    if (fastScroll && !this._middleScroll && !this._timelineScrollRaf) {
+      this.setTimelineFastScroll(true, { autoClearMs: 140 });
+    }
+    const leadOverscan = fastScroll
+      ? Math.min(160, Math.max(20, Math.ceil(scrollSpeedRows * 4.5 + 20)))
+      : Math.min(28, 12 + Math.ceil(absDeltaRows));
+    const trailOverscan = fastScroll ? 14 : 12;
+    const total = screen.total;
+    const start = Math.max(0, screen.start - (scrollDir < 0 ? leadOverscan : scrollDir > 0 ? trailOverscan : trailOverscan));
+    const end = Math.min(total, screen.end + (scrollDir > 0 ? leadOverscan : scrollDir < 0 ? trailOverscan : trailOverscan));
     if (view?.body !== body || view.language !== this.language) {
       const spacer = () => {
         const node = body.ownerDocument.createElement('tr');
@@ -5402,10 +8118,11 @@ export class TasUI {
         node.append(cell);
         return node;
       };
-      view = { body, language: this.language, rows: new Map(), top: spacer(), bottom: spacer() };
+      view = { body, language: this.language, rows: new Map(), pool: [], top: spacer(), bottom: spacer() };
       body.replaceChildren(view.top, view.bottom);
       this.timelineView = view;
     }
+    view.pool ??= [];
     const topHeight = start * TIMELINE_ROW_HEIGHT;
     const bottomHeight = (total - end) * TIMELINE_ROW_HEIGHT;
     if (view.topHeight !== topHeight) {
@@ -5421,12 +8138,16 @@ export class TasUI {
         if (frame >= start && frame < end) continue;
         row.node.remove();
         view.rows.delete(frame);
+        if (view.pool.length < 220) view.pool.push(row);
       }
     }
     view.start = start;
     view.end = end;
     view.total = total;
     view.scrollTop = top;
+    view.scrollSpeedRows = scrollSpeedRows;
+    view.scrollDir = scrollDir;
+    view.scrollPaceTs = now;
     const actionEnd = Math.min(end, map.actions?.length ?? 0);
     const canAppend = !map.completed && session.markers?.settlement == null && session.activeMapIndex === session.maps.length - 1;
     const labels = new Map();
@@ -5436,7 +8157,8 @@ export class TasUI {
       labels.get(mark.frame).push(mark);
     }
     const markKey = marks.map(mark => `${mark.kind}:${mark.frame}`).join(',');
-    const unchangedMap = playback && view.map === map && view.markKey === markKey && view.canAppend === canAppend;
+    const ghostKey = `${session.length}/${session.ghostEnd ?? 0}/${this.inputSeat()}`;
+    const unchangedMap = playback && view.map === map && view.markKey === markKey && view.canAppend === canAppend && view.ghostKey === ghostKey;
     const oldFrame = view.frame;
     const cursor = session.frame;
     const visualCursor = this.centerFollow === true && Number.isFinite(this._visualFrame)
@@ -5444,33 +8166,55 @@ export class TasUI {
       : cursor;
     if (this.centerFollow !== true) this._positionPlayhead(cursor * TIMELINE_ROW_HEIGHT - (scrollTop ?? wrap.scrollTop));
     const oldVisual = view.visualFrame;
+    const canBatch = typeof body.ownerDocument?.createDocumentFragment === 'function';
     let next = view.bottom;
+    let pendingRun = null;
+    let pendingAnchor = null;
+    const flushRun = () => {
+      if (!pendingRun?.length) return;
+      const anchor = pendingAnchor?.parentNode === body ? pendingAnchor
+        : (view.bottom?.parentNode === body ? view.bottom : null);
+      if (canBatch && pendingRun.length > 1) {
+        const frag = body.ownerDocument.createDocumentFragment();
+        for (let i = pendingRun.length - 1; i >= 0; i--) frag.append(pendingRun[i]);
+        body.insertBefore(frag, anchor);
+      } else {
+        for (let i = pendingRun.length - 1; i >= 0; i--) body.insertBefore(pendingRun[i], anchor);
+      }
+      pendingRun.length = 0;
+    };
     for (let frame = end - 1; frame >= start; frame--) {
       let row = view.rows.get(frame);
       const newRow = !row;
       if (!row) {
-        row = this.createTimelineRow(body.ownerDocument, frame);
-        // The anchor can go stale when the timeline body was rebuilt between
-        // two refreshes; fall back to the bottom spacer before giving up.
-        const anchor = next?.parentNode === body ? next
-          : (view.bottom?.parentNode === body ? view.bottom : null);
-        body.insertBefore(row.node, anchor);
+        const pooled = view.pool.pop();
+        row = pooled ? this.reuseTimelineRow(pooled, frame) : this.createTimelineRow(body.ownerDocument, frame);
         view.rows.set(frame, row);
+        if (!pendingRun || !pendingRun.length) {
+          pendingRun = [row.node];
+          pendingAnchor = next;
+        } else {
+          pendingRun.push(row.node);
+        }
+      } else {
+        if (pendingRun?.length) flushRun();
+        next = row.node;
       }
       // A catch-up slice can generate actions for several frames before paint.
       if (newRow || !unchangedMap || frame === oldFrame || frame === cursor ||
           (this.recording && frame > oldFrame && frame < cursor) ||
           (frame >= view.actionEnd && frame < actionEnd))
         this.updateTimelineRow(row, frame, canAppend && frame === session.length, labels.get(frame), playable, {
-          animate: !newRow && !playback && !!this.hooks.paused?.(),
+          animate: !newRow && !playback && !fastScroll && !!this.hooks.paused?.(),
         });
       if (newRow || frame === oldVisual || frame === visualCursor || frame === oldFrame || frame === cursor) {
         row.node.classList.toggle('tas-playhead-row', this.centerFollow === true && frame === visualCursor);
       }
-      next = row.node;
     }
+    if (pendingRun?.length) flushRun();
     view.map = map;
     view.markKey = markKey;
+    view.ghostKey = ghostKey;
     view.canAppend = canAppend;
     view.frame = cursor;
     view.visualFrame = visualCursor;

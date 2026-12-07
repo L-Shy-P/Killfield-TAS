@@ -15,10 +15,10 @@ function watchRecorder() {
   });
 }
 
-function playRecorder(opponent = 'hybrid') {
+function playRecorder(opponent = 'hybrid', roles = undefined) {
   return new MatchRecorder({
     identity,
-    config: { seed: 1, controllers: [opponent, 'manual'] },
+    config: { seed: 1, controllers: [opponent, 'manual'], ...(roles && { roles }) },
     meta: { mode: 'play', controllers: [opponent, 'manual'], opponent, openingDelaySeconds: 0, delayFrames: 0 },
   });
 }
@@ -101,6 +101,39 @@ test('an instant-turn snap is written as a fourth element even when the axes are
 test('strength inputs validate only when the project format allows them', () => {
   assert.throws(() => inputValue([0, 17, [0.5, 0, 0, 0, 1]], 63));
   assert.deepEqual(inputValue([0, 17, [1, 0, 0, 0], 90], 63, false, true), [0, 17, [1, 0, 0, 0], 90]);
+});
+
+test('a recorded match carries the on-screen red/black pairing without touching the tape', () => {
+  // Play draws the human (seat 1) red and the opponent (seat 0) black.
+  const recorder = playRecorder('hybrid', ['black', 'red']);
+  recorder.append({
+    aiMasks: [TAS_OVERRIDE_BIT | 3, 255], flags: 0,
+    human: { movement: { forward: 1, backup: 0, turnLeft: 0, turnRight: 0 }, fire: false, snap: null },
+  });
+  const project = recorder.finish();
+  // Seat order and every mask are untouched: the engine derives spawn cells
+  // from the seat index, so swapping seats could not replay the same match.
+  assert.deepEqual(project.config.roles, ['black', 'red']);
+  assert.deepEqual(project.config.controllers, ['hybrid', 'manual']);
+  assert.deepEqual(project.maps[0].inputs[0], [TAS_OVERRIDE_BIT | 3, 1, [1, 0, 0, 0]]);
+  // The pairing is still an original replay: the human seat never moves.
+  assert.equal(recordedReplayFrames(project, recorder.meta).frames.length, 1);
+});
+
+test('a default pairing is omitted and an invalid one is rejected', () => {
+  const plain = playRecorder('hybrid');
+  plain.append({ aiMasks: [0, 255], human: null, flags: 0 });
+  assert.equal(Object.hasOwn(plain.finish().config, 'roles'), false);
+
+  // MatchRecorder passes the pairing through verbatim; configValue() is what
+  // normalizes it, so a recorded default pairing must survive as such.
+  const explicit = playRecorder('hybrid', ['red', 'black']);
+  explicit.append({ aiMasks: [0, 255], human: null, flags: 0 });
+  assert.deepEqual(explicit.finish().config.roles, ['red', 'black']);
+
+  for (const roles of [['red', 'red'], ['black', 'black'], ['red'], ['red', 'blue'], 'red']) {
+    assert.throws(() => playRecorder('hybrid', roles), /阵营显示映射无效/);
+  }
 });
 
 test('only Play recordings against the three original opponents become original replay frames', () => {

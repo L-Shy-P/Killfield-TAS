@@ -6,7 +6,7 @@
  *       的操作也会诚实标为「最优」（< 100 分），区分“相对最优解”与“绝对满分好招”。
  *  完全复用现有模型权重与同一次前向推理输出，零额外模型加载。
  */
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=ux9-perf-20261203';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261205d';
 
 export const SCORE_GRADES = Object.freeze([
   { id: 'best',       min: 100, symbol: '★',  zh: '最佳', en: 'Best' },

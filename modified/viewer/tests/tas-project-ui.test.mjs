@@ -150,30 +150,45 @@ test('on-screen keys carry their visible selections through Next and period unti
   } finally { close(); }
 });
 
-test('J at settlement or the end marker stays on the map; explicit steps advance to the next map before recording', async () => {
+test('a live capture keeps recording across a round boundary instead of stopping there', async () => {
+  const {ui, project, close} = fixture({settlement:true});
+  try {
+    const j = { key:'j', code:'KeyJ', target:null, preventDefault() {}, stopImmediatePropagation() {} };
+    await ui.onKey(j);
+    assert.equal(ui.recording, true, 'J starts the take');
+    ui.tick(); ui.tick();
+    // The round settles here; the take must open the next round and keep going
+    // rather than ending on its own.
+    await ui._liveAdvance;
+    assert.equal(ui.recording, true, 'a round boundary does not end the take');
+    assert.equal(project.activeMapIndex, 1, 'and the next round is opened');
+    const takenInFirstRound = project.maps[0].inputs.length;
+    assert.ok(takenInFirstRound >= 2, 'the frames taken before the boundary are kept');
+
+    // Continuing the take lands in the new round.
+    ui.keys = [16, 0]; ui.tick();
+    await ui._liveAdvance;
+    assert.equal(project.maps[1].inputs.at(-1)?.[0], 16, 'live input now lands in the new round');
+    ui.stopRecording();
+    assert.equal(ui.recording, false, 'stopping is explicit, never automatic');
+    assert.equal(project.maps[0].inputs.length, takenInFirstRound, 'the earlier round is untouched');
+  } finally {close();}
+});
+
+test('J at a settled round hands the take to the next round before recording again', async () => {
   const {ui, project, close} = fixture({settlement:true});
   try {
     const j = { key:'j', code:'KeyJ', target:null, preventDefault() {}, stopImmediatePropagation() {} };
     await ui.onKey(j); ui.tick(); ui.tick();
-    assert.equal(project.roundEnded,true); assert.equal(ui.recording,false);
-    assert.equal(project.activeMapIndex,0); assert.equal(project.frame,2);
-    const settled = project.exportProject();
-    await ui.onKey(j);
-    assert.equal(ui.recording,false); assert.deepEqual(project.exportProject(),settled);
-    await ui.stepFrame(1);
-    assert.equal(project.activeMapIndex,0); assert.equal(project.frame,3);
-    assert.equal(project.canStepIntoNextMap,true);
-    const last = project.exportProject();
-    await ui.onKey(j);
-    assert.equal(ui.recording,false); assert.deepEqual(project.exportProject(),last);
-    await ui.stepFrame(1);
-    assert.equal(project.activeMapIndex,1); assert.equal(project.frame,0);
-    assert.equal(project.maps[0].paddingFrames,2); assert.equal(project.maps[0].inputs.length,2);
+    await ui._liveAdvance;
+    assert.equal(project.activeMapIndex, 1, 'the settled round handed over');
+    ui.stopRecording();
     const before = project.exportProject();
-    await ui.onKey(j); assert.equal(ui.recording,true);
+    await ui.onKey(j); assert.equal(ui.recording, true);
     ui.keys=[16,0]; ui.tick(); ui.stopRecording();
-    assert.deepEqual(project.inputs,[[16,0]]);
-    await ui.history('undo'); assert.deepEqual(project.exportProject(),before);
+    assert.deepEqual(project.inputs.at(-1), [16, 0], 'the new take lands in the current round');
+    await ui.history('undo');
+    assert.deepEqual(project.exportProject(), before, 'and undo restores it exactly');
   } finally {close();}
 });
 
@@ -241,4 +256,95 @@ test('a live adapter failure cancels the real project transaction and freezes UI
     assert.deepEqual(project.exportProject(), before);
     assert.equal(project.canUndo, false, 'failed recording must not create a committed history entry');
   } finally { console.error = originalError; close(); }
+});
+
+test('deleting the entire tape keeps every removed action as ghost data for the rows', async () => {
+  const { ui, project, close } = fixture({ roundLength: 20 });
+  try {
+    const masks = [1, 9, 25, 4, 16, 8, 2];
+    for (const mask of masks) project.step([mask, 0]);
+    assert.equal(project.length, 7);
+    await project.seekAsync(0);
+    assert.equal(ui.truncateFromCurrentFrame(), 7);
+    assert.equal(project.length, 0, 'the tape is empty');
+    assert.equal(project.playableLength, 0, 'and nothing is playable any more');
+    assert.equal(project.ghostCount, 7);
+
+    // Every deleted frame must still be readable — this is what the ghost rows
+    // paint. Losing it made the timeline look like the old actions were gone.
+    for (let frame = 0; frame < masks.length; frame++) {
+      assert.deepEqual(project.ghostInputAt(frame), [masks[frame], 0], `frame ${frame} keeps its old action`);
+    }
+    assert.equal(project.ghostInputAt(masks.length), null, 'nothing past the ghost trail');
+
+    // The rows are ghosts because the live tape is shorter than the display,
+    // so the row state has to agree with the data.
+    assert.equal(ui.timelineDisplayLength(project), 6, 'all seven frames stay visible');
+    assert.equal(ui.hasCurrentSeatGhost(0), true, 'frame 0 can still adopt its old action');
+
+    // Restoring puts the actions back verbatim.
+    assert.equal(ui.restoreGhostFrames(), 7);
+    assert.deepEqual(project.inputs.map(v => v[0]), masks);
+  } finally { close(); }
+});
+
+test('12-06 Plan 2: truncateFrom preserves greyed ghost trail, Shift+Enter adopts old actions, restore/clear & undo/redo stay exact', async () => {
+  const { ui, project, close } = fixture({ roundLength: 20 });
+  try {
+    // Author 5 distinct frames: 0..4
+    for (const m of [1, 9, 25, 4, 16]) project.step([m, 0]);
+    assert.equal(project.length, 5);
+    assert.equal(project.frame, 5);
+
+    // Seek to frame 2 and truncate frames 2..4 into greyed ghost trail
+    await project.seekAsync(2);
+    const removed = ui.truncateFromCurrentFrame();
+    assert.equal(removed, 3);
+    assert.equal(project.length, 2);
+    assert.equal(project.frame, 2);
+    assert.equal(project.ghostEnd, 5);
+    assert.equal(project.ghostCount, 3);
+    assert.deepEqual(project.ghostInputAt(2), [25, 0]);
+    assert.deepEqual(project.ghostInputAt(3), [4, 0]);
+    assert.deepEqual(project.ghostInputAt(4), [16, 0]);
+    assert.equal(ui.timelineDisplayLength(project), 4, 'virtual display keeps all 5 rows (0..4) without scroll jump');
+
+    // Write a new move on frame 2 (replaces 25 -> 8), ghost tail 3..4 stays visible!
+    project.step([8, 0]);
+    assert.equal(project.length, 3);
+    assert.equal(project.frame, 3);
+    assert.equal(project.ghostCount, 2);
+    assert.deepEqual(project.ghostInputAt(3), [4, 0]);
+
+    // Shift+Enter adopts greyed previous action on frame 3 ([4, 0]) and auto-steps to frame 4!
+    assert.equal(ui.applySeatGhost(0, 3, { fromShortcut: true }), true);
+    assert.deepEqual(project.inputs[3], [4, 0]);
+    assert.equal(project.frame, 4);
+    assert.equal(project.ghostCount, 1);
+
+    // Restore remaining ghost frame 4 back into live tape
+    assert.equal(ui.restoreGhostFrames(), 1);
+    assert.equal(project.length, 5);
+    assert.deepEqual(project.inputs[4], [16, 0]);
+    assert.equal(project.ghostCount, 0, 'ghost trail clears once fully restored');
+
+    // Undo restore -> frame 4 is ghost again; undo adopt -> frame 3; undo step -> frame 2; undo truncate -> original 5 frames restored!
+    await project.undo();
+    assert.equal(project.length, 4);
+    assert.equal(project.ghostCount, 1);
+    await project.undo();
+    await project.undo();
+    await project.undo();
+    assert.equal(project.length, 5);
+    assert.deepEqual(project.inputs.map(v => v[0]), [1, 9, 25, 4, 16]);
+    assert.equal(project.ghostCount, 0);
+
+    // Redo truncate restores ghost trail cleanly, and clearGhosts hides it without altering recorded prefix
+    await project.redo();
+    assert.equal(project.length, 2);
+    assert.equal(project.ghostCount, 3);
+    assert.equal(ui.clearGhostFrames(), true);
+    assert.equal(project.ghostCount, 0);
+    assert.equal(project.length, 2);
+  } finally { close(); }
 });

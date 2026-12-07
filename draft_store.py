@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from urllib.parse import unquote, urlparse
 
@@ -22,6 +23,7 @@ BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 MAX_BYTES = 32 * 1024 * 1024
 MAX_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB streaming ceiling for single-file HTML / KFR2 weights
 PROJECTS_API = "/api/tas/projects"
+ASSIST_SOURCES_API = "/api/tas/assist-sources"
 MODELS_API = "/api/models"
 ALLOWED_MODEL_ASSETS = frozenset({"kfbot.wasm", "kfnet.bin", "manifest.json", "weights.bin"})
 
@@ -62,7 +64,14 @@ def _write_record(target: Path, record: dict, label: str):
             stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(target)
+        for attempt in range(6):
+            try:
+                temporary.replace(target)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1044,6 +1053,20 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
         assets_dir=store.directory.parent.parent / "modified" / "viewer" / "assets",
     )
 
+    # Preferences are separate from tapes and unrelated browser settings.
+    # Per-seat atomic files also allow separate ports to update different seats.
+    def assist_path(seat):
+        return store.directory.parent / f"tas-assist-source-{seat}.json"
+
+    def read_assist_source(seat):
+        try:
+            with assist_path(seat).open(encoding="utf-8") as stream:
+                saved = json.load(stream)
+            source = saved.get("source") if isinstance(saved, dict) else None
+            return source if isinstance(source, str) and ID.fullmatch(source) else None
+        except (FileNotFoundError, UnicodeError, ValueError):
+            return None
+
     class Handler(base):
         extensions_map = {
             **getattr(base, "extensions_map", {}),
@@ -1056,12 +1079,21 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
 
         def _json(self, code, value):
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+
+        def copyfile(self, source, outputfile):
+            try:
+                shutil.copyfileobj(source, outputfile, length=1024 * 1024)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def end_headers(self):
             path = urlparse(self.path).path.lower()
@@ -1082,13 +1114,16 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
         def _send_binary(self, file_path: Path):
             size = file_path.stat().st_size
             ctype = self.extensions_map.get(file_path.suffix.lower(), "application/octet-stream")
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "public, max-age=604800")
-            self.end_headers()
-            with file_path.open("rb") as stream:
-                shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "public, max-age=604800")
+                self.end_headers()
+                with file_path.open("rb") as stream:
+                    shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def _send_model_asset(self, spec: dict, filename: str, head_only: bool = False):
             if spec["kind"] == "file":
@@ -1123,6 +1158,14 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
 
         def do_GET(self):
             path = urlparse(self.path).path
+            if path == ASSIST_SOURCES_API:
+                if not self._allow_local():
+                    return
+                try:
+                    self._json(200, {"sources": [read_assist_source(seat) for seat in (0, 1)]})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if path == MODELS_API or path.startswith(f"{MODELS_API}/"):
                 if not self._allow_local():
                     return
@@ -1188,6 +1231,26 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == ASSIST_SOURCES_API:
+                if not self._allow_local():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 1024 or self.headers.get_content_type() != "application/json":
+                        raise ValueError("Expected a small JSON preference")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("Expected an object")
+                    seat, source = payload.get("seat"), payload.get("source")
+                    if type(seat) is not int or seat not in (0, 1) or not isinstance(source, str) or not ID.fullmatch(source):
+                        raise ValueError("Invalid assist seat or source")
+                    _write_record(assist_path(seat), {"source": source}, "Assist preference")
+                    self._json(200, {"seat": seat, "source": source})
+                except (UnicodeError, ValueError) as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if path == f"{MODELS_API}/link-local":
                 if not self._allow_local():
                     return

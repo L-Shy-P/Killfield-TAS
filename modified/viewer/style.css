@@ -14,7 +14,7 @@
 
 /* TAS shares the viewer's paper, accent and seat colours. */
 .viewer-toolbar { display:contents; }
-body.tas-mode {
+:root {
   --tas-control-height:28px;
   --tas-control-radius:8px;
   --tas-control-background:#fdfcf9;
@@ -54,12 +54,13 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-seed input:focus { outline:none; background-size:100% 2px; }
 @media (forced-colors:active) { .tas-seed input:focus { border-bottom-color:Highlight; outline:1px solid Highlight; outline-offset:1px; } }
 .tas-panel { container-type:inline-size; min-width:0; margin:16px 0 0; padding:16px; border:1px solid var(--line); border-radius:16px; background:var(--surface); }
-:is(.tas-panel,.tas-global,.tas-tools) button, body.tas-mode .viewer-utilities button {
+/* Same neutral control surface in the editor and the match HUD. */
+:is(.tas-panel,.tas-global,.tas-tools) button, :where(#stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-action-btn, .play-config .toggle, .watch-eval-toggle {
   min-height:var(--tas-control-height); padding:3px 8px; border:1px solid var(--line);
   border-radius:var(--tas-control-radius); background:var(--tas-control-background); color:var(--ink);
   font-size:12px;
 }
-:is(.tas-panel,.tas-global,.tas-tools) button:hover:where(:enabled), body.tas-mode .viewer-utilities button:hover:where(:enabled) {
+:is(.tas-panel,.tas-global,.tas-tools) button:hover:where(:enabled), :where(#stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-action-btn:hover:where(:enabled), .play-config .toggle:hover:where(:enabled), .watch-eval-toggle:hover:where(:enabled) {
   border-color:var(--line-strong); background:var(--tas-control-hover);
 }
 :is(.tas-panel,.tas-global,.tas-tools,.tas-config,.viewer-utilities) button:disabled { cursor:default; opacity:.43; transform:none; }
@@ -76,7 +77,8 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-choice { flex:none; }
 .tas-record-controls, .tas-record-options { flex-wrap:wrap; gap:5px 9px; }
 .tas-record-controls .tas-choice button[aria-pressed="true"] { color:var(--accent); background:#e8eeea; border-color:rgba(49,95,98,.26); }
-.tas-record-controls .tas-choice [data-live-write="overwrite"] { color:var(--red); }
+.tas-record-controls .tas-choice [data-live-write="overwrite"] { color:var(--muted); }
+.tas-record-controls .tas-choice [data-live-write="overwrite"]:hover:where(:enabled) { color:var(--red); }
 .tas-record-controls .tas-choice [data-live-write="overwrite"][aria-pressed="true"] { color:var(--red); background:var(--red-soft); border-color:rgba(184,46,54,.3); }
 .tas-record-controls .tas-record-button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-width:62px; white-space:nowrap; }
 .tas-record-button::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--red); }
@@ -104,8 +106,32 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-playback-actions .tas-play-button { min-width:72px; }
 :is(.tas-panel,.tas-global) button.tas-play-button { color:white; background:var(--ink); font-weight:620; }
 :is(.tas-panel,.tas-global) button.tas-play-button:enabled:hover { color:white; background:#353933; }
-.tas-frame-field { display:flex; align-items:center; gap:4px; margin-inline:1px; color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
-.tas-frame-field input { width:46px; height:var(--tas-control-height); padding:3px 5px; border:1px solid var(--line); border-radius:var(--tas-control-radius); background:var(--tas-control-background); color:var(--ink); }
+.tas-frame-field { display:inline-flex; align-items:center; gap:4px; margin-inline:2px; color:var(--muted); font-size:11.5px; font-variant-numeric:tabular-nums; }
+.tas-frame-field #tas-frame {
+  inline-size:calc(var(--frame-digits,3) * 1ch + 16px);
+  min-inline-size:38px; height:var(--tas-control-height); padding:2px 6px 3px;
+  border:0; border-bottom:1px solid var(--line-strong); border-radius:6px 6px 0 0;
+  color:var(--ink); text-align:center;
+  font:inherit; font-weight:600; font-variant-numeric:tabular-nums; touch-action:none;
+  background:linear-gradient(var(--accent),var(--accent)) center bottom / 0% 2px no-repeat transparent;
+  transition:background-size .22s cubic-bezier(.22,1,.36,1), background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+.tas-frame-field #tas-frame:hover {
+  background-color:rgba(23,24,22,.045);
+  border-bottom-color:rgba(23,24,22,.36);
+}
+.tas-frame-field #tas-frame:focus {
+  outline:none;
+  background-color:rgba(49,95,98,.06);
+  border-bottom-color:transparent;
+  background-size:100% 2px;
+}
+.tas-frame-field #tas-frame[data-frame-preview="1"] {
+  color:var(--accent);
+  background-color:rgba(49,95,98,.08);
+  background-size:100% 2px;
+}
+.tas-frame-field #tas-frame[data-frame-dragging="1"] { cursor:ns-resize; user-select:none; }
 .tas-edit-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; padding:5px 0; }
 .tas-edit-tools { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; padding:5px 0; border-bottom:1px solid var(--line); }
 .tas-edit-tools .tas-history-actions { margin-inline-start:auto; }
@@ -121,13 +147,13 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-tooltip {
   position:absolute; z-index:1; inset-block-start:calc(100% + 5px); inset-inline-start:0;
   display:flex; align-items:center; gap:6px;
-  width:max-content; max-width:min(250px,85vw); padding:4px 8px; border:1px solid var(--line);
-  border-radius:6px; background:var(--surface); color:var(--ink); box-shadow:0 5px 14px rgba(34,30,20,.13);
-  font-size:11px; font-weight:500; line-height:1.35; white-space:normal;
+  width:max-content; max-width:min(340px,88vw); padding:5px 9px; border:1px solid var(--line-strong);
+  border-radius:8px; background:rgba(251,250,247,.98); color:var(--ink); box-shadow:0 8px 20px rgba(23,24,22,.13);
+  font-size:11.5px; font-weight:560; line-height:1.35; white-space:nowrap;
   pointer-events:none; opacity:0; visibility:hidden; transform:translateY(5px) scale(.96);
   transition:opacity .18s ease, transform .22s cubic-bezier(.2,.75,.25,1), visibility 0s linear .22s;
 }
-.tas-tooltip kbd { padding:1px 4px; border:1px solid var(--line); border-radius:3px; background:var(--paper); font-size:10px; }
+.tas-tooltip kbd:not(.kbd-key) { padding:1px 5px; border:1px solid var(--line-strong); border-bottom-width:2px; border-radius:5px; background:var(--surface); font-size:10.5px; }
 .tas-hint:has(> button:focus-visible) { z-index:3; }
 .tas-hint:has(> button:focus-visible) > .tas-tooltip {
   opacity:1; visibility:visible; transform:none; transition-delay:.12s;
@@ -152,7 +178,7 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .stage:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen) .tas-ammo .tas-red { color:#ff939a; }
 .stage:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen) .tas-ammo b { color:#fff; }
 .tas-milestones { gap:4px; }
-.tas-milestones button { min-height:21px; padding:1px 6px; font-size:10px; }
+.tas-milestones button { display:inline-flex; align-items:center; gap:3px; min-height:21px; padding:1px 6px; font-size:10px; }
 #tas-auto-advance { display:inline-flex; align-items:center; gap:4px; padding:2px 6px; white-space:nowrap; font-size:11px; }
 #tas-auto-advance[aria-pressed="true"] { border-color:rgba(49,95,98,.27); color:var(--accent); background:rgba(49,95,98,.08); }
 #tas-override {
@@ -162,7 +188,7 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 #tas-override[data-takeover="true"] { border-color:rgba(49,95,98,.27); background:rgba(49,95,98,.08); color:var(--accent); }
 .tas-seat-select button { padding:2px 6px; }
 .tas-panel .tas-seat-select button[aria-pressed="true"] { background:var(--ink); color:white; }
-.tas-panel .tas-seat-select [data-seat-select="0"][aria-pressed="true"] { background:var(--red); }
+.tas-panel .tas-seat-select [data-seat-role="red"][aria-pressed="true"] { background:var(--red); }
 .tas-keypad { display:grid; grid-template-columns:56px repeat(3,25px); grid-template-rows:repeat(2,22px); gap:3px; }
 .tas-keypad button { width:100%; min-height:0; padding:0; line-height:1; font-size:13px; }
 .tas-keypad button, .tas-seat-select button {
@@ -345,8 +371,7 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-review-bar {
   display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px;
   flex:1 1 auto; min-width:0; padding:3px 7px;
-  border:1px solid var(--line); border-radius:8px;
-  background:rgba(255,255,255,.58); font-size:11px; line-height:1.25;
+  border:0; background:none; font-size:11px; line-height:1.25;
 }
 .tas-review-bar[hidden] { display:none; }
 .tas-review-avg { display:inline-flex; align-items:center; gap:3px; color:var(--muted); white-space:nowrap; }
@@ -389,20 +414,31 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 .tas-review-now[data-grade="mistake"] { color:#ad4310; background:rgba(196,82,22,.11); border-color:rgba(196,82,22,.4); }
 .tas-review-now[data-grade="blunder"] { color:var(--red); background:rgba(184,46,54,.12); border-color:rgba(184,46,54,.5); }
 .tas-review-win {
-  display:inline-flex; align-items:center; gap:5px; margin-inline-start:auto;
-  color:var(--muted); white-space:nowrap;
+  display:grid; grid-template-columns:max-content minmax(48px, 1fr) 4.4ch 3.8ch;
+  align-items:center; gap:6px;
+  color:var(--muted); font-size:10.5px; line-height:1.2; white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+  transition:opacity .15s ease;
 }
-.tas-review-win b { color:var(--ink); }
+.tas-review-win[data-empty="1"] { opacity:.48; }
+.tas-review-win b { color:var(--ink); font-weight:660; }
+.tas-review-win[data-empty="1"] b { color:var(--muted); font-weight:560; }
+.tas-review-win [hidden] { display:none; }
+.tas-win-delta[data-sign="zero"] { color:var(--muted); font-weight:560; }
 .tas-win-delta[data-sign="neg"] { color:var(--red); }
 .tas-win-delta[data-sign="pos"] { color:#21653f; }
 .tas-win-meter {
-  position:relative; display:inline-block; width:44px; height:6px; overflow:hidden;
-  border-radius:999px; background:rgba(23,24,22,.16);
+  position:relative; display:block; width:100%; height:5px; overflow:hidden;
+  border-radius:999px; background:rgba(23,24,22,.13);
 }
 .tas-win-meter > i {
-  display:block; width:var(--win-pct, 50%); height:100%;
-  background:var(--accent); transition:width .16s ease-out;
+  display:block; width:0%; height:100%;
+  border-radius:inherit;
+  background:linear-gradient(90deg,var(--win-light,#85878e),var(--win-deep,#282a30));
+  transition:width .16s ease-out;
 }
+.tas-review-win[data-seat-role="red"] { --win-light:#df8185; --win-deep:#a62b32; }
+.tas-review-win[data-seat-role="black"] { --win-light:#8a8c91; --win-deep:#24262c; }
 #tas-pad-intent {
   grid-area:1 / 1 / 2 / 3; align-self:center; justify-self:start;
   max-width:84px; overflow:hidden; text-overflow:ellipsis;
@@ -411,18 +447,32 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 
 .tas-table-wrap, .tas-table-header { position:relative; scrollbar-gutter:stable; min-width:0; }
 .tas-table-header { grid-row:1; overflow:hidden; }
-.tas-table-wrap { grid-row:2; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; }
+.tas-table-wrap { grid-row:2; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; contain:layout style; }
 /* Clip fold transforms to the table, while the viewport can scroll the table itself. */
 .tas-table-wrap > .tas-table { overflow:clip; }
 .tas-table, .tas-table tbody { overflow-anchor:none; }
-body.tas-mode #screen:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.tas-table tbody tr { contain:layout style; }
+#screen:focus, #screen:focus-visible, body.tas-mode #screen:focus, body.tas-mode #screen:focus-visible { outline:none; }
 .tas-table-wrap:focus-visible { outline:none; }
-.tas-timeline-shell:has(.tas-table-wrap:focus-visible) { border-color:rgba(49,95,98,.5); box-shadow:0 0 0 2px rgba(49,95,98,.08); }
+#tas-panel[data-viewport-restoring] :is(.tas-map-strip, .tas-timeline-shell, #tas-tactical-deck, .tas-review-bar, .tas-review-win) * { transition: none !important; animation: none !important; }
+@keyframes tas-hydrate-enter {
+  from { opacity:0; transform:translateY(5px); }
+  to { opacity:1; transform:none; }
+}
+#tas-panel[data-startup-enter="1"] :is(.tas-map-picker, .tas-milestones, .tas-table tbody, .tas-playhead-bar) {
+  animation:tas-hydrate-enter 260ms cubic-bezier(.22,1,.36,1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  #tas-panel[data-startup-enter="1"] :is(.tas-map-picker, .tas-milestones, .tas-table tbody, .tas-playhead-bar) {
+    animation:none !important;
+  }
+}
+.tas-timeline-shell:focus-within { border-color:rgba(49,95,98,.42); }
 .tas-table { width:100%; min-width:400px; border-collapse:separate; border-spacing:0; table-layout:fixed; font-variant-numeric:tabular-nums; }
 :lang(en) .tas-table { min-width:432px; }
 .tas-table th,.tas-table td { padding:3px; text-align:center; font-size:11px; font-weight:400; border-bottom:1px solid rgba(23,24,22,.05); }
 .tas-table thead { color:var(--muted); }
-.tas-table tbody tr:not(.tas-spacer),.tas-table tbody tr:not(.tas-spacer) > * { height:var(--tas-row-height); }
+.tas-table tbody tr:not(.tas-spacer),.tas-table tbody tr:not(.tas-spacer) > * { height:var(--tas-row-height); box-sizing:border-box; }
 .tas-table tbody tr:not(.tas-spacer) > * { padding:1px 3px; }
 .tas-table tbody tr:not(.tas-spacer) button:not(.tas-assist-badge) { height:23px; min-height:23px; padding-block:0; line-height:21px; }
 .tas-table .tas-spacer,.tas-table .tas-spacer td { padding:0; border:0; line-height:0; }
@@ -443,7 +493,7 @@ body.tas-mode #screen:focus-visible { outline:2px solid var(--accent); outline-o
 :is(.tas-table td[data-actions-for], .tas-fold-strip td) button { max-width:44px; }
 .tas-table tbody tr:not(.tas-spacer) { transition:none; }
 .tas-table .tas-red { color:var(--red); }
-.tas-timeline-shell:not([data-center-locked="1"]) .tas-table .current th button { color:var(--accent); font-weight:700; }
+.tas-timeline-shell:not([data-center-locked="1"]):not([data-free-jumping="1"]) .tas-table .current th button { color:var(--accent); font-weight:700; }
 .tas-file-row { flex-wrap:wrap; }
 .tas-status { margin:4px 0 0; color:var(--accent); font-size:11px; }
 .tas-model-error {
@@ -488,25 +538,84 @@ body.tas-mode .stage:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen).t
 .tas-global-heading label { color:var(--ink); font-weight:650; }
 .tas-global-heading output { color:var(--muted); }
 .tas-project-playback button { min-width:26px; padding-inline:5px; }
-.tas-global-track { position:relative; flex:1; min-width:44px; height:30px; --tas-progress:0%; }
-.tas-global-rail { position:absolute; top:13px; left:6px; right:6px; height:4px; border-radius:4px; background:rgba(23,24,22,.12); overflow:hidden; pointer-events:none; }
+.tas-scrub-track,
+.tas-global-track { position:relative; flex:1 1 auto; min-width:56px; height:28px; --tas-progress:0%; --tas-visual-progress:0%; --tas-visual-ratio:0; }
+.tas-global-track { height:30px; }
+.tas-global-rail,
+.tas-round-rail {
+  position:absolute; top:50%; left:6px; right:6px; height:4px;
+  transform:translateY(-50%); border-radius:999px;
+  background:rgba(23,24,22,.12); overflow:hidden; pointer-events:none;
+  transition:height .16s cubic-bezier(.22,1,.36,1), background-color .16s ease;
+}
+.tas-scrub-track:hover :is(.tas-global-rail,.tas-round-rail),
+.tas-scrub-track[data-scrubbing="1"] :is(.tas-global-rail,.tas-round-rail) {
+  height:5px; background:rgba(23,24,22,.16);
+}
 .tas-global-rail::before { content:""; position:absolute; inset:0 auto 0 0; width:var(--tas-cache-progress,0%); background:rgba(49,95,98,.27); }
-.tas-global-fill { position:relative; display:block; width:var(--tas-progress); height:100%; border-radius:inherit; background:var(--accent); }
-.tas-global-track input { position:relative; z-index:2; display:block; width:100%; height:100%; margin:0; padding:0; appearance:none; -webkit-appearance:none; border:0; background:transparent; cursor:pointer; }
-.tas-global-track input::-webkit-slider-runnable-track { height:4px; background:transparent; border:0; }
-.tas-global-track input::-moz-range-track { height:4px; background:transparent; border:0; }
-.tas-global-track input::-webkit-slider-thumb { width:12px; height:12px; margin-top:-4px; appearance:none; -webkit-appearance:none; border:2px solid var(--surface); border-radius:50%; background:var(--accent); box-shadow:0 0 0 1px rgba(49,95,98,.18); }
-.tas-global-track input::-moz-range-thumb { width:8px; height:8px; border:2px solid var(--surface); border-radius:50%; background:var(--accent); box-shadow:0 0 0 1px rgba(49,95,98,.18); }
-.tas-global-track input:focus-visible { outline:none; }
-.tas-global-track input[aria-disabled="true"] { cursor:default; }
-.tas-global-track:focus-within { border-radius:8px; background:rgba(49,95,98,.055); }
-.tas-global-ticks { position:absolute; z-index:1; top:13px; left:6px; right:6px; height:4px; pointer-events:none; }
+.tas-global-fill,
+.tas-round-fill {
+  position:relative; display:block;
+  width:100%; height:100%;
+  border-radius:inherit; background:var(--accent);
+  transform-origin:left center;
+  transform:scaleX(var(--tas-visual-ratio, 0));
+  will-change:transform;
+}
+.tas-scrub-thumb-layer {
+  position:absolute; top:50%; left:6px; right:6px; height:0; pointer-events:none; z-index:2;
+}
+.tas-scrub-thumb-pos {
+  position:absolute; inset:0; width:100%; height:0; pointer-events:none;
+  transform:translate3d(var(--tas-visual-progress, var(--tas-progress, 0%)), 0, 0);
+  will-change:transform;
+}
+.tas-scrub-thumb {
+  position:absolute; top:0; left:0;
+  width:12px; height:12px; border:2px solid var(--surface); border-radius:50%;
+  background:var(--accent); box-shadow:0 0 0 1px rgba(49,95,98,.20);
+  transform:translate(-50%, -50%) scale(1); pointer-events:none;
+  transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease, opacity .14s ease;
+}
+.tas-scrub-track[data-scrub-anim="click"] :is(.tas-global-fill,.tas-round-fill,.tas-scrub-thumb-pos) {
+  transition:transform 115ms cubic-bezier(.16,.95,.28,1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tas-scrub-track[data-scrub-anim] :is(.tas-global-fill,.tas-round-fill,.tas-scrub-thumb-pos) {
+    transition:none !important;
+  }
+}
+.tas-scrub-track:hover .tas-scrub-thumb {
+  transform:translate(-50%, -50%) scale(1.14);
+  box-shadow:0 0 0 3px rgba(49,95,98,.14);
+}
+.tas-scrub-track[data-scrubbing="1"] .tas-scrub-thumb {
+  transform:translate(-50%, -50%) scale(1.24);
+  box-shadow:0 0 0 4px rgba(49,95,98,.20);
+}
+.tas-scrub-track:has(input:disabled) .tas-scrub-thumb { opacity:.4; transform:translate(-50%, -50%) scale(.9); }
+.tas-scrub-track input,
+.tas-global-track input { position:relative; z-index:3; display:block; width:100%; height:100%; margin:0; padding:0; appearance:none; -webkit-appearance:none; border:0; background:transparent; cursor:pointer; }
+.tas-scrub-track input::-webkit-slider-runnable-track { height:4px; background:transparent; border:0; }
+.tas-scrub-track input::-moz-range-track { height:4px; background:transparent; border:0; }
+.tas-scrub-track input::-webkit-slider-thumb { width:14px; height:14px; margin-top:-5px; appearance:none; -webkit-appearance:none; border:0; border-radius:50%; background:transparent; }
+.tas-scrub-track input::-moz-range-thumb { width:14px; height:14px; border:0; border-radius:50%; background:transparent; }
+.tas-scrub-track input:focus-visible { outline:none; }
+.tas-scrub-track input:disabled,
+.tas-scrub-track input[aria-disabled="true"] { cursor:default; }
+.tas-scrub-track:focus-within { border-radius:8px; background:rgba(49,95,98,.055); }
+.tas-round-scrubber {
+  display:flex; align-items:center; gap:6px; flex:1 1 160px; min-width:130px;
+}
+.tas-round-max {
+  flex:none; color:var(--muted); font-size:11.5px; font-weight:560;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.tas-global-ticks { position:absolute; z-index:1; top:50%; left:6px; right:6px; height:4px; transform:translateY(-50%); pointer-events:none; }
 .tas-global-ticks i { position:absolute; width:2px; height:4px; border-radius:1px; background:var(--surface); transform:translateX(-1px); }
 .tas-game-controls { display:flex; flex:none; }
 body.tas-mode .tas-game-controls .stage-toolbar { position:static; display:flex; gap:4px; }
-body.tas-mode .tas-game-controls .icon-btn {
-  flex:none; width:var(--tas-control-height); height:var(--tas-control-height); padding:4px; box-shadow:none;
-}
+
 .tas-dialog { width:min(500px,calc(100vw - 36px)); padding:24px; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--ink); box-shadow:var(--shadow); font:inherit; }
 .tas-dialog {
   opacity:0; transform:translateY(8px) scale(.99);
@@ -549,17 +658,22 @@ body.tas-mode .tas-game-controls .icon-btn {
 .tas-video-audio:has(input:disabled) { opacity:.55; }
 .tas-video-row progress { flex:1; min-width:100px; height:10px; accent-color:var(--accent); }
 .tas-project-dialog .tas-video-export .error { color:var(--red); }
-.tas-help-dialog { width:min(610px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); overflow:auto; }
+.tas-help-dialog { width:min(740px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); overflow:auto; }
 .tas-help-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .tas-help-heading h2 { margin:0; }
 .tas-help-heading button { min-width:30px; font-size:17px; }
-.tas-help-sections { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:18px 0; }
+.tas-help-sections { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 18px; margin:16px 0; }
+.tas-help-section-full { grid-column:1 / -1; padding-top:10px; border-top:1px dashed var(--line); }
+.tas-help-section-full dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:18px; }
 .tas-help-sections h3 { margin:0 0 6px; color:var(--accent); font-size:13px; }
 .tas-help-sections dl { margin:0; }
-.tas-help-sections dl > div { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:7px 0; border-bottom:1px solid var(--line); font-size:12px; }
+.tas-help-sections dl > div { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--line); font-size:12px; }
 .tas-help-sections kbd { white-space:nowrap; color:var(--ink); }
-.tas-help-sections dd { margin:0; text-align:right; }
-.tas-help-dialog p { font-size:12px; }
+.tas-help-sections dd { margin:0; text-align:right; text-wrap:pretty; }
+.tas-help-dialog p { font-size:12px; text-wrap:pretty; }
+@media(max-width:600px) {
+  .tas-help-section-full dl { grid-template-columns:1fr; }
+}
 @media(max-width:510px) {
   .tas-help-sections { grid-template-columns:1fr; }
 }
@@ -711,6 +825,16 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   font-weight: 620;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .mode-switch .mode-btn { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease; }
+  @media (hover:hover) {
+    .mode-switch .mode-btn:hover { transform: translateY(-1px); }
+  }
+  .mode-switch .mode-btn:active { transform: translateY(1px) scale(.97); }
+  html.mode-switching .mode-switch .mode-btn { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease !important; }
+}
+@media (prefers-reduced-motion: reduce) { .mode-switch .mode-btn:active { transform:none; } }
+
 .mode-btn.active {
   color: #fff;
   background: var(--ink);
@@ -811,21 +935,41 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .role-red .controller-menu button[aria-selected="true"] { color: var(--red); background: var(--red-soft); }
 
 /* Popups retain the original menu surface while escaping scroll containers. */
-.controller-menu.picker-popup {
+.picker-popup-surface {
   position: fixed;
   z-index: 3000;
-  min-width: 0;
+  box-sizing: border-box;
   max-width: calc(100vw - 16px);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  overflow: hidden;
+  background: rgba(251,250,247,.97);
+  box-shadow: 0 14px 35px rgba(34,30,20,.16), 0 2px 8px rgba(34,30,20,.08);
+  backdrop-filter: blur(16px);
+  opacity: 1;
+  transition: opacity .16s ease;
+}
+.picker-popup-surface[data-closed='1'] { opacity: 0; pointer-events: none; }
+@starting-style { .picker-popup-surface[data-closed='0'] { opacity: 0; } }
+.controller-menu.picker-popup {
+  position: static;
+  min-width: 0;
   margin: 0;
-  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(73,89,79,.38) transparent;
   opacity: 1;
   transform: none;
+  transition: none;
   pointer-events: auto;
 }
-.controller-menu.picker-popup[aria-hidden="true"] {
-  opacity:0; transform:translateY(-3px); pointer-events:none;
-}
-@starting-style { .controller-menu.picker-popup[aria-hidden="false"] { opacity:0; transform:translateY(-3px); } }
+.controller-menu.picker-popup[aria-hidden='true'] { pointer-events: none; }
 .picker-popup.role-red button[aria-selected="true"] { color: var(--red); background: var(--red-soft); }
 .picker-popup button:disabled { cursor: default; opacity: .4; }
 .picker-disabled .controller-trigger { cursor: default; opacity: .4; }
@@ -861,17 +1005,20 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 }
 .picker-compact .controller-trigger:hover { border-color: var(--line-strong); background: #fff; }
 .picker-compact .controller-trigger i { flex: none; width: 6px; height: 6px; margin-left: 1px; }
-body.tas-mode :is(.tas-tools,.tas-panel) .picker-compact .controller-trigger {
+body.tas-mode :is(.tas-tools,.tas-panel) .picker-compact .controller-trigger,
+.config-row .controller-picker .controller-trigger {
   min-height:var(--tas-control-height); padding:3px 7px; gap:8px;
   border-radius:var(--tas-control-radius); background:var(--tas-control-background);
 }
-body.tas-mode :is(.tas-tools,.tas-panel) .picker-compact .controller-trigger:hover { background:var(--tas-control-hover); }
+body.tas-mode :is(.tas-tools,.tas-panel) .picker-compact .controller-trigger:hover:where(:enabled),
+.config-row .controller-picker .controller-trigger:hover:where(:enabled) { border-color:var(--line-strong); background:var(--tas-control-hover); }
+.config-row .controller-picker .controller-trigger { border:1px solid var(--line); font-size:12px; }
 .tas-config .controller-picker { min-width: 130px; }
 @media (max-width: 620px) { .tas-config .controller-picker { flex: 1; min-width: 100px; } }
 
 @media (prefers-reduced-motion:reduce) {
   body.tas-mode *, body.tas-mode *::before, body.tas-mode *::after,
-  .controller-menu.picker-popup, .tas-dialog::backdrop {
+  .controller-menu.picker-popup, .picker-popup-surface, .tas-dialog::backdrop {
     animation-duration:0s !important; transition-duration:0s !important; transition-delay:0s !important;
   }
 }
@@ -1046,6 +1193,17 @@ canvas { display: block; width: 100%; height: auto; }
 
 .site-footer a { color: inherit; text-decoration-color: rgba(119,118,111,.42); text-underline-offset: 3px; }
 .site-footer a:hover { color: var(--accent); }
+.site-footer { align-items:center; }
+.site-footer-credit { display:inline-flex; align-items:center; gap:2px; }
+.site-footer .site-footer-author {
+  display:inline-flex; align-items:center; vertical-align:middle;
+  padding:0 3px;
+  font-family:"Cambria Math","STIX Two Math","Segoe UI Symbol","Apple Symbols",serif;
+  font-size:14.5px; font-weight:500; letter-spacing:.02em;
+  color:var(--ink); text-decoration:none; line-height:1.1;
+  transition:color .16s ease, opacity .16s ease;
+}
+.site-footer .site-footer-author:hover { color:var(--accent); }
 
 /* Watch/Play match recording */
 .viewer-utilities { position: relative; display: flex; align-items: center; gap: 6px; }
@@ -1966,13 +2124,40 @@ body.tas-mode .viewer-utilities {
   padding-left:8px; border-left:1px solid var(--line);
 }
 body.tas-mode .viewer-utilities .utility-group { gap:2px; }
-body.tas-mode .viewer-utilities button {
-  min-height:26px; padding:3px 9px;
+.viewer-utilities button { min-height:26px; padding:3px 9px;
   border-color:transparent; border-radius:999px;
   background:transparent; color:var(--muted); font-size:12px; font-weight:520;
 }
-body.tas-mode .viewer-utilities button:hover:where(:enabled) {
+.viewer-utilities button:hover:where(:enabled) {
   border-color:transparent; background:rgba(23,24,22,.06); color:var(--ink);
+}
+
+/* --- Background model loading pill: never covers the arena or the timeline --- */
+.model-load-pill {
+  display:inline-flex; align-items:center; gap:6px;
+  min-height:22px; padding:2px 9px;
+  border-radius:999px;
+  border:1px solid rgba(49,95,98,.22);
+  background:rgba(49,95,98,.07);
+  color:var(--accent);
+  font-size:11px; font-weight:560; line-height:1;
+  white-space:nowrap;
+  animation:tas-assist-pulse 1.6s ease-in-out infinite;
+}
+.model-load-pill[hidden] { display:none; }
+.model-load-pill-bar {
+  position:relative; display:block;
+  width:38px; height:4px; overflow:hidden;
+  border-radius:999px; background:rgba(49,95,98,.18);
+}
+.model-load-pill-bar > i {
+  display:block; height:100%; width:38%;
+  border-radius:inherit; background:var(--accent);
+  transition:width .18s ease-out;
+}
+.model-load-pill[data-indeterminate="1"] .model-load-pill-bar > i {
+  width:38% !important;
+  animation:loader-sweep 1.25s cubic-bezier(.4,0,.2,1) infinite;
 }
 
 /* --- Red Box 2: clean TAS Arena HUD & visual bullet-pip ammo capsule --- */
@@ -2018,13 +2203,11 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
 }
 .tas-timeline-title { font-size:13px; font-weight:680; color:var(--ink); }
 .tas-map-seed {
-  padding:2px 4px 2px 8px;
-  border:1px solid var(--line); border-radius:9px;
-  background:rgba(23,24,22,.025); gap:4px;
+  padding:0; border:0; border-radius:0; background:transparent; gap:5px;
 }
 .tas-map-seed .tas-seed { font-size:11px; gap:5px; }
 .tas-map-seed .tas-seed input { width:9.8ch; font-size:11.5px; padding:2px 0; }
-.tas-map-seed button {
+.tas-map-seed button, :where(#stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-action-btn {
   min-height:23px !important; padding:2px 7px !important;
   border-radius:6px !important; font-size:11px !important;
 }
@@ -2038,6 +2221,8 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
 .tas-panel .tas-segmented button {
   min-height:24px; padding:2px 8px; border:0; border-radius:7px;
   background:transparent; color:var(--muted); font-size:11.5px; font-weight:540;
+  white-space:nowrap; overflow:hidden;
+  transition:color .18s ease, background-color .18s ease;
 }
 .tas-panel .tas-segmented button:hover:where(:enabled) {
   background:rgba(255,255,255,.55); color:var(--ink);
@@ -2046,13 +2231,23 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
   background:var(--surface); color:var(--accent); font-weight:660;
   box-shadow:0 1px 3px rgba(23,24,22,.11);
 }
-.tas-panel .tas-segmented [data-live-write="overwrite"][aria-pressed="true"] {
+.tas-panel .tas-segmented button[data-live-write="overwrite"] {
+  color:var(--muted);
+}
+.tas-panel .tas-segmented button[data-live-write="overwrite"]:hover:where(:enabled),
+.tas-panel .tas-segmented button[data-live-write="overwrite"]:focus-visible:where(:enabled) {
+  color:var(--red); background:rgba(184,46,54,.08);
+}
+.tas-panel .tas-segmented button[data-live-write="overwrite"][aria-pressed="true"] {
   color:var(--red); background:#fff5f5;
+}
+.tas-panel .tas-segmented button[data-live-write="overwrite"][aria-pressed="true"]:hover:where(:enabled) {
+  color:var(--red);
 }
 .tas-panel .tas-seat-select.tas-segmented button[aria-pressed="true"] {
   background:var(--ink); color:#fff; box-shadow:0 1px 3px rgba(23,24,22,.18);
 }
-.tas-panel .tas-seat-select.tas-segmented [data-seat-select="0"][aria-pressed="true"] {
+.tas-panel .tas-seat-select.tas-segmented [data-seat-role="red"][aria-pressed="true"] {
   background:var(--red); color:#fff;
 }
 
@@ -2222,7 +2417,6 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
   display:block; height:100%; width:0%; border-radius:inherit;
   background:var(--accent); transition:width .14s ease-out;
 }
-.tas-fire-bar > i[data-prefer="fire"] { background:var(--red); }
 
 /* Verdict & Quick-Apply Panel */
 .tas-verdict-rank {
@@ -2260,7 +2454,7 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
 .tas-round-scroll {
   display:flex;
   align-items:center;
-  gap:7px;
+  gap:5px;
   flex:1 1 auto;
   min-width:0;
   block-size:29px;
@@ -2268,12 +2462,188 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
   overflow-y:hidden;
   scrollbar-width:none;
 }
-.tas-round-scroll .tas-milestones { flex:none; flex-wrap:nowrap; }
+.tas-round-scroll .tas-milestones { flex:none; flex-wrap:nowrap; gap:3px; }
 .tas-round-scroll .tas-milestones button { white-space:nowrap; }
 .tas-round-scroll .tas-review-bar { flex:1 0 auto; flex-wrap:nowrap; min-width:max-content; }
-.tas-review-summary { display:inline-flex; align-items:center; gap:8px; }
+.tas-round-actions {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  flex:none;
+  margin-inline-start:auto;
+}
+/* Fixed slot for the delete affordances. It keeps the quick-advance button
+   clear of them, and it owns its width so swapping contents never pushes a
+   neighbour sideways. */
+.tas-delete-slot {
+  display:inline-flex;
+  align-items:center;
+  justify-content:flex-end;
+  flex:none;
+  overflow:hidden;
+  margin-inline-end:6px;
+}
+.tas-panel .tas-trim-btn,
+.tas-panel .tas-ghost-btn,
+.tas-panel .tas-ghost-clear {
+  flex:none;
+  height:24px;
+  min-height:24px;
+  padding:0 8px;
+  border-radius:6px;
+  border:1px solid var(--line);
+  background:rgba(255,255,255,.72);
+  color:var(--muted);
+  font-size:11px;
+  font-weight:580;
+  line-height:1;
+  white-space:nowrap;
+  transition:background-color .15s ease, border-color .15s ease, color .15s ease, transform .14s cubic-bezier(.22,1,.36,1);
+}
+.tas-panel .tas-trim-btn[hidden],
+.tas-ghost-controls[hidden] {
+  display:none;
+}
+.tas-panel .tas-trim-btn:hover:where(:enabled) {
+  border-color:rgba(184,46,54,.42);
+  background:rgba(184,46,54,.08);
+  color:var(--red);
+}
+.tas-ghost-controls {
+  display:inline-flex;
+  align-items:center;
+  border-radius:6px;
+  overflow:hidden;
+  border:1px solid var(--line-strong);
+  background:rgba(255,255,255,.76);
+}
+.tas-panel .tas-ghost-controls .tas-ghost-btn,
+.tas-panel .tas-ghost-controls .tas-ghost-clear {
+  border:0;
+  border-radius:0;
+  background:transparent;
+  height:22px;
+  min-height:22px;
+}
+.tas-panel .tas-ghost-controls .tas-ghost-btn {
+  padding:0 8px;
+  color:var(--ink);
+}
+.tas-panel .tas-ghost-controls .tas-ghost-btn:hover:where(:enabled) {
+  background:rgba(49,95,98,.11);
+  color:var(--accent);
+}
+.tas-panel .tas-ghost-controls .tas-ghost-clear {
+  padding:0 6px;
+  border-left:1px solid var(--line);
+  font-size:13px;
+}
+.tas-panel .tas-ghost-controls .tas-ghost-clear:hover:where(:enabled) {
+  background:rgba(184,46,54,.09);
+  color:var(--red);
+}
+.tas-panel .tas-quick-advance {
+  flex:none;
+  height:24px;
+  min-height:24px;
+  padding:0 9px;
+  border-radius:6px;
+  border:1px solid var(--line-strong);
+  background:rgba(255,255,255,.82);
+  color:var(--ink);
+  font-size:11px;
+  font-weight:620;
+  line-height:1;
+  white-space:nowrap;
+  transition:background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease, transform .14s cubic-bezier(.22,1,.36,1);
+}
+.tas-panel .tas-quick-advance:hover:where(:enabled) {
+  border-color:rgba(49,95,98,.48);
+  background:rgba(49,95,98,.10);
+  color:var(--accent);
+}
+.tas-panel .tas-quick-advance:active:where(:enabled),
+.tas-panel .tas-trim-btn:active:where(:enabled),
+.tas-panel .tas-ghost-btn:active:where(:enabled) {
+  transform:scale(.97);
+}
+.tas-panel .tas-quick-advance:is([data-mode="next-round"],[data-mode="next-map"]) {
+  border-color:var(--accent);
+  background:var(--accent);
+  color:#fff;
+  box-shadow:0 2px 8px rgba(49,95,98,.26);
+}
+.tas-panel .tas-quick-advance:is([data-mode="next-round"],[data-mode="next-map"]):hover:where(:enabled) {
+  border-color:#264c4f;
+  background:#264c4f;
+  color:#fff;
+}
+
+/* Plan 2: Soft-deleted greyed ghost rows & previous-action ghost chips */
+.tas-table tbody tr.tas-ghost-row {
+  background:rgba(23,24,22,.028);
+  /* Dimmed just enough to read as "no longer recorded" — dimmer than this and
+     the preserved old actions look like they were lost. */
+  opacity:.82;
+  transition:opacity 180ms ease, background-color 180ms ease;
+}
+.tas-table tbody tr.tas-ghost-row button:disabled {
+  opacity:1;
+}
+.tas-table tbody tr.tas-ghost-row-first > th,
+.tas-table tbody tr.tas-ghost-row-first > td {
+  border-top:1px dashed rgba(23,24,22,.22);
+}
+.tas-table tbody tr.tas-ghost-row .tas-frame-number,
+.tas-table tbody tr.tas-ghost-row .tas-source-label[data-kind="ghost"],
+.tas-table tbody tr.tas-ghost-row .tas-collapsed-keys {
+  color:var(--muted);
+}
+.tas-table td button.tas-ghost-key {
+  background:rgba(23,24,22,.09);
+  border:1px dashed rgba(23,24,22,.34);
+  color:rgba(23,24,22,.66);
+  font-weight:620;
+}
+.tas-table td button.tas-ghost-key:disabled {
+  opacity:1;
+}
+.tas-table td button.tas-ghost-key.tas-assist-ghost {
+  background:rgba(23,24,22,.10);
+  border:1px dashed rgba(49,95,98,.62);
+  color:var(--accent);
+}
+.tas-table .tas-ghost-adopt-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:auto;
+  min-height:19px;
+  padding:1px 6px;
+  border:1px solid rgba(23,24,22,.20);
+  border-radius:999px;
+  background:rgba(23,24,22,.07);
+  color:var(--muted);
+  font-size:10px;
+  font-weight:640;
+  line-height:1.2;
+  white-space:nowrap;
+  transition:background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+.tas-table .tas-ghost-adopt-btn:hover:where(:enabled) {
+  border-color:rgba(49,95,98,.5);
+  background:rgba(49,95,98,.12);
+  color:var(--accent);
+}
+.tas-table .tas-event-pill.tas-ghost-pill {
+  border:1px dashed rgba(23,24,22,.22);
+  background:rgba(23,24,22,.05);
+  color:var(--muted);
+}
+.tas-review-summary { display:inline-flex; align-items:center; gap:10px; }
 .tas-review-summary:empty { display:none; }
-.tas-round-scroll .tas-review-win { flex:none; }
+.tas-review-worst > .tas-win-delta:empty { display:none; }
+
 .tas-review-avg b, .tas-review-stat b, .tas-issue-frame,
 .tas-score-number, .tas-percent-number, .tas-win-delta {
   display:inline-block;
@@ -2282,22 +2652,23 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
   white-space:nowrap;
   flex:none;
 }
-.tas-review-avg b { inline-size:4.4ch; }
-.tas-review-stat b, .tas-issue-frame { inline-size:var(--tas-round-number-width,3ch); }
+.tas-review-avg { gap:3px; }
+.tas-review-avg b { inline-size:auto; }
+.tas-review-stat b { inline-size:var(--tas-round-number-width,3ch); }
+.tas-issue-frame { inline-size:auto; }
 .tas-score-number { inline-size:3ch; }
+.tas-review-worst .tas-score-number { inline-size:auto; }
 .tas-percent-number { inline-size:4.6ch; }
 .tas-win-delta { inline-size:4.6ch; }
-.tas-review-worst > .tas-win-delta { margin-inline-start:3px; }
+.tas-review-worst > .tas-win-delta { inline-size:auto; margin-inline-start:3px; color:var(--muted); font-weight:600; }
 @container (max-width:940px) {
-  .tas-round-scroll .tas-win-meter { width:20px; }
-  .tas-round-scroll .tas-milestones button { padding-inline:4px; }
-  .tas-round-scroll .tas-review-bar { gap:6px; padding-inline:6px; }
-  .tas-round-scroll .tas-review-summary { gap:5px; }
-  .tas-round-scroll .tas-review-counts { gap:5px; }
-  .tas-round-scroll :is(.tas-review-dot,.tas-issue-prefix) { display:none; }
-}
-@container (max-width:860px) {
-  .tas-round-scroll .tas-win-meter { display:none; }
+  .tas-round-scroll .tas-milestones button { padding:1px 5px; font-size:10px; }
+  .tas-round-scroll .tas-review-bar { gap:8px; padding:2px 2px; font-size:10.5px; }
+  .tas-round-scroll .tas-review-summary { gap:10px; }
+  .tas-round-scroll .tas-review-counts { gap:5px; font-size:10.5px; }
+  .tas-round-scroll .tas-review-dot { display:inline; opacity:.38; }
+  .tas-round-scroll .tas-review-worst { padding:1px 6px; }
+  .tas-round-scroll .tas-issue-prefix { display:none; }
 }
 
 @container (max-width:480px) {
@@ -2474,12 +2845,24 @@ body.tas-mode .tas-project-bar:hover:where(:enabled) {
   font-size:10.5px; color:var(--muted); font-variant-numeric:tabular-nums;
 }
 .tas-fire-meter > span { flex:none; white-space:nowrap; }
-.tas-fire-bar { flex:1 1 auto; min-width:44px; height:5px; border-radius:999px; background:rgba(49,95,98,.12); overflow:hidden; }
-.tas-fire-bar > i { display:block; height:100%; background:var(--accent); transition:width .14s ease-out; }
-
+.tas-fire-bar { flex:1 1 auto; min-width:44px; height:5px; border-radius:999px; background:rgba(49,95,98,.11); overflow:hidden; }
+.tas-fire-bar > i {
+  display:block; height:100%; width:0%; border-radius:inherit;
+  background:linear-gradient(90deg, rgba(49,95,98,.34), rgba(49,95,98,.64));
+  transition:width .16s ease-out;
+}
+.tas-verdict-block {
+  display:flex; flex-direction:column; gap:3px;
+  padding-top:5px; border-top:1px solid var(--line);
+}
+.tas-verdict-block > .tas-review-win {
+  height:16px; min-height:16px; max-height:16px;
+}
+.tas-verdict-block > .tas-review-win :is(.tas-win-delta,.tas-percent-number) {
+  inline-size:100%;
+}
 .tas-verdict-strip {
   display:flex; align-items:center; justify-content:space-between; gap:8px;
-  padding-top:6px; border-top:1px solid var(--line);
 }
 .tas-tactical-detail {
   display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px;
@@ -2543,6 +2926,14 @@ body.tas-mode .tas-project-bar:hover:where(:enabled) {
   backdrop-filter:blur(8px);
   line-height:1.4;
 }
+.tas-eval-popover[popover] {
+  inset:auto;
+  margin:0;
+  overflow:visible;
+}
+.tas-eval-popover[popover]:not(:popover-open) {
+  display:none;
+}
 .tas-eval-popover {
   opacity:0;
   visibility:hidden;
@@ -2559,11 +2950,10 @@ body.tas-mode .tas-project-bar:hover:where(:enabled) {
 .tas-eval-popover span { white-space:pre-line; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
 
 /* --- Calm monochrome review bar & timeline badges (no rainbow clutter) --- */
-.tas-review-bar {
-  background:rgba(255,255,255,.62); gap:5px 10px; padding:3px 9px;
-}
+.tas-review-bar { gap:5px 14px; padding:3px 2px; }
 .tas-review-counts { gap:6px; color:var(--muted); font-size:11px; }
-.tas-review-stat { white-space:nowrap; }
+.tas-review-stat { display:inline-flex; align-items:center; gap:2px; white-space:nowrap; }
+.tas-review-counts .tas-review-stat b { inline-size:auto; min-inline-size:1ch; }
 .tas-review-stat b { font-weight:680; color:var(--ink); }
 .tas-review-stat[data-level="high"] b { color:var(--accent); }
 .tas-review-dot { font-style:normal; opacity:.45; }
@@ -2653,6 +3043,72 @@ body.tas-mode .tas-project-bar:hover:where(:enabled) {
 
 /* --- Redesigned AI Assist Dialog (pill switches, checkmark-free chips, 2-col cards) --- */
 .tas-assist-dialog { width:min(520px, calc(100vw - 28px)); }
+
+/* --- Custom key settings, hosted inside the TAS shortcuts dialog --- */
+.tas-help-keys { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.tas-keys-host { display:block; }
+.tas-keys-body { max-height:none; overflow:visible; padding-right:2px; }
+.tas-keys-hintline { margin:0 0 8px; font-size:11.5px; color:var(--muted); line-height:1.6; }
+.tas-keys-group { margin-top:12px; }
+.tas-keys-group:first-child { margin-top:0; }
+.tas-keys-group :is(h3, h4) {
+  margin:0 0 6px; font-size:11.5px; font-weight:680; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted);
+}
+.tas-keys-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:2px; }
+.tas-keys-row {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:5px 8px; border-radius:8px;
+  transition:background-color .16s ease;
+}
+.tas-keys-row:hover { background:rgba(23,24,22,.035); }
+.tas-keys-row.is-custom { background:rgba(49,95,98,.055); }
+.tas-keys-name { font-size:12.5px; font-weight:560; color:var(--ink); display:inline-flex; align-items:center; gap:5px; }
+.tas-keys-hint {
+  font-style:normal; font-size:10px; font-weight:680; letter-spacing:.03em;
+  padding:1px 5px; border-radius:5px;
+  background:rgba(49,95,98,.12); color:var(--accent);
+}
+.tas-keys-chips { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; justify-content:flex-end; }
+.tas-key-chip {
+  display:inline-flex; align-items:center; gap:2px;
+  padding:2px 3px 2px 8px; border-radius:7px;
+  border:1px solid var(--line-strong); background:var(--surface);
+  font-size:11.5px; font-weight:600; color:var(--ink); line-height:1.5;
+}
+.tas-key-chip.is-custom { border-color:rgba(49,95,98,.4); background:rgba(49,95,98,.08); color:var(--accent); }
+.tas-key-chip button {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:16px; height:16px; padding:0; border:0; border-radius:5px;
+  background:transparent; color:var(--muted); font-size:13px; line-height:1;
+  cursor:pointer; transition:background-color .14s ease, color .14s ease;
+}
+.tas-key-chip button:hover:where(:enabled) { background:rgba(184,46,54,.12); color:var(--red); }
+.tas-key-chip button:disabled { opacity:.28; cursor:default; }
+.tas-key-add, .tas-key-revert {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-width:24px; height:24px; padding:0 6px;
+  border:1px dashed var(--line-strong); border-radius:7px;
+  background:transparent; color:var(--muted);
+  font-size:12px; font-weight:620; line-height:1; cursor:pointer;
+  transition:border-color .16s ease, background-color .16s ease, color .16s ease;
+}
+.tas-key-add:hover:where(:enabled), .tas-key-revert:hover:where(:enabled) {
+  border-color:rgba(49,95,98,.5); background:rgba(49,95,98,.07); color:var(--accent);
+}
+.tas-key-add:disabled { border-style:solid; border-color:rgba(49,95,98,.4); background:rgba(49,95,98,.08); color:var(--accent); cursor:default; }
+.tas-key-revert { border-style:solid; }
+.tas-keys-conflicts {
+  margin:0 0 10px; padding:7px 10px;
+  border-radius:9px;
+  border:1px solid rgba(184,46,54,.28);
+  background:rgba(184,46,54,.06);
+  color:var(--red); font-size:11.5px; line-height:1.55;
+}
+.tas-keys-footer {
+  display:flex; justify-content:space-between; align-items:center; gap:10px;
+  margin-top:14px; padding-top:12px; border-top:1px solid var(--line);
+}
 .tas-switch {
   display:inline-flex; align-items:center; gap:8px;
   font-size:13px; font-weight:620; color:var(--ink); cursor:pointer; user-select:none;
@@ -2807,26 +3263,6 @@ html.mode-switching *::after {
   line-height: 1;
 }
 
-/* --- Unified quiet utility button styling across Watch, Play, and TAS --- */
-#help-toggle.quiet,
-#tas-help.quiet,
-#model-library.quiet {
-  padding: 5px 11px;
-  color: var(--muted);
-  border-color: transparent;
-  border-radius: 999px;
-  background: transparent;
-  font-size: 12px;
-  font-weight: 520;
-}
-#help-toggle.quiet:hover:where(:enabled),
-#tas-help.quiet:hover:where(:enabled),
-#model-library.quiet:hover:where(:enabled) {
-  border-color: transparent;
-  background: rgba(23,24,22,.06);
-  color: var(--ink);
-}
-
 /* --- Compact zero-scroll Play & Watch desktop layout --- */
 body:not(.tas-mode) {
   padding: 12px 18px 16px;
@@ -2920,21 +3356,7 @@ body.watch-page .stage-meta-lines .streakline {
   gap: 6px;
   margin: 0;
 }
-.stage-action-btn {
-  height: 29px;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: rgba(255,255,255,.72);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 560;
-  white-space: nowrap;
-}
-.stage-action-btn:hover:where(:enabled) {
-  border-color: var(--line-strong);
-  background: #fff;
-}
+.stage-action-btn { font-weight: 560; white-space: nowrap; }
 body:not(.tas-mode) #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen)) .stage-toolbar {
   position: static;
   top: auto;
@@ -2945,16 +3367,17 @@ body:not(.tas-mode) #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fu
   padding-left: 6px;
   border-left: 1px solid var(--line);
 }
-body:not(.tas-mode) #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen)) .icon-btn {
-  border-color: var(--line);
-  background: rgba(255,255,255,.72);
-  box-shadow: none;
-  opacity: .9;
+/* The same toolbar is moved between the arena and TAS. Share its regular surface. */
+:is(.tas-game-controls, #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-toolbar .icon-btn {
+  flex:none; width:var(--tas-control-height); height:var(--tas-control-height); min-height:var(--tas-control-height); padding:4px; font-size:12px;
+  border-color:var(--line); border-radius:var(--tas-control-radius); background:var(--tas-control-background);
+  box-shadow:none; opacity:1;
 }
-body:not(.tas-mode) #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen)) .icon-btn:hover {
-  border-color: var(--line-strong);
-  background: #fff;
-  opacity: 1;
+:is(.tas-game-controls, #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-toolbar .icon-btn:hover:where(:enabled) {
+  border-color:var(--line-strong); background:var(--tas-control-hover);
+}
+:is(.tas-game-controls, #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-toolbar #touch-visibility {
+  width:auto; min-width:var(--tas-control-height); padding-inline:8px;
 }
 body.tas-mode .stage-hud-left {
   display: contents;
@@ -3041,10 +3464,10 @@ body.tas-mode .stage-hud-right {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  padding: 4px 9px;
+  padding: 0 2px;
   min-height: 32px;
-  border-radius: 9px;
-  background: rgba(255,255,255,.78);
+  border: 0;
+  background: transparent;
 }
 .play-config .controller-picker > span {
   font-size: 10.5px;
@@ -3056,13 +3479,8 @@ body.tas-mode .stage-hud-right {
   gap: 8px;
   font-size: 12px;
 }
-.play-config .toggle {
-  min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 9px;
-  font-size: 12px;
-  white-space: nowrap;
-}
+.play-config .toggle { display: flex; align-items: center; gap: 5px; flex: none; padding-inline: 10px; font-weight: 650; white-space: nowrap; }
+.play-config .toggle[aria-pressed="true"] { color:var(--accent); border-color:rgba(49,95,98,.35); background:rgba(49,95,98,.08); }
 .play-config .range-field {
   flex: 1 1 190px;
   display: grid;
@@ -3114,9 +3532,16 @@ body.tas-mode .stage-hud-right {
   gap: 8px;
 }
 .watch-pickers .controller-picker {
-  min-width: 146px;
-  padding: 7px 11px 8px;
-  gap: 3px;
+  min-width: 120px;
+  padding: 0;
+  border: 0;
+  gap: 4px;
+  background: transparent;
+}
+.watch-pickers .controller-picker > span { text-align: center; }
+.watch-pickers .versus { align-self: end; line-height: var(--tas-control-height); }
+@media (max-width: 430px) {
+  .watch-pickers .controller-picker { min-width: 0; }
 }
 .watch-eval-card {
   display: flex;
@@ -3148,44 +3573,22 @@ body.tas-mode .stage-hud-right {
   gap: 5px;
   flex: none;
 }
-.watch-eval-select {
-  height: 22px;
-  max-width: 112px;
-  padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 560;
-  cursor: pointer;
+.watch-eval-controls .watch-eval-picker {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
-.watch-eval-select:disabled {
-  opacity: .5;
-  cursor: default;
-}
-.watch-eval-toggle {
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 620;
+.watch-eval-controls .controller-trigger {
+  min-width: 72px;
+  gap: 8px;
   white-space: nowrap;
-  cursor: pointer;
-  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
+.watch-eval-controls .controller-trigger:disabled { opacity: .5; }
+.watch-eval-toggle { font-weight: 620; white-space: nowrap; }
 .watch-eval-toggle[aria-pressed="true"] {
   border-color: rgba(49,95,98,.42);
   background: rgba(49,95,98,.11);
-  color: var(--accent);
-}
-.watch-eval-toggle:hover {
-  border-color: var(--accent);
   color: var(--accent);
 }
 .watch-eval-title {
@@ -3364,6 +3767,20 @@ body.tas-mode .tas-project-bar-name {
   border-color: rgba(49,95,98,.5);
   background: rgba(49,95,98,.13);
 }
+.tas-project-browser-note {
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 6px 9px;
+  border: 1px solid rgba(49,95,98,.24);
+  border-radius: 7px;
+  background: rgba(49,95,98,.055);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.48;
+}
+.tas-project-browser-note[hidden] {
+  display: none;
+}
 .tas-project-list-toggle {
   display: flex;
   align-items: center;
@@ -3471,12 +3888,31 @@ body.tas-mode .tas-project-bar-name {
   margin: 6px 0;
 }
 .tas-deck-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 5px 8px;
   padding: 5px 0;
+}
+.tas-deck-header :is(.tas-deck-eval-picker, .tas-assist-btn, .tas-segmented, .tas-disclosure, .tas-record-options > button) {
+  transform-origin: top left;
+}
+.tas-deck-header .tas-segmented { position: relative; isolation: isolate; }
+.tas-deck-indicator {
+  position: absolute; inset: 0 auto auto 0; pointer-events: none; z-index: -1;
+  border-radius: 7px; background: var(--surface); box-shadow: 0 1px 3px rgba(23,24,22,.11);
+  transition: transform .21s cubic-bezier(.22,1,.36,1), width .21s cubic-bezier(.22,1,.36,1), height .21s cubic-bezier(.22,1,.36,1), background-color .18s ease;
+}
+.tas-deck-indicator[data-tone='red-seat'] { background: var(--red); }
+.tas-deck-indicator[data-tone='dark-seat'] { background: var(--ink); }
+.tas-deck-indicator[data-tone='warning'] { background: #fff5f5; }
+.tas-panel .tas-deck-header .tas-segmented[data-deck-indicator] button[aria-pressed='true'] {
+  background: transparent; box-shadow: none;
+}
+.tas-deck-header :is(.controller-trigger, #tas-auto-advance, #tas-assist-open, .tas-record-button) {
+  transition: color .18s ease, background-color .18s ease, border-color .18s ease, box-shadow .18s ease;
 }
 .tas-deck-header-left,
 .tas-deck-header-mid,
@@ -3499,6 +3935,20 @@ body.tas-mode .tas-project-bar-name {
   min-height: 24px;
   padding: 2px 7px;
   font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tas-panel .tas-deck-header .tas-segmented button,
+.tas-panel .tas-deck-header .tas-segmented button[aria-pressed="true"] {
+  font-weight: 600;
+}
+#tas-auto-state {
+  display: inline-block;
+  min-width: 1.5ch;
+  text-align: center;
+}
+.tas-deck-header-mid .tas-record-options > .tas-segmented {
+  overflow: hidden;
 }
 .tas-deck-header-right {
   margin-inline-start: auto;
@@ -3649,6 +4099,8 @@ body.tas-mode .tas-project-bar-name {
   gap: 7px;
   font-size: 11.5px;
   font-weight: 620;
+  white-space: nowrap;
+  overflow: hidden;
   color: var(--accent);
   border-color: rgba(49,95,98,.26);
   background: rgba(49,95,98,.07);
@@ -3664,13 +4116,124 @@ body.tas-mode .tas-project-bar-name {
   overflow: hidden;
   clip-path: inset(50%);
 }
-.tas-deck-card .tas-tactical-deck,
-.tas-deck-card .tas-tactical-deck.tas-keypad {
-  margin: 0;
+.tas-deck-card .tas-deck-surface {
   border: 1px solid var(--line);
   border-radius: 11px;
   background: rgba(243,241,235,.46);
   padding: 8px 9px;
+}
+.tas-deck-card .tas-tactical-deck,
+.tas-deck-card .tas-tactical-deck.tas-keypad {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+.tas-deck-card .tas-review-bar {
+  margin-top: 7px;
+  padding: 5px 2px 0;
+  border-top: 1px solid var(--line);
+  min-height: 27px;
+  gap: 6px 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tas-deck-card .tas-review-bar::-webkit-scrollbar {
+  display: none;
+}
+.tas-deck-card .tas-review-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px 10px;
+  width: 100%;
+  min-width: max-content;
+  min-height: 21px;
+}
+.tas-deck-card .tas-review-counts {
+  gap: 5px;
+  font-size: 11px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.tas-deck-card .tas-review-bar[data-empty="1"] :is(.tas-review-avg b, .tas-review-stat b) {
+  color: var(--muted);
+  font-weight: 560;
+}
+.tas-deck-card .tas-review-nav {
+  margin-inline-start: auto;
+}
+.tas-deck-card .tas-review-bar .tas-issue-prefix {
+  display: none;
+}
+
+/* Seat-colored KO milestone chips vs calm neutral settlement/end chips */
+.tas-panel .tas-milestones button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.tas-panel .tas-milestones button b {
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+}
+.tas-panel .tas-milestones .tas-mark-red {
+  border-color: rgba(184,46,54,.30);
+  background: rgba(184,46,54,.06);
+  color: var(--red);
+}
+.tas-panel .tas-milestones .tas-mark-red span {
+  color: var(--red);
+  font-weight: 640;
+}
+.tas-panel .tas-milestones .tas-mark-red:hover:where(:enabled) {
+  border-color: rgba(184,46,54,.50);
+  background: rgba(184,46,54,.12);
+}
+.tas-panel .tas-milestones .tas-mark-black {
+  border-color: rgba(23,24,22,.30);
+  background: rgba(23,24,22,.07);
+  color: #141513;
+}
+.tas-panel .tas-milestones .tas-mark-black span {
+  color: #141513;
+  font-weight: 660;
+}
+.tas-panel .tas-milestones .tas-mark-black:hover:where(:enabled) {
+  border-color: rgba(23,24,22,.48);
+  background: rgba(23,24,22,.13);
+}
+.tas-panel .tas-milestones .tas-mark-double {
+  border-color: rgba(49,95,98,.34);
+  background: rgba(49,95,98,.08);
+  color: var(--accent);
+}
+.tas-panel .tas-milestones .tas-mark-double span {
+  color: var(--accent);
+  font-weight: 650;
+}
+.tas-panel .tas-milestones .tas-mark-double:hover:where(:enabled) {
+  border-color: rgba(49,95,98,.52);
+  background: rgba(49,95,98,.14);
+}
+.tas-panel .tas-milestones .tas-mark-settlement span,
+.tas-panel .tas-milestones .tas-mark-end span {
+  color: var(--muted);
+  font-weight: 520;
+}
+.tas-panel .tas-milestones .tas-mark-settlement b,
+.tas-panel .tas-milestones .tas-mark-end b {
+  color: var(--ink);
 }
 
 /* --- Cleaner Tactical Deck Cells (Solid Seat Capsule for Selected, Borderless Ramp for Rest!) --- */
@@ -3719,10 +4282,29 @@ body.tas-mode .tas-project-bar-name {
 
 /* --- Multi-line sleek custom popover everywhere --- */
 .tas-eval-popover {
-  max-width: 290px;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 24px));
 }
-.tas-eval-popover span {
+.tas-eval-pop-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tas-tip-keys,
+.tas-tip-keys-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.tas-tip-keys { flex: none; }
+.tas-tip-keys-inline { margin: 0 1px; }
+.tas-eval-popover span#tas-eval-pop-body {
   white-space: pre-line;
+  text-wrap: pretty;
+  line-height: 1.55;
 }
 
 /* --- Timeline Polish: Non-shifting cursor, compact "+", seat-matched KO & slim folded seat --- */
@@ -3846,7 +4428,7 @@ body.tas-mode .tas-project-bar-name {
   gap: 3px;
   flex-shrink: 0;
 }
-.tas-help-sections kbd.kbd-key {
+kbd.kbd-key {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3864,8 +4446,24 @@ body.tas-mode .tas-project-bar-name {
   line-height: 1;
   box-shadow: 0 1px 0 rgba(23,24,22,.05);
   white-space: nowrap;
+  box-sizing: border-box;
 }
-.tas-help-sections .kbd-sep {
+:is(.tas-eval-popover, .tas-tooltip, .tas-note) kbd.kbd-key {
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+#tas-pad-intent kbd.kbd-key {
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border-bottom-width: 1.5px;
+  font-size: 9.5px;
+  background: rgba(251,250,247,.92);
+}
+.kbd-sep {
   display: inline-block;
   margin: 0 2px;
   color: var(--muted);
@@ -3874,7 +4472,7 @@ body.tas-mode .tas-project-bar-name {
   font-weight: 400;
   user-select: none;
 }
-.tas-help-sections .kbd-plus {
+.kbd-plus {
   display: inline-block;
   margin: 0 1px;
   color: var(--muted);
@@ -3908,8 +4506,19 @@ body.tas-mode .tas-project-bar-name {
   text-overflow:ellipsis;
   white-space:nowrap;
 }
-.tas-panel .tas-deck-card :is(.tas-move-matrix,.tas-fire-pair)[data-scored="0"] :is(.tas-move-cell,.tas-fire-choice) {
-  justify-content:space-between;
+.tas-panel .tas-deck-card :is(.tas-move-cell,.tas-fire-choice) { position:relative; justify-content:flex-end; }
+.tas-move-cell { --deck-lead-edge:7px; }
+.tas-fire-choice { --deck-lead-edge:7px; }
+.tas-deck-card :is(.tas-move-lead,.tas-fire-choice-name) {
+  position:absolute; left:var(--deck-lead-edge); top:50%; transform:translateY(-50%);
+  transition:left .22s cubic-bezier(.22,1,.36,1), transform .22s cubic-bezier(.22,1,.36,1);
+}
+.tas-deck-card [data-assist-centered="1"] :is(.tas-move-lead,.tas-fire-choice-name) { left:50%; transform:translate(-50%,-50%); }
+.tas-deck-card :is(.tas-move-meta,.tas-fire-choice-meta) { max-width:calc(100% - var(--deck-lead-edge) - 14px); }
+.tas-deck-card .tas-fire-choice-meta { max-width:calc(100% - var(--deck-lead-edge) - 2.15em); gap:3px; padding:1px 2px; }
+.tas-deck-card .tas-record-controls > .tas-segmented button,
+.tas-deck-card .tas-record-options > .tas-segmented button {
+  font-weight:620; transform:none;
 }
 .tas-panel .tas-deck-card :is(.tas-move-matrix,.tas-fire-pair)[data-scored="0"] :is(.tas-move-meta,.tas-fire-choice-meta) {
   display:inline-grid;
@@ -3931,60 +4540,61 @@ body.tas-mode .tas-project-bar-name {
   max-height: 20px;
 }
 .tas-deck-card .tas-move-matrix {
-  grid-template-rows: repeat(3, 28px);
+  grid-template-rows: repeat(3, 30px);
   gap: 3px;
 }
 .tas-deck-card .tas-panel .tas-move-cell,
 .tas-deck-card .tas-move-cell {
-  height: 28px !important;
-  min-height: 28px !important;
-  max-height: 28px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
 }
 .tas-deck-card .tas-fire-column {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 .tas-deck-card .tas-fire-block {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .tas-deck-card .tas-fire-pair {
-  height: 34px;
-  min-height: 34px;
-  max-height: 34px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
 }
 .tas-deck-card .tas-fire-choice {
-  height: 34px !important;
-  min-height: 34px !important;
-  max-height: 34px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
 }
 .tas-deck-card .tas-fire-meter {
   display: flex !important;
   align-items: center;
   gap: 8px;
-  height: 18px;
-  min-height: 18px;
-  max-height: 18px;
+  height: 16px;
+  min-height: 16px;
+  max-height: 16px;
   margin-top: 0;
   transition: opacity .15s ease;
 }
 .tas-deck-card .tas-fire-meter[data-empty="1"] {
-  opacity: .42;
+  opacity: .46;
 }
 .tas-deck-card .tas-verdict-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px;
-  height: 33px;
-  min-height: 33px;
-  max-height: 33px;
-  padding-top: 5px;
-  overflow: hidden;
+  gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  padding-top: 0;
+  border-top: 0;
+  overflow: visible;
 }
 .tas-deck-card .tas-tactical-detail {
   display: flex;
@@ -4005,10 +4615,7 @@ body.tas-mode .tas-project-bar-name {
   flex: 0 1 auto;
   min-width: 28px;
 }
-.tas-deck-card .tas-verdict-grade,
-.tas-deck-card .tas-verdict-win {
-  flex: none;
-}
+.tas-deck-card .tas-verdict-grade { flex:none; }
 .tas-rollout-pill {
   flex: none;
   display: inline-flex;
@@ -4077,7 +4684,7 @@ body.tas-mode .tas-project-bar-name {
 .tas-center-playhead {
   position:absolute;
   left: 0;
-  right: 0;
+  right: var(--tas-playhead-inset-right, 0px);
   top: 0;
   height: var(--tas-row-height, 27px);
   pointer-events: none;
@@ -4086,14 +4693,14 @@ body.tas-mode .tas-project-bar-name {
   background:rgba(49,95,98,.14);
   border-block:1px solid rgba(49,95,98,.45);
   border-left:3px solid var(--accent);
-  transition:background-color 200ms cubic-bezier(.22,1,.36,1), border-color 200ms cubic-bezier(.22,1,.36,1);
+  transition:opacity 200ms cubic-bezier(.22,1,.36,1), background-color 200ms cubic-bezier(.22,1,.36,1), border-color 200ms cubic-bezier(.22,1,.36,1);
   box-sizing: border-box;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 .tas-center-playhead .tas-playhead-arrow {
   position: absolute;
   left: 3px;
-  top: 50%;
+  top: calc(50% - 0.5px);
   transform: translateY(-50%);
   color:var(--accent);
   font-size:10px;
@@ -4102,7 +4709,7 @@ body.tas-mode .tas-project-bar-name {
   transition:color 200ms cubic-bezier(.22,1,.36,1), scale 200ms cubic-bezier(.22,1,.36,1);
 }
 .tas-timeline-shell[data-center-locked="1"] .tas-center-playhead,
-.tas-timeline-shell[data-playhead-morph] .tas-center-playhead {
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-center-playhead {
   opacity: 1;
   visibility: visible;
 }
@@ -4110,6 +4717,8 @@ body.tas-mode .tas-project-bar-name {
    then clear data-playhead-morph on the next frame so it seamlessly turns teal while gliding. */
 .tas-timeline-shell[data-playhead-morph="from-free"] .tas-center-playhead {
   transition: none;
+  opacity: 1;
+  visibility: visible;
   background: rgba(23,24,22,.05);
   border-block-color: transparent;
   border-left-color: rgba(49,95,98,.34);
@@ -4119,27 +4728,36 @@ body.tas-mode .tas-project-bar-name {
   color: var(--muted);
   scale: 1;
 }
-/* Morph from Locked -> Free: smoothly fade teal -> Free gray on top of tr.current,
-   then hand off invisibly to tr.current (or immediately if user starts scrolling). */
+/* Morph from Locked -> Free: exact complementary cross-fade!
+   t=0 (to-free-start): overlay=100% Lock, tr.current=0% Free (0px pop at start).
+   0..200ms (to-free): overlay dissolves opacity 1 -> 0 while tr.current fades 0 -> 1.
+   t=215ms (cleanup): overlay is already opacity 0 -> removing playheadMorph changes 0 pixels! */
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-center-playhead,
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-playhead-arrow,
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-table tbody tr.current,
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-table tbody tr.current > th:first-child,
+.tas-timeline-shell[data-playhead-morph="to-free-start"] .tas-table tbody tr.current > th:first-child::before {
+  transition: none !important;
+}
 .tas-timeline-shell[data-playhead-morph="to-free"] .tas-center-playhead {
-  background: rgba(23,24,22,.05);
-  border-block-color: transparent;
-  border-left-color: rgba(49,95,98,.34);
+  opacity: 0;
+  visibility: visible;
 }
 .tas-timeline-shell[data-playhead-morph="to-free"] .tas-playhead-arrow {
-  color: var(--muted);
   scale: 1;
 }
-/* In Free scroll mode (when not mid-morph), paint the selection highlight directly onto tr.current
+/* In Free scroll mode, paint the selection highlight directly onto tr.current
    so native wheel / trackpad / scrollbar scrolling runs 100% on the GPU compositor with 0px lag. */
-.tas-timeline-shell:not([data-center-locked="1"]):not([data-playhead-morph]) .tas-table tbody tr.current {
+.tas-timeline-shell:not([data-center-locked="1"]):not([data-playhead-morph="to-free-start"]):not([data-free-jumping="1"]) .tas-table tbody tr.current {
   background: rgba(23,24,22,.05);
 }
-.tas-timeline-shell:not([data-center-locked="1"]):not([data-playhead-morph]) .tas-table tbody tr.current > th:first-child {
-  position: relative;
+.tas-timeline-shell:not([data-center-locked="1"]):not([data-playhead-morph="to-free-start"]):not([data-free-jumping="1"]) .tas-table tbody tr.current > th:first-child {
   box-shadow: inset 3px 0 0 rgba(49,95,98,.34);
 }
-.tas-timeline-shell:not([data-center-locked="1"]):not([data-playhead-morph]) .tas-table tbody tr.current > th:first-child::before {
+.tas-timeline-shell:not([data-center-locked="1"]) .tas-table tbody tr.current > th:first-child {
+  position: relative;
+}
+.tas-timeline-shell:not([data-center-locked="1"]) .tas-table tbody tr.current > th:first-child::before {
   content: '▸';
   position: absolute;
   left: 6px;
@@ -4149,9 +4767,29 @@ body.tas-mode .tas-project-bar-name {
   font-size: 10px;
   line-height: 1;
   pointer-events: none;
+  opacity: 1;
+  transition: opacity 200ms cubic-bezier(.22,1,.36,1);
+}
+.tas-timeline-shell:is([data-playhead-morph="to-free-start"], [data-free-jumping="1"]) .tas-table tbody tr.current > th:first-child::before {
+  opacity: 0;
+}
+.tas-timeline-shell[data-free-jumping="1"] .tas-table tbody tr.current,
+.tas-timeline-shell[data-free-jumping="1"] .tas-table tbody tr.current > th:first-child,
+.tas-timeline-shell[data-free-jumping="1"] .tas-table tbody tr.current > th:first-child::before,
+.tas-timeline-shell[data-free-jumping="1"] .tas-table tbody tr.current > th:first-child button {
+  transition: none !important;
 }
 .tas-timeline-shell:not([data-center-locked="1"]) .tas-table tbody tr {
-  transition: background-color 160ms ease;
+  transition: background-color 200ms cubic-bezier(.22,1,.36,1);
+}
+.tas-timeline-shell[data-playhead-morph="to-free"] .tas-table tbody tr.current > th:first-child {
+  transition: box-shadow 200ms cubic-bezier(.22,1,.36,1), color 160ms ease;
+}
+.tas-timeline-shell[data-playhead-handoff="1"] .tas-center-playhead,
+.tas-timeline-shell[data-playhead-handoff="1"] .tas-table tbody tr.current,
+.tas-timeline-shell[data-playhead-handoff="1"] .tas-table tbody tr.current > th:first-child,
+.tas-timeline-shell[data-playhead-handoff="1"] .tas-table tbody tr.current > th:first-child::before {
+  transition: none !important;
 }
 .tas-timeline-shell[data-center-locked="1"] .tas-table tbody tr.tas-playhead-row > th:first-child button {
   color: var(--accent);
@@ -4251,6 +4889,34 @@ body.tas-mode .tas-project-bar-name {
 .model-list.model-grid li.model-card.is-loaded:hover {
   border-color: rgba(49,95,98,.46);
 }
+
+/* Per-card loading progress, drawn along the card's bottom edge */
+.model-card-progress {
+  position: absolute;
+  inset-inline: 1px;
+  bottom: 1px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 0 0 10px 10px;
+  background: rgba(49,95,98,.13);
+  pointer-events: none;
+}
+.model-card-progress-fill {
+  display: block;
+  height: 100%;
+  width: 38%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(49,95,98,.72) 0%, var(--accent) 100%);
+  transition: width .2s ease-out;
+}
+.model-card-progress[data-indeterminate="1"] .model-card-progress-fill {
+  width: 38% !important;
+  animation: model-card-progress-sweep 1.25s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+@keyframes model-card-progress-sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
 @keyframes model-card-in {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
@@ -4318,6 +4984,14 @@ body.tas-mode .tas-project-bar-name {
 }
 .model-state-tag.is-loaded::before {
   background: #1f8a58;
+}
+.model-state-tag.is-loading {
+  background: rgba(49,95,98,.11);
+  color: var(--accent);
+}
+.model-state-tag.is-loading::before {
+  background: var(--accent);
+  animation: tas-assist-pulse 1.1s ease-in-out infinite;
 }
 
 .model-list li > .model-card-actions {
@@ -4630,9 +5304,6 @@ body.tas-mode .tas-project-bar-name {
 .tas-table tbody tr > th:first-child {
   transition: box-shadow 180ms ease, color 160ms ease;
 }
-.tas-review-bar:not([hidden]) {
-  animation: tas-reveal 200ms cubic-bezier(.22, 1, .36, 1);
-}
 .tas-rollout-pill,
 .tas-inline-event:not([hidden]),
 .tas-event-pill {
@@ -4649,9 +5320,13 @@ body.tas-mode .tas-project-bar-name {
 
 /* Suspend timeline cell transitions during active 60fps playback so stepping never trails */
 body.tas-mode:has(.stage.tas-playing) .tas-table td button,
-body.tas-mode:has(.stage.tas-playing) .tas-table .tas-assist-badge {
-  transition: none;
-  animation: none;
+body.tas-mode:has(.stage.tas-playing) .tas-table .tas-assist-badge,
+.tas-timeline-shell[data-fast-scroll="1"] .tas-table tbody tr,
+.tas-timeline-shell[data-fast-scroll="1"] .tas-table td button,
+.tas-timeline-shell[data-fast-scroll="1"] .tas-table .tas-assist-badge,
+.tas-timeline-shell[data-fast-scroll="1"] .tas-table tbody tr > th:first-child {
+  transition: none !important;
+  animation: none !important;
 }
 
 /* --- Move-Fire Coupling Indicators & Timeline-Matched Verdict Grade --- */
@@ -4717,70 +5392,83 @@ body.tas-mode:has(.stage.tas-playing) .tas-table .tas-assist-badge {
   border-color: rgba(154,104,16,.30) !important;
   color: #8b5d0c !important;
 }
+.tas-deck-card .tas-tactical-detail { gap:8px; }
+.tas-deck-card .tas-tactical-detail:has(.tas-verdict-context) { flex:1 1 auto; gap:5px; }
+.tas-verdict-context { display:contents; }
+.tas-deck-card .tas-verdict-context :is(.tas-tactical-source,.tas-rollout-pill) {
+  flex:0 8 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
+}
+.tas-deck-card .tas-verdict-strip > #tas-pad-intent {
+  flex:none; height:24px; min-height:24px; padding:0 9px; gap:5px;
+  display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  transition:color .16s ease, background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .15s cubic-bezier(.22,1,.36,1);
+}
 .tas-deck-card .tas-verdict-grade {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2.5px;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 660;
-  line-height: 1;
-  border: 1px solid var(--line);
-  background: rgba(23,24,22,.05);
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
+  display:inline-flex; align-items:center; gap:3px; white-space:nowrap;
+  font-size:10.5px; color:var(--muted); font-variant-numeric:tabular-nums;
 }
-.tas-deck-card .tas-verdict-grade[data-grade="best"] {
-  background: rgba(49,95,98,.13);
-  border-color: rgba(49,95,98,.30);
-  color: #215154;
+.tas-deck-card .tas-verdict-grade > strong { color:var(--verdict-tone,var(--ink)); font-weight:660; }
+.tas-deck-card .tas-verdict-grade[data-grade="best"] { --verdict-tone:#215154; }
+.tas-deck-card .tas-verdict-grade[data-grade="great"] { --verdict-tone:#196b45; }
+.tas-deck-card .tas-verdict-grade[data-grade="good"] { --verdict-tone:#426324; }
+.tas-deck-card .tas-verdict-grade[data-grade="inaccuracy"] { --verdict-tone:#8c590a; }
+.tas-deck-card .tas-verdict-grade[data-grade="mistake"] { --verdict-tone:#aa3b13; }
+.tas-deck-card .tas-verdict-grade[data-grade="blunder"] { --verdict-tone:#a61e26; }
+.tas-deck-card .tas-verdict-grade b { color:var(--ink); font-weight:660; }
+@media (max-width:560px) {
+  .tas-deck-card .tas-tactical-detail { gap:5px; }
+  .tas-deck-card .tas-verdict-context { gap:4px; }
 }
-.tas-deck-card .tas-verdict-grade[data-grade="great"] {
-  background: rgba(31,138,88,.11);
-  border-color: rgba(31,138,88,.26);
-  color: #196b45;
+
+/* No red tint and no multi-row jump: a delete used to flash the whole table
+   because every affected row played this at once. */
+@keyframes tas-to-ghost {
+  0% { opacity: .96; transform: translateY(-1px); }
+  100% { opacity: .82; transform: translateY(0); }
 }
-.tas-deck-card .tas-verdict-grade[data-grade="good"] {
-  background: rgba(76,112,44,.10);
-  border-color: rgba(76,112,44,.24);
-  color: #426324;
+@keyframes tas-from-ghost {
+  0% { opacity: .62; transform: translateY(1px); }
+  100% { opacity: 1; transform: translateY(0); }
 }
-.tas-deck-card .tas-verdict-grade[data-grade="inaccuracy"] {
-  background: rgba(166,105,12,.11);
-  border-color: rgba(166,105,12,.28);
-  color: #8c590a;
+/* A single-frame change (undo of an input rewrite, clearing a frame) has no
+   ghost stretch to animate, so its row flashes once instead of repainting
+   silently. Background-only: no layout, no transform, no reflow. */
+@keyframes tas-row-flash {
+  0% { background-color: rgba(49,95,98,.20); }
+  100% { background-color: transparent; }
 }
-.tas-deck-card .tas-verdict-grade[data-grade="mistake"] {
-  background: rgba(192,70,24,.12);
-  border-color: rgba(192,70,24,.30);
-  color: #aa3b13;
+.tas-anim-row-flash { animation: tas-row-flash 240ms cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes tas-pill-in {
+  0% { opacity: 0; transform: translateX(4px) scale(.96); }
+  100% { opacity: 1; transform: none; }
 }
-.tas-deck-card .tas-verdict-grade[data-grade="blunder"] {
-  background: rgba(184,46,54,.14);
-  border-color: rgba(184,46,54,.36);
-  color: #a61e26;
+.tas-anim-to-ghost {
+  animation: tas-to-ghost 240ms cubic-bezier(.22, 1, .36, 1) both;
 }
-.tas-deck-card .tas-verdict-win {
-  flex: none;
-  font-size: 10.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.tas-anim-from-ghost {
+  animation: tas-from-ghost 240ms cubic-bezier(.22, 1, .36, 1) both;
 }
-.tas-deck-card .tas-verdict-win b {
-  color: var(--ink);
-  font-weight: 660;
+.tas-anim-pill-in {
+  animation: tas-pill-in 190ms cubic-bezier(.22, 1, .36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .model-list.model-grid li.model-card,
+  .model-card-progress[data-indeterminate="1"] .model-card-progress-fill,
   .model-list li button.model-toggle-btn.is-loading::before,
+  .model-state-tag.is-loading::before,
   .tas-anim-suggest-in,
   .tas-anim-badge-in,
   .tas-anim-adopt,
-  .tas-review-bar:not([hidden]),
+  .tas-anim-to-ghost,
+  .tas-anim-from-ghost,
+  .tas-anim-pill-in,
+  .tas-anim-row-flash,
+  .tas-deck-card :is(.tas-move-lead,.tas-fire-choice-name),
+  :is(.tas-win-meter,.tas-fire-bar) > i,
+  .tas-frame-field #tas-frame,
+  .tas-deck-indicator,
   .tas-rollout-pill,
   .tas-inline-event:not([hidden]),
   .tas-event-pill,
@@ -4789,3 +5477,7 @@ body.tas-mode:has(.stage.tas-playing) .tas-table .tas-assist-badge {
     transition: none !important;
   }
 }
+
+.site-footer [data-credit-lang="zh"], html:lang(zh) .site-footer [data-credit-lang="en"] { display: none; }
+html:lang(zh) .site-footer [data-credit-lang="zh"] { display: inline; }
+.site-footer-project { color: var(--ink); font-weight: 700; }

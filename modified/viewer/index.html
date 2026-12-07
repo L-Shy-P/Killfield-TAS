@@ -13,13 +13,14 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=ux9-perf-20261203">
+<link rel="stylesheet" href="style.css?v=tas-release-20261207c">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261207c">
 </head>
 <body>
 <main>
   <div class="viewer-toolbar">
     <header>
-      <h1>killfield</h1>
+      <h1>Killfield</h1>
       <nav class="mode-switch" aria-label="Mode">
         <button id="mode-watch" type="button" class="mode-btn active">Watch</button>
         <button id="mode-play" type="button" class="mode-btn">Play</button>
@@ -38,9 +39,19 @@
         </div>
         <div class="utility-group">
           <button id="model-library" type="button" class="quiet" aria-haspopup="dialog"></button>
+          <span id="model-load-pill" class="model-load-pill" role="status" aria-live="polite" hidden>
+            <i class="model-load-pill-bar" aria-hidden="true"><i id="model-load-pill-fill"></i></i>
+            <span id="model-load-pill-text"></span>
+          </span>
           <button id="help-toggle" type="button" class="quiet" aria-haspopup="dialog" aria-controls="help-dialog"></button>
           <button id="tas-help" type="button" class="quiet" aria-haspopup="dialog" hidden></button>
           <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
+          <div id="theme-toggle" class="theme-toggle" role="group" aria-label="主题 / Theme">
+            <button type="button" data-theme-mode="light" aria-pressed="true" title="浅色" aria-label="浅色">☀</button>
+            <button type="button" data-theme-mode="page-dark" aria-pressed="false" title="页面深色（地图保持浅色）" aria-label="页面深色">◐</button>
+            <button type="button" data-theme-mode="full-dark" aria-pressed="false" title="全屏深色" aria-label="全屏深色">●</button>
+            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" title="自定义配色" aria-label="自定义配色" data-tip-head="自定义配色">🎨</button>
+          </div>
         </div>
         <div id="record-notice" class="record-notice" hidden>
           <span id="record-notice-text" class="record-notice-text"></span>
@@ -60,7 +71,7 @@
   <section class="config-row watch-config" id="watch-config" aria-label="Watch match">
     <div class="watch-pickers">
       <div class="controller-picker role-red" data-theme-picker data-select-id="controller-0" data-label-id="watch-left-label">
-        <span id="watch-left-label">Left</span>
+        <span id="watch-left-label">Red</span>
         <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Hybrid</span><i aria-hidden="true"></i></button>
         <div class="controller-menu" role="listbox" aria-hidden="true">
           <button type="button" role="option" data-value="hybrid" aria-selected="true">Hybrid</button>
@@ -71,7 +82,7 @@
       </div>
       <span class="versus">vs</span>
       <div class="controller-picker role-black" data-theme-picker data-select-id="controller-1" data-label-id="watch-right-label">
-        <span id="watch-right-label">Right</span>
+        <span id="watch-right-label">Black</span>
         <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Laika</span><i aria-hidden="true"></i></button>
         <div class="controller-menu" role="listbox" aria-hidden="true">
           <button type="button" role="option" data-value="laika" aria-selected="true">Laika</button>
@@ -88,7 +99,12 @@
           <span id="watch-eval-source" class="watch-eval-source"></span>
         </div>
         <div class="watch-eval-controls">
-          <select id="watch-eval-model" class="watch-eval-select" aria-label="Evaluation model"></select>
+          <div class="controller-picker watch-eval-picker" data-theme-picker data-select-id="watch-eval-model" data-label-id="watch-eval-model-label">
+            <span id="watch-eval-model-label" hidden>Evaluation model</span>
+            <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false" disabled><span></span><i aria-hidden="true"></i></button>
+            <div id="watch-eval-model-menu" class="controller-menu" role="listbox" aria-hidden="true"></div>
+            <select id="watch-eval-model" class="native-controller-select" tabindex="-1" aria-hidden="true" disabled></select>
+          </div>
           <button id="watch-eval-toggle" type="button" class="watch-eval-toggle" aria-pressed="false"></button>
         </div>
       </div>
@@ -160,7 +176,7 @@
       </div>
     </div>
     <div class="canvas-wrap">
-      <canvas id="screen" width="712" height="500" data-tas-zone="game"></canvas>
+      <canvas id="screen" tabindex="-1" width="712" height="500" data-tas-zone="game"></canvas>
       <div id="stage-loader" class="stage-loader" role="status" aria-live="polite" hidden>
         <div class="stage-loader-card">
           <div class="stage-loader-head">
@@ -195,7 +211,16 @@
 
   <section id="tas-panel" class="tas-panel" hidden aria-label="TAS editor"></section>
 
-  <footer class="site-footer"><a href="https://github.com/Cichlider/killfield" target="_blank" rel="noreferrer">github.com/Cichlider/killfield</a><span>© 2026 Cichlider. All rights reserved.</span></footer>
+  <footer class="site-footer">
+    <span class="site-footer-credit">
+      <a class="site-footer-project" href="https://github.com/L-Shy-P/Killfield-TAS" target="_blank" rel="noopener noreferrer">Killfield-TAS</a>
+      <span data-credit-lang="en"> by </span><span data-credit-lang="zh"> 由 </span><a class="site-footer-author" href="https://github.com/L-Shy-P" target="_blank" rel="noopener noreferrer" aria-label="L_Shy_P" title="L_Shy_P">ℒ_𝒮𝒽𝓎_𝒫</a><span data-credit-lang="zh"> 开发</span>
+    </span>
+    <span class="site-footer-upstream">
+      <span data-credit-lang="en">Game engine adapted from </span><span data-credit-lang="zh">游戏引擎改编自 </span><a href="https://github.com/Cichlider/killfield" target="_blank" rel="noopener noreferrer">Cichlider / Killfield</a>
+      <span aria-hidden="true"> · </span><a href="../LICENSE"><span data-credit-lang="en">Upstream MIT license</span><span data-credit-lang="zh">原版 MIT 许可</span></a>
+    </span>
+  </footer>
 </main>
 
 <dialog id="help-dialog" class="tas-dialog help-dialog" aria-labelledby="help-title">
@@ -215,6 +240,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=ux9-perf-20261203"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261207c"></script>
 </body>
 </html>

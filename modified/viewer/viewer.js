@@ -25,11 +25,11 @@
  */
 
 import * as C from "./src/constants.js?v=t10-ux7-20261130";
-import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=ux9-perf-20261203";
+import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261205h";
 import { Keyboard, TouchControls } from "./src/input.js?v=t10-ux7-20261130";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
-import { interpolatePredictedPose, simulationBudget } from "./src/low-latency.js";
+import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
 import { HybridPolicy } from "./src/hybrid.js?v=t05-perf-20261128";
 import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
@@ -38,28 +38,33 @@ import {
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=ux9-perf-20261203";
-import { attachV7 } from "./src/v7.js?v=ux9-perf-20261203";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=ux9-perf-20261203";
+} from "./src/controllers.js?v=tas-release-20261207c";
+import { attachV7 } from "./src/v7.js?v=tas-release-20261207c";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261207c";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=ux9-perf-20261203";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261207c";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=ux9-perf-20261203";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=ux9-perf-20261203";
-import { DraftRepository } from "./src/tas-drafts.js?v=tas-perf-resume-20261202";
-import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-perf-resume-20261202";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261207c";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261207c";
+import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261205h";
+import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261205h";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=ux9-perf-20261203";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=ux9-perf-20261203";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261207c";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261207c";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
 } from "./src/tas-ranked-replay.js?v=record-20261126";
 import { createTasVideoEncoder } from "./src/tas-video.js?v=tas-av-20261124";
-import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=t05-score-20261128";
+import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261205";
+import {
+  PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
+  sanitizeColour, sanitizeAll, resolveColour, cssOverrides, canvasPalette, isCustomised,
+} from "./src/theme-palette.js?v=tas-release-20261207c";
 
 const STEP_MS = 1000 / C.FPS; // 40 ms
 const MAX_CATCHUP_MS = 250;
+const WATCH_OBSERVER_CATCHUP_SLICE_MS = 8;
 const STREAK_STORAGE_KEY = "killfield-streak";
 const INSTANT_TURN_STORAGE_KEY = "killfield-human-instant-turn-v2";
 const OPENING_DELAY_STORAGE_KEY = "killfield-opening-delay-seconds";
@@ -111,8 +116,12 @@ const ROLE_COLORS = {
  *  always red, seat 1 (Right) always black. Play: the human is red (the
  *  original "player" colour), the selectable opponent is black — matching
  *  the original Killfield-is-black convention regardless of which of the
- *  three controllers is standing in for it. */
+ *  three controllers is standing in for it. TAS: the pairing recorded with
+ *  the project, so a match recorded in Play opens with the same colours it
+ *  was played in. The engine keys spawn cells and random draws off the seat
+ *  index, so only the presentation follows this mapping. */
 function roleForSeat(seat) {
+  if (mode === "tas") return tasSession?.roles?.[seat === 1 ? 1 : 0] ?? (seat === 0 ? "red" : "black");
   if (mode === "play") return seat === 1 ? "red" : "black";
   return seat === 0 ? "red" : "black";
 }
@@ -173,7 +182,232 @@ const orientationTitle = document.getElementById("orientation-title");
 const orientationBody = document.getElementById("orientation-body");
 const helpToggle = document.getElementById("help-toggle");const helpDialog = document.getElementById("help-dialog");
 const modelLibraryButton = document.getElementById("model-library");
+const modelLoadPill = document.getElementById("model-load-pill");
+const modelLoadPillFill = document.getElementById("model-load-pill-fill");
+const modelLoadPillText = document.getElementById("model-load-pill-text");
 const helpRows = document.getElementById("help-rows");
+/* ---------------------------------------------------------------------------
+   Theme: 浅色 / 页面深色 / 全屏深色.
+
+   "页面深色" keeps the arena on its light rendering on purpose — a dark maze
+   changes how the arena reads while driving, which is exactly the one place it
+   must not. "全屏深色" darkens everything, so the dark tank has to be lightened
+   to stay legible on it; that is a colour change only, never a glow or an
+   outline, so it still reads as the black side.
+   --------------------------------------------------------------------------- */
+const THEME_STORAGE_KEY = "killfield-theme-v1";
+const PALETTE_STORAGE_KEY = "killfield-palette-v1";
+const THEME_MODES = ["light", "page-dark", "full-dark"];
+
+function loadThemeMode() {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (THEME_MODES.includes(stored)) return stored;
+  } catch { /* private mode */ }
+  return "light";
+}
+
+function loadPaletteCustom() {
+  try {
+    return sanitizeAll(JSON.parse(localStorage.getItem(PALETTE_STORAGE_KEY) ?? "{}"));
+  } catch { return {}; }
+}
+
+let themeMode = loadThemeMode();
+let paletteCustom = loadPaletteCustom();
+/** Effective on-screen tank colours for the current mode. */
+let tankPalette = { red: {}, black: {} };
+
+/** Repaint the canvas with the effective palette of the current mode. */
+function applyThemePalette() {
+  const { theme, tanks } = canvasPalette(themeMode, paletteCustom);
+  if (theme.page) THEME.page = theme.page;
+  if (theme.ground) THEME.ground = theme.ground;
+  if (theme.wall) THEME.wall = theme.wall;
+  if (theme.bullet) THEME.bullet = theme.bullet;
+  if (theme.outline) THEME.outline = theme.outline;
+  tankPalette = tanks;
+  // The arena is painted from these constants, so a theme change has to ask for
+  // a repaint. The hook is installed by the paint loop to avoid touching a
+  // `let` that does not exist yet during boot.
+  themeRepaintHook?.();
+}
+
+/** Write the palette's interface colours as inline custom properties. Only the
+ *  entries a user changed are written, so the stylesheet keeps its own alpha
+ *  borders everywhere else. */
+function applyPaletteVars() {
+  const root = document.documentElement;
+  if (!root?.style) return;
+  // Clear every managed property first, including the previous mode's.
+  for (const item of PALETTE_ITEMS) {
+    if (item.css) root.style.removeProperty(item.css);
+  }
+  for (const [name, value] of Object.entries(cssOverrides(themeMode, paletteCustom))) {
+    root.style.setProperty(name, value);
+  }
+}
+
+/** Theme-aware tank colour for on-screen drawing. Video export keeps the
+ *  canonical ROLE_COLORS so an exported replay looks the same for everyone. */
+function themedRoleColor(role) {
+  const colours = tankPalette?.[role];
+  const fallback = ROLE_COLORS[role];
+  if (!colours) return fallback;
+  return {
+    base: colours.base ?? fallback.base,
+    turret: colours.turret ?? fallback.turret,
+  };
+}
+
+function syncThemeButtons() {
+  for (const button of document.querySelectorAll("[data-theme-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.themeMode === themeMode));
+  }
+  const root = document.documentElement;
+  if (root) root.dataset.theme = themeMode;
+  syncPaletteDialog();
+}
+
+/** Switch theme with a whole-page cross-fade. */
+function applyThemeMode(next, { animate = true } = {}) {
+  const mode = THEME_MODES.includes(next) ? next : "light";
+  const commit = () => {
+    themeMode = mode;
+    try { localStorage.setItem(THEME_STORAGE_KEY, mode); } catch { /* optional */ }
+    syncThemeButtons();
+    applyPaletteVars();
+    applyThemePalette();
+  };
+  const root = document.documentElement;
+  const reduced = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (!animate || reduced || typeof document.startViewTransition !== "function") {
+    // Fall back to a plain colour transition rather than a hard cut.
+    if (animate && !reduced && root) {
+      root.dataset.themeFallback = "1";
+      clearTimeout(themeFallbackTimer);
+      themeFallbackTimer = setTimeout(() => { delete root.dataset.themeFallback; }, 400);
+    }
+    commit();
+    return null;
+  }
+  const transition = document.startViewTransition(commit);
+  transition.finished.catch(() => {});
+  return transition;
+}
+
+/* ---------------------------------------------------------------------------
+   Palette editor. Colours are grouped by what they actually affect so the list
+   reads as "what am I changing", not as a dump of CSS variables.
+   --------------------------------------------------------------------------- */
+let paletteDialog = null;
+
+function savePaletteCustom() {
+  paletteCustom = sanitizeAll(paletteCustom);
+  try {
+    if (Object.keys(paletteCustom).length) localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(paletteCustom));
+    else localStorage.removeItem(PALETTE_STORAGE_KEY);
+  } catch { /* optional */ }
+}
+
+function setPaletteItem(itemId, colour) {
+  const clean = sanitizeColour(colour);
+  const mode = themeMode;
+  const items = { ...(paletteCustom[mode] ?? {}) };
+  if (!clean || clean === PALETTE_DEFAULTS[mode]?.[itemId]) delete items[itemId];
+  else items[itemId] = clean;
+  if (Object.keys(items).length) paletteCustom[mode] = items;
+  else delete paletteCustom[mode];
+  savePaletteCustom();
+  applyPaletteVars();
+  applyThemePalette();
+  syncPaletteDialog();
+}
+
+function resetPaletteMode() {
+  delete paletteCustom[themeMode];
+  savePaletteCustom();
+  applyPaletteVars();
+  applyThemePalette();
+  syncPaletteDialog();
+}
+
+function buildPaletteDialog() {
+  if (paletteDialog) return paletteDialog;
+  const dialog = document.createElement("dialog");
+  dialog.className = "tas-dialog palette-dialog";
+  dialog.innerHTML = `
+    <div class="tas-help-heading">
+      <h2 id="palette-title">配色</h2>
+      <form method="dialog"><button type="submit" aria-label="关闭配色">×</button></form>
+    </div>
+    <p class="palette-note" id="palette-note"></p>
+    <div class="palette-body" id="palette-body"></div>
+    <div class="palette-footer">
+      <button type="button" id="palette-reset-mode"></button>
+      <button type="button" id="palette-done" class="tas-dialog-confirm"></button>
+    </div>`;
+  document.body.append(dialog);
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.querySelector("#palette-done").addEventListener("click", () => dialog.close());
+  dialog.querySelector("#palette-reset-mode").addEventListener("click", () => resetPaletteMode());
+  dialog.querySelector("#palette-body").addEventListener("input", (event) => {
+    const input = event.target.closest?.("[data-palette-item]");
+    if (!input) return;
+    setPaletteItem(input.dataset.paletteItem, input.value);
+  });
+  dialog.querySelector("#palette-body").addEventListener("click", (event) => {
+    const reset = event.target.closest?.("[data-palette-reset]");
+    if (!reset) return;
+    setPaletteItem(reset.dataset.paletteReset, PALETTE_DEFAULTS[themeMode]?.[reset.dataset.paletteReset]);
+  });
+  paletteDialog = dialog;
+  return dialog;
+}
+
+/** Repaint the palette dialog from the current mode and overrides. */
+function syncPaletteDialog() {
+  if (!paletteDialog?.open) return;
+  const dialog = paletteDialog;
+  const zh = lang === "zh";
+  const modeLabel = { light: zh ? "浅色" : "Light", "page-dark": zh ? "页面深色" : "Page dark", "full-dark": zh ? "全屏深色" : "Full dark" }[themeMode];
+  dialog.querySelector("#palette-title").textContent = zh ? `配色 · ${modeLabel}` : `Palette · ${modeLabel}`;
+  dialog.querySelector("#palette-note").textContent = zh
+    ? "每个主题各存一套配色，这里编辑的是当前主题。界面色立即生效；竞技场与战车色会重绘画面。"
+    : "Each theme keeps its own palette and you are editing the current one. Interface colours apply instantly; arena and tank colours repaint the game.";
+  dialog.querySelector("#palette-reset-mode").textContent = zh ? `恢复${modeLabel}默认` : `Reset ${modeLabel}`;
+  dialog.querySelector("#palette-done").textContent = zh ? "完成" : "Done";
+
+  const body = dialog.querySelector("#palette-body");
+  const rows = [];
+  for (const group of PALETTE_GROUPS) {
+    const items = PALETTE_ITEMS.filter(item => item.group === group.id);
+    if (!items.length) continue;
+    rows.push(`<section class="palette-group"><h3>${group.zh && zh ? group.zh : group.en}<em>${group.hint ?? ""}</em></h3><div class="palette-rows">`);
+    for (const item of items) {
+      const value = resolveColour(themeMode, item.id, paletteCustom) ?? "#000000";
+      const custom = isCustomised(themeMode, item.id, paletteCustom);
+      rows.push(`<label class="palette-row${custom ? " is-custom" : ""}">
+        <input type="color" value="${value}" data-palette-item="${item.id}" aria-label="${item.zh && zh ? item.zh : item.en}">
+        <span class="palette-name">${item.zh && zh ? item.zh : item.en}</span>
+        <code class="palette-hex">${value.toUpperCase()}</code>
+        <button type="button" class="palette-reset" data-palette-reset="${item.id}"${custom ? "" : " disabled"} aria-label="${zh ? "恢复默认" : "Reset"}">↺</button>
+      </label>`);
+    }
+    rows.push("</div></section>");
+  }
+  body.innerHTML = rows.join("");
+}
+
+function openPaletteDialog() {
+  const dialog = buildPaletteDialog();
+  syncPaletteDialog();
+  if (!dialog.open) dialog.showModal();
+}
+
+let themeFallbackTimer = 0;
+let themeRepaintHook = null;
+
 const bootOverlay = document.getElementById("boot-overlay");
 const bootText = document.getElementById("boot-text");
 const bootFill = document.getElementById("boot-fill");
@@ -706,7 +940,9 @@ function drawAssistGhosts(ctx, buf, ox, oy, _worldW, _worldH, ghosts) {
       const hullR = Math.max(10, spriteScale * C.TANK_BASE_HEIGHT * 0.5);
       const barrelLen = Math.max(11, spriteScale * -C.TANK_SHAPE_BARREL_TIP_Y);
       const mask = ghost.intent ?? 0;
-      const actionColor = ghost.seat === 0 ? "#c8232e" : "#17191c";
+      const actionColor = ghost.red === undefined
+        ? (ghost.seat === 0 ? "#c8232e" : "#17191c")
+        : (ghost.red ? "#c8232e" : "#17191c");
 
       // Always compute the exact 1-step predicted pose directly from the live tank on screen
       // via Rust's wall-aware predictor so diverged continuous-rollout poses never teleport far away.
@@ -1027,6 +1263,9 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
   const zh = lang === "zh";
   const labelList = missing.map(id => CONTROLLER_NAMES[id] ?? id).join(" / ");
   const handleProgress = (info) => {
+    // Publish to the model library and the toolbar pill regardless of how this
+    // particular caller chose to present the load.
+    if (info?.id) setModelProgress(info.id, info);
     onProgress?.(info);
     if (showLoader) {
       const formatted = formatModelProgress(info);
@@ -1046,12 +1285,47 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
       progress: null,
     });
   }
+  for (const id of missing) {
+    modelLoadingCounts.set(id, (modelLoadingCounts.get(id) ?? 0) + 1);
+    modelLoadingIds.add(id);
+  }
+  refreshOpenModelDialog();
   try {
     await Promise.all(missing.map(id => ensurePolicyLoaded(policies, id, { onProgress: handleProgress, signal })));
     if (!signal?.aborted) await refreshTasIdentity();
   } finally {
+    for (const id of missing) {
+      const next = (modelLoadingCounts.get(id) ?? 1) - 1;
+      if (next <= 0) {
+        modelLoadingCounts.delete(id);
+        modelLoadingIds.delete(id);
+        setModelProgress(id, null);
+      } else {
+        modelLoadingCounts.set(id, next);
+      }
+    }
     if (showLoader) hideStageLoader();
+    refreshOpenModelDialog();
+    syncModelLoadPill();
   }
+}
+
+/** Start loading models without blocking whoever asked. The caller keeps
+ *  working with whatever is already in memory; the UI is refreshed when the
+ *  weights land. Repeated requests for the same model share one download. */
+function preloadControllersInBackground(ids) {
+  const pending = [...new Set(ids ?? [])].filter(id => id && isPolicyController(id) && !policies.has(id));
+  if (!pending.length) return Promise.resolve();
+  syncModelLoadPill();
+  return ensureControllersReady(pending, { showLoader: false }).then(() => {
+    // Adopt the freshly loaded models without disturbing the running match or
+    // the timeline: only the pickers and the assist worker need to know.
+    refreshWatchPickers();
+    tasUI?.refreshAutoLoadSection?.();
+    wakeTasIntents?.();
+  }).catch((error) => {
+    console.warn("后台模型加载失败 / Background model load failed", error);
+  });
 }
 
 async function ensureProjectControllersReady(project, options = {}) {
@@ -1073,6 +1347,111 @@ let modelConfirmDialog = null;
 let modelDialogTab = "all"; // 'all' | 'builtin' | 'imported'
 let matchNeedsModelReload = false;
 const modelLoadingIds = new Set();
+const modelLoadingCounts = new Map();
+/** Per-model progress of the load currently in flight, and its subscribers.
+ *  The dialog renders whole cards, so progress must update the existing nodes
+ *  in place instead of rebuilding the list on every byte. */
+const modelProgress = new Map();
+const modelProgressListeners = new Set();
+
+function setModelProgress(id, info) {
+  if (!id) return;
+  if (!info) modelProgress.delete(id);
+  else modelProgress.set(id, { id, at: Date.now(), ...info });
+  for (const listener of modelProgressListeners) {
+    try { listener(id, modelProgress.get(id) ?? null); } catch (error) { console.error(error); }
+  }
+  // Repaint the open library's bars in place, then the toolbar pill. Neither
+  // rebuilds the dialog, so a download never restarts the card animations.
+  refreshModelProgressBars();
+  syncModelLoadPill();
+}
+
+function getModelProgress(id) { return modelProgress.get(id) ?? null; }
+
+function onModelProgress(listener) {
+  modelProgressListeners.add(listener);
+  return () => modelProgressListeners.delete(listener);
+}
+
+/** Normalized 0..1 ratio of a model's download, or null when indeterminate. */
+function modelProgressRatio(id) {
+  const info = getModelProgress(id);
+  if (!info) return null;
+  if (info.stage === 'compile') return 0.96;
+  if (info.total > 0) return Math.min(0.94, info.loaded / info.total);
+  return null;
+}
+
+function refreshOpenModelDialog() {
+  if (modelDialog?.open) renderModelDialog();
+}
+
+/** Write one loading card's progress bar in place. Rebuilding the whole list on
+ *  every download chunk would restart each card's entry animation. */
+function updateCardProgress(row, id) {
+  const track = row?.querySelector?.('.model-card-progress');
+  if (!track) return;
+  const fill = track.querySelector('.model-card-progress-fill');
+  const info = getModelProgress(id);
+  const ratio = modelProgressRatio(id);
+  const zh = lang === "zh";
+  if (ratio === null) {
+    track.dataset.indeterminate = "1";
+    track.removeAttribute('aria-valuenow');
+    if (fill) fill.style.width = '38%';
+    track.setAttribute('aria-label', zh ? '加载进度未知' : 'Loading progress unknown');
+  } else {
+    track.dataset.indeterminate = "0";
+    const pct = Math.max(2, Math.min(100, Math.round(ratio * 100)));
+    track.setAttribute('aria-valuenow', String(pct));
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    if (fill) fill.style.width = `${pct}%`;
+    track.setAttribute('aria-label', zh ? `加载进度 ${pct}%` : `Loading progress ${pct}%`);
+  }
+  const label = row.querySelector('.model-card-meta');
+  if (label && info?.total > 0) {
+    const mb = (loaded, total) => `${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`;
+    const suffix = ` · ${mb(info.loaded, info.total)}`;
+    // Keep the metadata text intact; only the progress suffix is volatile.
+    const base = row.dataset.cardMeta ?? label.textContent.replace(/\s·\s[\d.]+ \/ [\d.]+ MB$/, '');
+    row.dataset.cardMeta = base;
+    label.textContent = base + suffix;
+  } else if (label && row.dataset.cardMeta) {
+    label.textContent = row.dataset.cardMeta;
+  }
+}
+
+/** Repaint progress for the cards currently in the open dialog. */
+function refreshModelProgressBars() {
+  const list = modelDialog?.querySelector?.('#model-list');
+  if (!list) return;
+  for (const row of list.querySelectorAll?.('[data-model-progress]') ?? []) {
+    updateCardProgress(row, row.dataset.modelCard);
+  }
+}
+function syncModelLoadPill() {
+  if (!modelLoadPill) return;
+  const loading = AI_CONTROLLERS.filter((spec) => isModelLoading(spec));
+  if (!loading.length) {
+    if (!modelLoadPill.hidden) modelLoadPill.hidden = true;
+    return;
+  }
+  const zh = lang === "zh";
+  // Show the model that is furthest behind so the bar never jumps backwards.
+  const ratios = loading.map((spec) => modelProgressRatio(spec.id));
+  const known = ratios.filter((value) => value !== null);
+  const ratio = known.length ? Math.min(...known) : null;
+  if (modelLoadPill.hidden) modelLoadPill.hidden = false;
+  modelLoadPill.dataset.indeterminate = ratio === null ? "1" : "0";
+  if (modelLoadPillFill) modelLoadPillFill.style.width = ratio === null ? "38%" : `${Math.max(4, Math.round(ratio * 100))}%`;
+  const text = zh
+    ? (loading.length === 1 ? `后台加载 ${loading[0].name}` : `后台加载 ${loading.length} 个模型`)
+    : (loading.length === 1 ? `Loading ${loading[0].name}` : `Loading ${loading.length} models`);
+  if (modelLoadPillText && modelLoadPillText.textContent !== text) modelLoadPillText.textContent = text;
+  modelLoadPill.title = zh ? "模型在后台加载，可继续编辑时间线" : "Models load in the background; keep editing the timeline";
+}
 
 function loadAutoLoadModels() {
   try {
@@ -1125,9 +1504,19 @@ function resetAutoLoadModels() {
   if (modelDialog?.open) renderModelDialog();
 }
 
+function isModelLoading(specOrId) {
+  const spec = typeof specOrId === "string" ? controllerSpec(specOrId) : specOrId;
+  if (!spec || spec.kind === "engine") return false;
+  // A resolved V7 promise stays cached, so "loading" must mean the runtime is
+  // not there yet — otherwise V7.1 would report loading forever.
+  if (spec.kind === "v7") return (!v7Runtime && !!v7RuntimePromise && !v7RuntimeFailed) || modelLoadingIds.has(spec.id);
+  return modelLoadingIds.has(spec.id) || tasWorkerPendingModels.has(spec.id);
+}
+
 function isModelLoaded(specOrId) {
   const spec = typeof specOrId === "string" ? controllerSpec(specOrId) : specOrId;
   if (!spec || spec.kind === "engine") return false;
+  if (isModelLoading(spec)) return false;
   if (spec.kind === "v7") return !!v7Runtime;
   return policies.has(spec.id) || tasWorkerInitedModels.has(spec.id);
 }
@@ -1270,12 +1659,16 @@ async function unloadModelRuntime(spec) {
   if (tasAdvisoryActiveJob && removedSet.has(tasAdvisoryActiveJob.source)) {
     cancelTasAdvisoryWorker();
   }
-  const workerRemoved = [...removedSet].filter((id) => tasWorkerInitedModels.delete(id));
+  const workerRemoved = [...removedSet].filter((id) => {
+    const a = tasWorkerInitedModels.delete(id);
+    const b = tasWorkerPendingModels.delete(id);
+    return a || b;
+  });
   if (tasAdvisoryWorker) {
     if (workerRemoved.length) {
       try { tasAdvisoryWorker.postMessage({ type: "unload", sources: workerRemoved }); } catch {}
     }
-    if (tasWorkerInitedModels.size === 0 && !watchEvalEnabled && !tasAdvisoryActiveJob) {
+    if (tasWorkerInitedModels.size === 0 && tasWorkerPendingModels.size === 0 && !watchEvalEnabled && !tasAdvisoryActiveJob) {
       tasAdvisoryWorker.terminate();
       tasAdvisoryWorker = null;
     }
@@ -1361,8 +1754,8 @@ function modelAutoLoadChip(spec) {
 function modelLoadButton(spec, dialog) {
   if (spec.kind === "engine") return null;
   const zh = lang === "zh";
-  const loaded = isModelLoaded(spec);
-  const loading = modelLoadingIds.has(spec.id);
+  const loading = isModelLoading(spec);
+  const loaded = !loading && isModelLoaded(spec);
   const button = document.createElement("button");
   button.type = "button";
   button.className = `model-toggle-btn${loaded ? " is-loaded" : ""}${loading ? " is-loading" : ""}`;
@@ -1558,6 +1951,7 @@ function renderModelDialog() {
   const totalCount = builtinsData.length + importedModels.length;
   const loadableSpecs = AI_CONTROLLERS.filter((spec) => spec.kind !== "engine");
   const loadedCount = loadableSpecs.filter((spec) => isModelLoaded(spec)).length;
+  const loadingCount = loadableSpecs.filter((spec) => isModelLoading(spec)).length;
   const autoCount = loadableSpecs.filter((spec) => isAutoLoadModel(spec.id)).length;
 
   dialog.querySelector("#model-title").textContent = s.modelTitle;
@@ -1572,9 +1966,12 @@ function renderModelDialog() {
 
   const summaryPill = dialog.querySelector("#model-summary-pill");
   if (summaryPill) {
+    const loadingPart = loadingCount
+      ? (zh ? ` · 加载中 ${loadingCount}` : ` · Loading ${loadingCount}`)
+      : "";
     summaryPill.textContent = zh
-      ? `已加载 ${loadedCount} / ${loadableSpecs.length} · 启动默认加载 ${autoCount} 个${isDefaultAutoLoadSet() ? "（源仓库默认）" : ""}`
-      : `Loaded ${loadedCount}/${loadableSpecs.length} · Startup auto-load ${autoCount}${isDefaultAutoLoadSet() ? " (Upstream default)" : ""}`;
+      ? `已加载 ${loadedCount} / ${loadableSpecs.length}${loadingPart} · 启动默认加载 ${autoCount} 个${isDefaultAutoLoadSet() ? "（源仓库默认）" : ""}`
+      : `Loaded ${loadedCount}/${loadableSpecs.length}${loadingPart} · Startup auto-load ${autoCount}${isDefaultAutoLoadSet() ? " (Upstream default)" : ""}`;
   }
   const resetAutoBtn = dialog.querySelector("#model-reset-autoload");
   if (resetAutoBtn) {
@@ -1605,9 +2002,10 @@ function renderModelDialog() {
   dialog.querySelector("#model-builtin-title").textContent = `${s.modelBuiltinTitle} (${builtinsData.length})`;
 
   const makeCard = (spec, metaText, extraAction = null) => {
-    const loaded = isModelLoaded(spec);
+    const loading = isModelLoading(spec);
+    const loaded = !loading && isModelLoaded(spec);
     const row = document.createElement("li");
-    row.className = `model-card${loaded ? " is-loaded" : ""}${spec.kind === "engine" ? " is-engine" : ""}`;
+    row.className = `model-card${loaded ? " is-loaded" : ""}${loading ? " is-loading" : ""}${spec.kind === "engine" ? " is-engine" : ""}`;
     row.dataset.modelCard = spec.id;
     const info = document.createElement("div");
     info.className = "model-card-info";
@@ -1624,8 +2022,8 @@ function renderModelDialog() {
     }
     if (spec.kind !== "engine") {
       const stateDot = document.createElement("em");
-      stateDot.className = `model-tag model-state-tag${loaded ? " is-loaded" : ""}`;
-      stateDot.textContent = loaded ? (zh ? "已加载" : "Loaded") : (zh ? "未加载" : "Unloaded");
+      stateDot.className = `model-tag model-state-tag${loading ? " is-loading" : loaded ? " is-loaded" : ""}`;
+      stateDot.textContent = loading ? (zh ? "加载中…" : "Loading…") : loaded ? (zh ? "已加载" : "Loaded") : (zh ? "未加载" : "Unloaded");
       titleRow.append(stateDot);
     }
     const meta = document.createElement("span");
@@ -1641,6 +2039,19 @@ function renderModelDialog() {
     if (loadBtn) actions.append(loadBtn);
     if (extraAction) actions.append(extraAction);
     if (actions.childElementCount) row.append(actions);
+    // A loading card carries its own progress bar along the bottom edge, so the
+    // library answers "how far along is it?" without a separate overlay.
+    if (loading && spec.kind !== "engine") {
+      const track = document.createElement("span");
+      track.className = "model-card-progress";
+      track.setAttribute("role", "progressbar");
+      const fill = document.createElement("i");
+      fill.className = "model-card-progress-fill";
+      track.append(fill);
+      row.append(track);
+      row.dataset.modelProgress = "1";
+      updateCardProgress(row, spec.id);
+    }
     return row;
   };
 
@@ -1828,6 +2239,7 @@ let recordStartManual = false;
 let recordClockSecond = -1;
 let recordNoticeState = null;
 let pendingTasProjectId = null;
+let tasStartupLoading = false;
 let autoRecord = false;
 try { autoRecord = localStorage.getItem(autoRecordKey) === '1'; } catch { /* Default off. */ }
 
@@ -1836,7 +2248,12 @@ function rememberTasProject(id) {
 }
 
 function currentTasProject() {
-  return { ...tasProject, title: tasProject.title || (lang === 'zh' ? '未命名工程' : 'Untitled project') };
+  return {
+    ...tasProject,
+    title: tasProject.title || (tasStartupLoading
+      ? (lang === 'zh' ? '正在加载工程…' : 'Loading project…')
+      : (lang === 'zh' ? '未命名工程' : 'Untitled project')),
+  };
 }
 
 function saveTasProject(title) {
@@ -1928,6 +2345,7 @@ async function loadTasProject(id, options = {}) {
     onProjects,
   });
 
+  let loadedOk = false;
   try {
     const { project, actionCache: diskActionCache, ...metadata } = await tasProjects.open(id);
     throwIfSeekCancelled(signal);
@@ -2038,15 +2456,21 @@ async function loadTasProject(id, options = {}) {
       };
       setTimeout(() => tryBackfill(), 100);
     }
+    loadedOk = true;
   } finally {
     externalSignal?.removeEventListener?.("abort", forwardAbort);
     if (tasLoadController === controller) tasLoadController = prevController;
-    hideStageLoader();
+    if (!options.keepLoaderOnSuccess || !loadedOk) hideStageLoader();
   }
 }
 
 async function initializeTasProject() {
+  tasStartupLoading = true;
+  tasUI.beginStartupViewportRestore();
   tasUI.busy = true;
+  let loadedSavedProject = false;
+  let keepRecoveryLoader = false;
+  const zh = lang === 'zh';
   try {
     await tasUI.create();
     // Paint the initial blank arena without resetting advisory state a second time.
@@ -2055,16 +2479,81 @@ async function initializeTasProject() {
     tasPaintDirty = false;
     tasUI.refresh();
 
-    const { projects } = await tasProjects.list();
     const requested = pendingTasProjectId;
     pendingTasProjectId = null;
-    let lastId;
-    try { lastId = localStorage.getItem(tasProjectKey); } catch { /* Use the latest project. */ }
-    const available = projects.filter(project => !project.error);
-    const last = (requested && available.find(project => project.id === requested))
-      ?? available.find(project => project.id === lastId) ?? available[0];
+    let lastId = '';
+    try { lastId = localStorage.getItem(tasProjectKey) || ''; } catch { /* Use the latest project. */ }
+    const preferredId = requested || lastId;
+
+    let listing = await tasProjects.list();
+    if (preferredId && listing.mode !== 'disk' && !listing.projects.some(project => !project.error && project.id === preferredId)) {
+      // Transient disk hiccup during rapid reload: retry listing once before falling back.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      try { listing = await tasProjects.list(); } catch { /* keep earlier listing */ }
+    }
+    const available = listing.projects.filter(project => !project.error);
+    let last = (requested && available.find(project => project.id === requested))
+      ?? available.find(project => project.id === lastId) ?? available[0] ?? null;
+    if (!last && preferredId && listing.mode !== 'disk') {
+      last = { id: preferredId, title: '' };
+    }
     if (last) {
-      await loadTasProject(last.id, { title: last.title });
+      let lastLoadError = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 220));
+          await loadTasProject(last.id, { title: last.title, keepLoaderOnSuccess: true });
+          loadedSavedProject = true;
+          lastLoadError = null;
+          break;
+        } catch (err) {
+          lastLoadError = err;
+          if (err?.name === 'AbortError' || attempt === 1) break;
+        }
+      }
+      if (lastLoadError) {
+        if (lastLoadError?.name === 'AbortError') throw lastLoadError;
+        console.error('Could not open the saved TAS project after retry', lastLoadError);
+        const label = last.title ? (zh ? `「${last.title}」` : `“${last.title}”`) : (zh ? '上次工程' : 'saved project');
+        tasUI.status(lastLoadError.message ?? String(lastLoadError), true);
+        keepRecoveryLoader = true;
+        showStageLoader({
+          title: zh ? `未能载入${label}` : `Could not load ${label}`,
+          detail: lastLoadError.message ?? String(lastLoadError),
+          hint: zh ? '可能是连续刷新导致的临时连接中断，可重试加载或切换其他工程。' : 'A rapid reload may have interrupted loading. Retry or choose another project.',
+          progress: 0,
+          projectsLabel: zh ? '重试加载' : 'Retry',
+          onProjects: () => {
+            if (tasUI.busy) return;
+            hideStageLoader();
+            tasUI.busy = true;
+            tasStartupLoading = true;
+            loadTasProject(last.id, { title: last.title, keepLoaderOnSuccess: true })
+              .then(() => {
+                tasUI.setSession(tasSession);
+                draw(renderBuffer(), activeTankColors(), null, 1, null, renderer, null, null);
+                updateScoreboard();
+                tasPaintDirty = false;
+                tasStartupLoading = false;
+                tasUI.busy = false;
+                tasUI.finishStartupViewportRestore({ animateEnter: true });
+                hideStageLoader();
+                if (mode === 'tas') tasUI.focusEditor('timeline');
+              })
+              .catch((retryError) => {
+                tasStartupLoading = false;
+                tasUI.busy = false;
+                tasUI.status(retryError?.message ?? String(retryError), true);
+                tasUI.refresh();
+              });
+          },
+          cancelLabel: zh ? '进入空白工程' : 'Blank project',
+          onCancel: () => {
+            hideStageLoader();
+            tasUI.focusEditor('timeline');
+          },
+        });
+      }
     } else {
       const old = (await tasDrafts.list()).find(review => !review.error &&
         (!review.archive || review.reason?.startsWith('关闭页面前')));
@@ -2073,14 +2562,22 @@ async function initializeTasProject() {
         await ensureProjectControllersReady(record.project, { showLoader: true });
         await tasSession.importProjectAsync(record.project, { actionCache: record.actionCache });
         tasSession.resetHistory();
-        tasProject = { title: lang === 'zh' ? '恢复的工程' : 'Recovered project' };
+        tasProject = { title: zh ? '恢复的工程' : 'Recovered project' };
+        loadedSavedProject = true;
         scheduleTasSave();
       }
     }
     tasUI.setSession(tasSession);
+    if (loadedSavedProject) {
+      // Paint the real loaded arena BEFORE dismissing the frosted stage loader so
+      // the loaded maze emerges smoothly as the loader fades out.
+      draw(renderBuffer(), activeTankColors(), null, 1, null, renderer, null, null);
+      updateScoreboard();
+      tasPaintDirty = false;
+    }
   } catch (error) {
     if (error?.name === 'AbortError') {
-      tasUI.status(lang === 'zh' ? '已取消工程加载，当前为空白工程，可随时打开工程列表。' : 'Project load cancelled. Ready on a blank project.');
+      tasUI.status(zh ? '已取消工程加载，当前为空白工程，可随时打开工程列表。' : 'Project load cancelled. Ready on a blank project.');
     } else {
       console.error('Could not open the saved TAS project', error);
       tasUI.status(error.message, true);
@@ -2088,12 +2585,14 @@ async function initializeTasProject() {
   } finally {
     const openLibrary = tasLoadOpenLibraryAfterAbort;
     tasLoadOpenLibraryAfterAbort = false;
+    tasStartupLoading = false;
     tasUI.busy = false;
-    tasPaintDirty = true;
-    tasUI.refresh();
+    if (!loadedSavedProject) tasPaintDirty = true;
+    tasUI.finishStartupViewportRestore({ animateEnter: loadedSavedProject });
+    if (!keepRecoveryLoader) hideStageLoader();
     if (mode === 'tas') {
       if (openLibrary) tasUI.openProjectDialog?.();
-      else tasUI.focusEditor('timeline');
+      else if (!keepRecoveryLoader) tasUI.focusEditor('timeline');
     }
   }
 }
@@ -2134,7 +2633,12 @@ function startMatchRecording(manual = false) {
   const controllers = play ? [playOpponentSelect.value, 'manual'] : seatController.slice();
   matchRecorder = new MatchRecorder({
     identity: tasIdentity,
-    config: { seed: currentSeed, controllers },
+    config: {
+      seed: currentSeed, controllers,
+      // Play draws the human red and the opponent black; Watch keeps seat 0 red.
+      // Persist the on-screen pairing so TAS opens with the same colours.
+      roles: [0, 1].map(seat => roleForSeat(seat)),
+    },
     meta: play
       ? {
         mode: 'play', controllers, opponent: controllers[0],
@@ -2300,7 +2804,7 @@ function queueTasAutosave() {
   tasDraftTimer = setTimeout(async () => {
     tasDraftTimer = null;
     if (!tasSession) return;
-    if (tasUI.busy || tasSession.busy) { queueTasAutosave(); return; }
+    if (tasUI.busy || tasSession.busy || tasUI.timelineScrolling || tasUI.middleTimelineScrolling) { queueTasAutosave(); return; }
     if (tasSavedGeneration === tasSaveGeneration && !tasUI.unsaved) return;
     const current = tasProject;
     const generation = tasSaveGeneration;
@@ -2346,6 +2850,9 @@ const intentStatefulRuntime = new StatefulControllers(controller => policyForCon
 const watchEvalTitle = document.getElementById("watch-eval-title");
 const watchEvalSource = document.getElementById("watch-eval-source");
 const watchEvalModelSelect = document.getElementById("watch-eval-model");
+const watchEvalModelPicker = watchEvalModelSelect?.closest("[data-theme-picker]");
+const watchEvalModelLabel = document.getElementById("watch-eval-model-label");
+const watchEvalModelMenu = document.getElementById("watch-eval-model-menu");
 const watchEvalToggleBtn = document.getElementById("watch-eval-toggle");
 const watchEvalRed = document.getElementById("watch-eval-red");
 const watchEvalDraw = document.getElementById("watch-eval-draw");
@@ -2382,7 +2889,13 @@ function syncWatchEvalModelPicker() {
     watchEvalModel = models.find((m) => m.id === "t05")?.id ?? models[0]?.id ?? "t05";
   }
   const sig = models.map((m) => `${m.id}:${m.name}`).join("|");
-  if (watchEvalModelSelect.dataset.sig !== sig) {
+  const disabled = !watchEvalEnabled || !models.length;
+  const label = lang === "zh" ? "评估 AI" : "Evaluation model";
+  const choicesChanged = watchEvalModelSelect.dataset.sig !== sig;
+  const needsSync = choicesChanged || watchEvalModelSelect.value !== watchEvalModel
+    || watchEvalModelSelect.disabled !== disabled || watchEvalModelLabel.textContent !== label;
+  if (!needsSync) return;
+  if (choicesChanged) {
     watchEvalModelSelect.dataset.sig = sig;
     watchEvalModelSelect.replaceChildren(...models.map((m) => {
       const opt = document.createElement("option");
@@ -2390,9 +2903,19 @@ function syncWatchEvalModelPicker() {
       opt.textContent = m.name;
       return opt;
     }));
+    watchEvalModelMenu.replaceChildren(...models.map((m) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.setAttribute("role", "option");
+      option.dataset.value = m.id;
+      option.textContent = m.name;
+      return option;
+    }));
   }
   if (watchEvalModelSelect.value !== watchEvalModel) watchEvalModelSelect.value = watchEvalModel;
-  watchEvalModelSelect.disabled = !watchEvalEnabled || !models.length;
+  watchEvalModelSelect.disabled = disabled;
+  watchEvalModelLabel.textContent = label;
+  syncPickers(watchEvalModelPicker);
 }
 
 function extractWatchFrame(buf, frameIdx, executedAction = -1) {
@@ -2647,7 +3170,7 @@ function controllerForSeat(seat) {
 }
 
 function activeTankColors() {
-  return [0, 1].map((seat) => ROLE_COLORS[roleForSeat(seat)]);
+  return [0, 1].map((seat) => themedRoleColor(roleForSeat(seat)));
 }
 
 function seatDisplayName(seat) {
@@ -2699,35 +3222,32 @@ function openingDelayApplies() {
 function ensureV7Runtime() {
   if (v7Runtime) return Promise.resolve(v7Runtime);
   if (v7RuntimeFailed) return Promise.resolve(null);
-  v7RuntimePromise ??= loadV7Runtime().then(
+  v7RuntimePromise ??= loadV7Runtime((info) => setModelProgress('v71', { id: 'v71', name: 'V7.1 (9.25B)', ...info })).then(
     (loaded) => {
       v7Runtime = loaded;
+      setModelProgress('v71', null);
+      syncModelLoadPill();
       return loaded;
     },
     (error) => {
       // 缺少 V7 运行时也不能拖垮整个页面：撤掉该选项即可。
       console.warn("V7.1 运行时加载失败", error);
       v7RuntimeFailed = true;
+      setModelProgress('v71', null);
       unregisterAiController("v71");
       refreshWatchPickers();
+      syncModelLoadPill();
       return null;
     },
   );
+  syncModelLoadPill();
   return v7RuntimePromise;
 }
 
 function newGame() {
   if (mode === "tas") { tasUI.create(); return; }
   matchNeedsModelReload = false;
-  finalizeMatchRecording();
   const seed = (Math.random() * 0xffffffff) >>> 0;
-  currentSeed = seed;
-  matchSeed = seed;
-  if (handle !== null) (handleEngine ?? wasm).kf_free(handle);
-
-  syncPlayOpponentControls();
-  hybridQueues = {};
-  fableRuntime.reset();
   const controllers = mode === "play"
     ? [playOpponentSelect.value, null]
     : controllerSelects.map((select) => select.value);
@@ -2735,37 +3255,50 @@ function newGame() {
   if (missingPolicies.length) {
     const waitingMode = mode;
     const waitingControllers = controllers.slice();
-    wasm = tasWasm;
-    handleEngine = tasWasm;
-    v7Seats = [];
-    handle = wasm.kf_new(seed, 0);
-    hybridSeats = [];
-    roundFrames = 0;
-    previousRenderState = captureRenderState(renderBuffer());
-    currentRound = renderBuffer()[9];
-    frozen = false;
-    syncTeamColors();
-    ensureControllersReady(missingPolicies, { showLoader: true }).then(() => {
+    // Keep the current match playable while the new opponent's weights arrive:
+    // no stage overlay, so the user can keep watching/playing with whatever is
+    // already in memory and the new game starts by itself once the load lands.
+    // The very first game still needs *some* world to draw, so build an empty
+    // arena when there is no handle to keep.
+    if (handle === null && tasWasm) {
+      wasm = tasWasm;
+      handleEngine = tasWasm;
+      v7Seats = [];
+      handle = wasm.kf_new(seed, 0);
+      seatController = controllers;
+      hybridSeats = [];
+      roundFrames = 0;
+      previousRenderState = captureRenderState(renderBuffer());
+      currentRound = renderBuffer()[9];
+      frozen = false;
+      syncTeamColors();
+      updateScoreboard();
+    }
+    preloadControllersInBackground(missingPolicies).then(() => {
       if (mode !== waitingMode) return;
       const current = mode === "play"
         ? [playOpponentSelect.value, null]
         : controllerSelects.map((select) => select.value);
       if (current[0] === waitingControllers[0] && current[1] === waitingControllers[1]) newGame();
-    }).catch((error) => console.error("Model lazy-load failed", error));
+    });
     return;
   }
+  finalizeMatchRecording();
+  currentSeed = seed;
+  matchSeed = seed;
+  if (handle !== null) (handleEngine ?? wasm).kf_free(handle);
+
+  syncPlayOpponentControls();
+  hybridQueues = {};
+  fableRuntime.reset();
   const needsV7 = controllers.some((controller) => controller && isV7Controller(controller));
   if (needsV7 && !v7Runtime && !v7RuntimeFailed) {
     const waitingMode = mode;
     const waitingControllers = controllers.slice();
-    showStageLoader({
-      title: lang === "zh" ? "正在载入 V7.1 (9.25B)" : "Loading V7.1 (9.25B)",
-      detail: lang === "zh" ? "正在读取独立搜索引擎与 25.7 MB 权重…" : "Loading V7.1 engine and 25.7 MB weights…",
-      hint: lang === "zh" ? "载入期间可随时切换其他对手或模式。" : "You can switch opponent or mode anytime while loading.",
-      progress: null,
-    });
+    // V7.1 runs on its own runtime and cannot be swapped into a live match, so
+    // this one still has to replace the arena — but it announces itself in the
+    // toolbar pill too, and can be cancelled by switching opponent or mode.
     ensureV7Runtime().then((loaded) => {
-      hideStageLoader();
       if (mode !== waitingMode) return;
       const current = mode === "play"
         ? [playOpponentSelect.value, null]
@@ -2858,8 +3391,8 @@ function setMode(next) {
     }
   }
   if (next === mode && handle !== null) return;
-  // Suppress transitions across mode containers & mode pills so the active pill
-  // and target canvas paint atomically in a single frame with zero flash or lag.
+  // Swap mode containers and active state atomically, independently of
+  // pointer hover/press feedback on the three mode buttons.
   document.documentElement.classList.add("mode-switching");
   requestAnimationFrame(() => document.documentElement.classList.remove("mode-switching"));
 
@@ -2974,7 +3507,6 @@ function toggleInstantTurn() {
   instantTurn = !instantTurn;
   try { localStorage.setItem(INSTANT_TURN_STORAGE_KEY, instantTurn ? "1" : "0"); } catch { /* optional */ }
   syncInstantTurnButton();
-  instantTurnButton.blur();
 }
 
 function updateScoreboard() {
@@ -3203,6 +3735,9 @@ let last = performance.now();
 let accumulator = 0;
 let tasMapConfig = null;
 let tasPaintDirty = true;
+// The theme switch needs the arena repainted; installing the hook here keeps the
+// theme code from touching this binding before it is initialised.
+themeRepaintHook = () => { tasPaintDirty = true; };
 let tasWarmScheduled = false;
 let tasWarmDone = false;
 let tasLastInteraction = -Infinity;
@@ -3210,19 +3745,25 @@ let tasWarmAfter = 0;
 
 function canWarmTasCache() {
   return mode === "tas" && paused && !document.hidden && tasSession && !tasSession.busy &&
-    !tasUI.busy && !tasUI.recording && !tasUI.recordingPending && !tasUI.frameChord &&
+    !tasUI.busy && !tasUI.recording && !tasUI.recordingPending && !tasUI.frameChord && !tasUI.stepHoldPressed && !tasUI.middleTimelineScrolling && !tasUI.timelineScrolling && !tasUI.timelineDrawerAnimating &&
     !tasUI.globalPreview && !tasUI.dialogOpen && !document.getElementById("tas-library")?.open;
+}
+
+function tasHasHeavyObserverController() {
+  const ctrls = tasSession?.controllersAt?.() ?? tasSession?.config?.controllers ?? [];
+  return ctrls.some(id => isObserverController(id));
 }
 
 function scheduleTasWarmCache() {
   if (tasWarmScheduled || tasWarmDone || !canWarmTasCache()) return;
   const now = performance.now();
-  if (now < tasWarmAfter || now - tasLastInteraction < 150) return;
+  const quietMs = tasHasHeavyObserverController() ? 700 : 150;
+  if (now < tasWarmAfter || now - tasLastInteraction < quietMs) return;
   tasWarmScheduled = true;
   const prepare = deadline => {
     tasWarmScheduled = false;
     const start = performance.now();
-    if (!canWarmTasCache() || start - tasLastInteraction < 150 || tasWarmDone) return;
+    if (!canWarmTasCache() || start - tasLastInteraction < quietMs || tasWarmDone) return;
     const budgetMs = Math.min(4, deadline ? deadline.timeRemaining() - 1 : 2);
     if (budgetMs < 1) return;
     try {
@@ -3239,8 +3780,9 @@ function scheduleTasWarmCache() {
       console.warn("TAS background cache stopped", error);
     }
     const finished = performance.now();
-    // Leave room for interaction even if one AI decision ran over the slice.
-    tasWarmAfter = finished + Math.max(8, (finished - start) * 2);
+    // Leave generous room for interaction when heavy observer inference runs over the slice.
+    const elapsed = finished - start;
+    tasWarmAfter = finished + (elapsed > 20 ? Math.max(40, elapsed * 3) : Math.max(8, elapsed * 2));
   };
   if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(prepare);
   else setTimeout(prepare, 0);
@@ -3255,6 +3797,7 @@ const tasIntentCache = typeof IntentCache === "function" ? new IntentCache() : n
 let tasAdvisoryWorker = null;
 let tasAdvisoryWorkerBroken = false;
 const tasWorkerInitedModels = new Set();
+const tasWorkerPendingModels = new Set();
 let tasAdvisoryJobId = 0;
 let tasAdvisoryActiveJob = null; // { jobId, mapId, mapKey, seat, source, cursor }
 let tasAdvisoryExtracted = null; // { session, mapId, mapKey, data }
@@ -3295,23 +3838,42 @@ function tasWorkerSkipSources() {
   return set;
 }
 
-function scheduleAdvisoryUiRefresh() {
+function scheduleAdvisoryUiRefresh(immediate = false) {
+  if (immediate && tasAdvisoryRefreshRaf) {
+    clearTimeout(tasAdvisoryRefreshRaf);
+    tasAdvisoryRefreshRaf = 0;
+  }
   if (tasAdvisoryRefreshRaf) return;
   const now = performance.now();
-  const quietAt = tasLastInteraction + 180;
-  const delay = Math.max(0, Math.max(tasAdvisoryRefreshAfter, quietAt) - now);
+  const quietAt = immediate
+    ? (tasUI?.timelineDrawerQuietUntil ?? 0)
+    : Math.max(tasLastInteraction + 140, tasUI?.timelineDrawerQuietUntil ?? 0);
+  const delay = immediate
+    ? Math.max(0, quietAt - now)
+    : Math.max(0, Math.max(tasAdvisoryRefreshAfter, quietAt) - now);
   tasAdvisoryRefreshRaf = setTimeout(() => {
     tasAdvisoryRefreshRaf = 0;
     const t = performance.now();
-    if (t - tasLastInteraction < 180) {
-      scheduleAdvisoryUiRefresh();
+    if ((!immediate && t - tasLastInteraction < 140) || tasUI?.timelineDrawerAnimating ||
+        tasUI?.timelineScrolling || tasUI?.middleTimelineScrolling) {
+      scheduleAdvisoryUiRefresh(false);
       return;
     }
     if (mode === "tas" && tasUI && !tasUI.busy) {
-      tasAdvisoryRefreshAfter = t + 160;
+      tasAdvisoryRefreshAfter = t + (immediate ? 60 : 180);
       tasUI.refreshAssist();
     }
   }, delay);
+}
+
+function releaseIdleAdvisoryWorker() {
+  if (!tasAdvisoryWorker) return;
+  if (mode === "watch" && watchEvalEnabled) return;
+  if (tasWorkerInitedModels.size > 0 || tasWorkerPendingModels.size > 0) return;
+  cancelTasAdvisoryWorker();
+  try { tasAdvisoryWorker.terminate(); } catch {}
+  tasAdvisoryWorker = null;
+  tasAdvisoryExtracted = null;
 }
 
 function cancelTasAdvisoryWorker() {
@@ -3330,6 +3892,7 @@ function ensureWorkerModelInit(worker, source) {
     tasWorkerInitedModels.add(source);
     return true;
   }
+  if (tasWorkerPendingModels.has(source)) return true;
   const urls = observerAssetUrls(source);
   if (urls && typeof location !== "undefined" && location.protocol !== "file:") {
     worker.postMessage({
@@ -3341,7 +3904,8 @@ function ensureWorkerModelInit(worker, source) {
       matrix: !!urls.matrix,
       label: urls.label ?? CONTROLLER_NAMES[source] ?? source,
     });
-    tasWorkerInitedModels.add(source);
+    tasWorkerPendingModels.add(source);
+    refreshOpenModelDialog();
     return true;
   }
   if (!policies.has(source)) return false;
@@ -3359,6 +3923,7 @@ function ensureWorkerModelInit(worker, source) {
     label: policy.label ?? CONTROLLER_NAMES[source] ?? source,
   });
   tasWorkerInitedModels.add(source);
+  refreshOpenModelDialog();
   return true;
 }
 
@@ -3366,10 +3931,23 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=ux9-perf-20261203", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261207c", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
+      if (msg.type === "model_ready" && msg.source) {
+        tasWorkerPendingModels.delete(msg.source);
+        tasWorkerInitedModels.add(msg.source);
+        refreshOpenModelDialog();
+        tasUI?.refreshAutoLoadSection?.();
+        return;
+      }
+      if (msg.type === "model_error" && msg.source) {
+        tasWorkerPendingModels.delete(msg.source);
+        tasWorkerInitedModels.delete(msg.source);
+        refreshOpenModelDialog();
+        return;
+      }
       if (msg.type === "watch_eval" || msg.type === "watch_ack") {
         if (msg.sessionId !== watchEvalSessionId) return;
         watchEvalBusy = false;
@@ -3386,7 +3964,11 @@ function ensureAdvisoryWorker() {
       if (msg.type === "watch_error") {
         if (msg.sessionId !== watchEvalSessionId) return;
         console.warn("Watch eval worker error", msg.error);
-        if (watchEvalModel) tasWorkerInitedModels.delete(watchEvalModel);
+        if (watchEvalModel) {
+          tasWorkerInitedModels.delete(watchEvalModel);
+          tasWorkerPendingModels.delete(watchEvalModel);
+          refreshOpenModelDialog();
+        }
         watchEvalBusy = false;
         watchEvalError = msg.error || "error";
         updateWatchEvalCard(true);
@@ -3398,10 +3980,15 @@ function ensureAdvisoryWorker() {
         const activeMap = tasSession.maps[tasSession.activeMapIndex];
         if (!activeMap || activeMap.id !== msg.mapId || tasSession.mapCacheKey(tasSession.activeMapIndex) !== msg.mapKey) return;
         let applied = false;
+        let hitCursor = false;
+        const curFrame = tasSession.frame;
         for (const item of msg.items) {
-          if (tasSession.setIntentResult(msg.mapId, msg.seat, item.frame, item.entry, msg.source)) applied = true;
+          if (tasSession.setIntentResult(msg.mapId, msg.seat, item.frame, item.entry, msg.source)) {
+            applied = true;
+            if (item.frame === curFrame) hitCursor = true;
+          }
         }
-        if (applied) scheduleAdvisoryUiRefresh();
+        if (applied) scheduleAdvisoryUiRefresh(hitCursor);
         return;
       }
       if (msg.type === "done") {
@@ -3418,7 +4005,11 @@ function ensureAdvisoryWorker() {
       }
       if (msg.type === "error") {
         const failedSource = msg.source ?? tasAdvisoryActiveJob?.source ?? null;
-        if (failedSource) tasWorkerInitedModels.delete(failedSource);
+        if (failedSource) {
+          tasWorkerInitedModels.delete(failedSource);
+          tasWorkerPendingModels.delete(failedSource);
+          refreshOpenModelDialog();
+        }
         tasAdvisoryActiveJob = null;
         const text = String(msg.error ?? "");
         if (text.includes("(404)") || text.includes("failed to fetch")) {
@@ -3452,8 +4043,21 @@ function ensureAdvisoryWorker() {
 }
 
 function scheduleTasAdvisory() {
-  if (tasAdvisoryScheduled || !canUpdateTasIntents() || !tasSession?.intentEnabled ||
-      performance.now() < tasAdvisoryAfter || performance.now() - tasLastInteraction < 140) return;
+  if (tasAdvisoryScheduled || !canUpdateTasIntents()) return;
+  if (!tasSession?.intentEnabled) {
+    // Assist disabled: immediately free any 200-450MB observer WASM heaps sitting in the worker!
+    if (tasAdvisoryWorker && (tasWorkerInitedModels.size || tasWorkerPendingModels.size)) {
+      const all = [...new Set([...tasWorkerInitedModels, ...tasWorkerPendingModels])];
+      tasWorkerInitedModels.clear();
+      tasWorkerPendingModels.clear();
+      try { tasAdvisoryWorker.postMessage({ type: "unload", sources: all }); } catch {}
+      releaseIdleAdvisoryWorker();
+      refreshOpenModelDialog();
+    }
+    return;
+  }
+  const quietMs = tasAdvisoryExtraction ? 40 : 50;
+  if (performance.now() < tasAdvisoryAfter || performance.now() - tasLastInteraction < quietMs) return;
   tasAdvisoryScheduled = true;
   const run = deadline => {
     tasAdvisoryScheduled = false;
@@ -3466,19 +4070,28 @@ function scheduleTasAdvisory() {
       tasAdvisoryAfter = performance.now() + 1000;
       return;
     }
-    tasAdvisoryAfter = performance.now() + (tasAdvisoryExtraction ? 0 : 80);
+    tasAdvisoryAfter = performance.now() + (tasAdvisoryExtraction ? 0 : 40);
   };
-  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(run, { timeout: 150 });
-  else setTimeout(run, 0);
+  if (tasAdvisoryExtraction) setTimeout(() => run(null), 0);
+  else if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(run, { timeout: 60 });
+  else setTimeout(() => run(null), 0);
 }
 
 function syncTasAdvisoryWorker() {
   if (!tasSession || !tasSession.intentEnabled || !canUpdateTasIntents()) {
     if (tasAdvisoryActiveJob) cancelTasAdvisoryWorker();
+    if (!tasSession?.intentEnabled && tasAdvisoryWorker && (tasWorkerInitedModels.size || tasWorkerPendingModels.size)) {
+      const all = [...new Set([...tasWorkerInitedModels, ...tasWorkerPendingModels])];
+      tasWorkerInitedModels.clear();
+      tasWorkerPendingModels.clear();
+      try { tasAdvisoryWorker.postMessage({ type: "unload", sources: all }); } catch {}
+      releaseIdleAdvisoryWorker();
+      refreshOpenModelDialog();
+    }
     return;
   }
   // Never restart worker jobs or re-extract map frames while the user is actively holding >/< or scrolling.
-  if (performance.now() - tasLastInteraction < 140) return;
+  if (performance.now() - tasLastInteraction < 50) return;
   const mapIndex = tasSession.activeMapIndex;
   const item = tasSession.maps[mapIndex];
   if (!item) return;
@@ -3488,32 +4101,44 @@ function syncTasAdvisoryWorker() {
   const settlement = item.markers.settlement ?? Infinity;
   const limit = Math.min(total, settlement);
   const sources = [0, 1].map(seat => tasSession.resolvedIntentSource(seat, tasSession.frame, mapIndex));
-  // Retain the actively selected models and one recently used evaluator for quick switching.
-  const retired = [...tasWorkerInitedModels].filter(source => !sources.includes(source)).slice(0, -1);
+  // Immediately release any unused 100-450MB observer models instead of pinning a spare copy in RAM!
+  const retired = [...new Set([...tasWorkerInitedModels, ...tasWorkerPendingModels])].filter(source => !sources.includes(source));
   if (retired.length && tasAdvisoryWorker) {
-    for (const source of retired) tasWorkerInitedModels.delete(source);
+    for (const source of retired) {
+      tasWorkerInitedModels.delete(source);
+      tasWorkerPendingModels.delete(source);
+    }
     tasAdvisoryWorker.postMessage({ type: "unload", sources: retired });
+    releaseIdleAdvisoryWorker();
+    refreshOpenModelDialog();
   }
 
-  // First hydrate any cached intents from IndexedDB (works for ALL sources, including Hybrid/T0.5/R2.1!).
+  // First hydrate any cached intents from IndexedDB for both seats in parallel (works for ALL sources!).
+  const hydrateJobs = [];
   for (let seat = 0; seat < 2; seat++) {
     const source = sources[seat];
     if (!source || source === "off") continue;
     const hKey = `${mapKey}:${seat}:${source}`;
     if (tasIntentCache && !tasIntentHydrated.has(hKey) && !tasIntentHydrating.has(hKey)) {
       tasIntentHydrating.add(hKey);
-      tasIntentCache.load(mapKey, seat, source).then((entries) => {
+      hydrateJobs.push(tasIntentCache.load(mapKey, seat, source).then((entries) => {
         tasIntentHydrating.delete(hKey);
         tasIntentHydrated.add(hKey);
-        if (!entries || !tasSession || tasSession.disposed) return;
-        if (tasSession.activeMapIndex !== mapIndex || tasSession.mapCacheKey(mapIndex) !== mapKey) return;
-        if (tasSession.hydrateIntents(mapIndex, seat, source, entries) > 0) {
-          scheduleAdvisoryUiRefresh();
-        }
-        scheduleTasAdvisory();
-      });
-      return; // Allow cached intent data to hydrate before starting a scan.
+        if (!entries || !tasSession || tasSession.disposed) return 0;
+        if (tasSession.activeMapIndex !== mapIndex || tasSession.mapCacheKey(mapIndex) !== mapKey) return 0;
+        return tasSession.hydrateIntents(mapIndex, seat, source, entries);
+      }).catch(() => {
+        tasIntentHydrating.delete(hKey);
+        return 0;
+      }));
     }
+  }
+  if (hydrateJobs.length) {
+    Promise.all(hydrateJobs).then((counts) => {
+      if (counts.some(n => n > 0)) scheduleAdvisoryUiRefresh();
+      scheduleTasAdvisory();
+    });
+    return; // Allow cached intent data to hydrate before starting a scan.
   }
 
   if (!tasWorkerAvailable()) return;
@@ -3569,7 +4194,7 @@ function syncTasAdvisoryWorker() {
     if (task?.session !== tasSession || task?.mapId !== item.id || task?.mapKey !== mapKey) {
       task?.slices.return();
       task = tasAdvisoryExtraction = { session: tasSession, mapId: item.id, mapKey,
-        slices: tasSession.extractMapPublicFrameSlices(mapIndex, lastNeeded) };
+        slices: tasSession.extractMapPublicFrameSlices(mapIndex, lastNeeded, 6) };
     }
     const progress = task.slices.next();
     if (!progress.done) return;
@@ -3618,7 +4243,21 @@ function syncTasAdvisoryWorker() {
 
 function canUpdateTasIntents() {
   return mode === "tas" && paused && !document.hidden && !tasUI.busy && !tasUI.seeking && !tasUI.globalPreview &&
-    !tasUI.recording && !tasUI.recordingPending && !tasSession?.busy;
+    !tasUI.recording && !tasUI.recordingPending && !tasUI.stepHoldPressed && !tasUI.middleTimelineScrolling && !tasUI.timelineScrolling && !tasUI.timelineDrawerAnimating && !tasSession?.busy;
+}
+
+function tasCursorNeedsOnlyFastDirect(skipSources) {
+  if (!tasSession?.intentEnabled) return false;
+  let anyFast = false;
+  const mapIdx = tasSession.activeMapIndex;
+  for (let seat = 0; seat < 2; seat++) {
+    if (tasSession.intentAt(tasSession.frame, seat) !== undefined) continue;
+    const src = tasSession.resolvedIntentSource(seat, tasSession.frame, mapIdx);
+    if (!src || src === "off" || skipSources?.has(src)) continue;
+    if (isStatefulController(src) || src === "fable" || src === "killfield" || src === "laika") return false;
+    anyFast = true;
+  }
+  return anyFast;
 }
 
 function wakeTasIntents() {
@@ -3646,9 +4285,10 @@ function scheduleTasIntents() {
   const needsCursor = tasSession?.hasIntentWork(true, { skipSources });
   const interacting = now - tasLastInteraction < 140;
   if (!needsCursor && (interacting || !tasSession?.hasIntentWork(false, { skipSources }))) return;
+  const fastCursor = needsCursor && paused && tasCursorNeedsOnlyFastDirect(skipSources);
   // While the user is rapidly stepping frames (< 55ms since last input), defer
-  // heavy search AIs briefly so rapid frame switching stays silky-smooth.
-  if (needsCursor && paused && now - tasLastInteraction < 55) {
+  // heavy search AIs briefly; fast pure-JS policies (Hybrid/Anchor) evaluate immediately!
+  if (needsCursor && !fastCursor && paused && now - tasLastInteraction < 55) {
     tasIntentScheduled = true;
     setTimeout(() => {
       tasIntentScheduled = false;
@@ -3707,7 +4347,8 @@ function scheduleTasIntents() {
     const elapsed = finished - start;
     tasIntentAfter = finished + (paused ? Math.max(6, Math.min(40, elapsed)) : Math.max(8, elapsed * 2));
   };
-  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(prepare, { timeout: 80 });
+  if (fastCursor) requestAnimationFrame(() => prepare(null));
+  else if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(prepare, { timeout: 80 });
   else setTimeout(() => prepare(null), 0);
 }
 
@@ -4239,7 +4880,8 @@ async function exportTasVideo(module, { width, height, fps = C.FPS, audio = true
       checkpointInterval: TAS_MAX_FRAMES + 1, maxCheckpoints: 2,
     });
     await replay.importProjectAsync(project, { signal, actionCache: tasSession.exportActionCache() });
-    const colors = [ROLE_COLORS.red, ROLE_COLORS.black];
+    // Keep the recorded red/black pairing in the exported film and scoreboard.
+    const colors = [0, 1].map((seat) => ROLE_COLORS[replay.roles[seat]]);
     const scoreboardHeight = Math.round(height * (66 / 1080));
     const events = [];
     let completed = 0, steps = 0, left, painted, paintedControllers;
@@ -4369,15 +5011,21 @@ function frame(now) {
   if (mode === "tas") {
     const elapsed = Math.max(0, Math.min(MAX_CATCHUP_MS, now - last));
     last = now;
-    if (paused || tasUI.busy) accumulator = 0;
+    const hold = paused ? tasUI.stepHoldForFrame?.(now) : null;
+    if ((paused && !hold) || tasUI.busy) accumulator = 0;
     else {
-      accumulator = Math.min(MAX_CATCHUP_MS, accumulator + elapsed * tasUI.speed);
+      // A hold has its own activation edge, then shares the playback tick
+      // rate and interpolator. It never turns on playback/recording mode.
+      accumulator = hold && !hold.clocked ? STEP_MS : Math.min(MAX_CATCHUP_MS, accumulator + elapsed * tasUI.speed);
+      if (hold) hold.clocked = true;
       const deadline = performance.now() + TAS_STEP_SLICE_MS;
-      while (accumulator >= STEP_MS && !paused && !tasUI.busy) {
+      while (accumulator >= STEP_MS && (!paused || (hold && tasUI.stepHoldMoving)) && !tasUI.busy) {
         accumulator -= STEP_MS;
         try {
           previousRenderState = captureRenderState(renderBuffer());
-          tasUI.tick();
+          if (hold) {
+            if (!tasUI.advanceStepHold(hold)) { accumulator = 0; break; }
+          } else tasUI.tick();
         }
         catch (error) { console.error("TAS playback failed", error); tasUI.stopRecording(); paused = true; tasUI.status(error.message, true); }
         if (performance.now() >= deadline) break;
@@ -4391,9 +5039,10 @@ function frame(now) {
       // callback stops rescheduling itself once an exception escapes.
       try {
         tasUI.flushPlaybackUI();
-        if (tasPaintDirty || renderer.sizeDirty || !paused) {
-          const alpha = paused ? 1 : Math.min(1, accumulator / STEP_MS);
-          if (!paused) tasUI.syncPlaybackScroll?.(alpha);
+        const smooth = !paused || (hold && tasUI.stepHoldMoving);
+        if (tasPaintDirty || renderer.sizeDirty || smooth) {
+          const alpha = smooth ? Math.min(1, accumulator / STEP_MS) : 1;
+          if (smooth && !tasUI.hooks?.fullscreen?.()) tasUI.syncPlaybackScroll?.(alpha, hold?.direction);
           // Evaluate assistGhosts BEFORE renderBuffer(): assistGhosts() may trigger previewActions()
           // (capture/step/restore), which can reallocate/free h.render in WASM memory. Reading
           // renderBuffer() beforehand caused a use-after-free view -> red screen / missing tanks!
@@ -4425,11 +5074,16 @@ function frame(now) {
     // Don't let the gap pile up while paused, or unpausing would fast-forward.
     accumulator = 0;
   } else {
-    for (let i = 0; i < budget.steps; i++) {
+    // Observer inference is synchronous. When several ticks are due, draw between
+    // batches rather than multiplying one model stall by six catch-up ticks.
+    // Deferred ticks still execute their full policy on the next animation turn.
+    const slice = mode === "watch" && budget.steps > 1 &&
+      hybridSeats.some(({ controller }) => isObserverController(controller));
+    const deadline = slice ? performance.now() + WATCH_OBSERVER_CATCHUP_SLICE_MS : Infinity;
+    accumulator = runSimulationBudget(budget, STEP_MS, () => {
       previousRenderState = captureRenderState(renderBuffer());
       tick();
-    }
-    accumulator = budget.remainder;
+    }, slice ? () => performance.now() >= deadline : null);
   }
   const renderAlpha = paused ? 1 : Math.min(1, accumulator / STEP_MS);
   const localPlayer = predictHumanForRender(renderBuffer(), renderAlpha);
@@ -4550,7 +5204,7 @@ function setTasChromeVisible(visible) {
   stage.classList.toggle('tas-chrome-hidden', hidden);
   const controls = document.getElementById('tas-global');
   if (controls) controls.inert = hidden;
-  if (tasIsFullscreen() && visible) {
+  if (tasIsFullscreen() && visible && !paused) {
     tasChromeTimer = setTimeout(() => setTasChromeVisible(false), 2000);
   }
 }
@@ -4576,7 +5230,7 @@ function bindTasChrome() {
   stage.addEventListener('pointerdown', event => {
     if (!tasIsFullscreen()) return;
     const control = event.target.closest('button, input, select, summary, [role="option"]');
-    setTasChromeVisible(!!control);
+    setTasChromeVisible(paused || !!control);
   });
   stage.addEventListener('focusin', event => {
     if (tasIsFullscreen() && paused && event.target.closest('#tas-global')) setTasChromeVisible(true);
@@ -4705,6 +5359,7 @@ function syncFullscreenButton() {
   renderer.sizeDirty = true;
   syncOrientationHint();
   setTasChromeVisible(!active || paused);
+  tasUI?.restoreFullscreenEditor?.();
   matchChromeHover = false;
   setMatchChromeVisible(true, { keepOpen: !active });
 }
@@ -4747,8 +5402,38 @@ function failBoot(error) {
   card.append(title, detail, hint, retry);
 }
 
+const TAS_ASSIST_SOURCES_API = '/api/tas/assist-sources';
+const tasAssistSourceWrites = [Promise.resolve(), Promise.resolve()];
+let tasAssistApiUnavailable = false;
+
+async function readTasAssistSources() {
+  if (tasAssistApiUnavailable) return null;
+  try {
+    const response = await fetch(TAS_ASSIST_SOURCES_API, { cache: 'no-store', signal: AbortSignal.timeout(1200) });
+    const isJson = (response.headers?.get?.('Content-Type') || '').includes('application/json');
+    if (response.ok && isJson) return (await response.json()).sources;
+    if ([404, 405, 501].includes(response.status) || !isJson) tasAssistApiUnavailable = true;
+  } catch { /* A static/browser-only viewer still uses localStorage. */ }
+  return null;
+}
+
+function persistTasAssistSource(seat, source) {
+  if (tasAssistApiUnavailable) return;
+  tasAssistSourceWrites[seat] = tasAssistSourceWrites[seat].then(async () => {
+    if (tasAssistApiUnavailable) return;
+    try {
+      const response = await fetch(TAS_ASSIST_SOURCES_API, { method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seat, source }),
+        signal: AbortSignal.timeout(1800) });
+      if ([404, 405, 501].includes(response.status)) tasAssistApiUnavailable = true;
+    } catch { /* The browser copy was already stored synchronously. */ }
+  });
+}
+
 async function boot() {
-  setBootStage(t().bootEngine, 0.22);
+  // Apply the saved theme before anything paints, and without animating.
+  applyThemeMode(themeMode, { animate: false });
+  const assistSources = readTasAssistSources();  setBootStage(t().bootEngine, 0.22);
   // Boot opens only the user's configured default auto-load models (defaults to upstream repo models + Hybrid).
   const initialBuiltinAutoIds = autoLoadModels.filter((id) => {
     const spec = controllerSpec(id);
@@ -4821,7 +5506,8 @@ async function boot() {
   if (new URLSearchParams(location.search).has("tas")) lang = "zh";
   tasDrafts = new DraftRepository({ onStatus() { tasUI?.refreshDraftStatus(); } });
   tasProjects = new ProjectLibrary();
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (event) => {
+    tasUI?.flushViewPositions(true);
     if (matchRecorder) finalizeMatchRecording({ reason: 'pagehide' });
     if (tasSession && !tasUI.busy && !tasSession.busy) {
       const actionCache = tasSession.exportActionCache();
@@ -4834,6 +5520,38 @@ async function boot() {
         tasProjects.saveBeforeUnload({ ...currentTasProject(), project, actionCache });
       }
     }
+    // Synchronously release WebWorker, WASM heaps, and 100-220MB weight buffers on
+    // reload/close so Chromium/Edge reclaims virtual address space in the renderer
+    // process instead of hitting OOM after consecutive refreshes.
+    if (!event?.persisted) {
+      abortTasLoad(false);
+      cancelTasAdvisoryWorker();
+      if (tasAdvisoryWorker) {
+        try { tasAdvisoryWorker.terminate(); } catch {}
+        tasAdvisoryWorker = null;
+      }
+      tasWorkerInitedModels.clear();
+      tasWorkerPendingModels.clear();
+      tasAdvisoryExtracted = null;
+      try { statefulRuntime?.reset?.([]); } catch {}
+      try { intentStatefulRuntime?.reset?.([]); } catch {}
+      if (tasParked !== null) {
+        try { tasAdapter.release(tasParked); } catch {}
+        tasParked = null;
+      }
+      if (tasSession && !tasSession.disposed) {
+        try { tasSession.dispose(); } catch {}
+      }
+      if (handle !== null) {
+        try { (handleEngine ?? wasm)?.kf_free?.(handle); } catch {}
+        handle = null;
+      }
+      if (policies) {
+        for (const id of [...policies.keys()]) {
+          try { unloadPolicy(policies, id); } catch {}
+        }
+      }
+    }
   });
   for (const type of ["pointerdown", "pointerup", "keydown", "wheel"]) {
     window.addEventListener(type, () => {
@@ -4841,21 +5559,25 @@ async function boot() {
     }, { capture: true, passive: true });
   }
   tasUI = new TasUI(document.getElementById("tas-config"), document.getElementById("tas-panel"), {
+    assistSources: await assistSources,
+    persistAssistSource: persistTasAssistSource,
     language: () => lang,
     paused: () => paused,
     fullscreen: tasIsFullscreen,
     pause(value) {
-      if (paused !== value) {
+      const changed = paused !== value;
+      paused = value;
+      if (changed) {
         tasPaintDirty = true;
         if (!value) {
           if (handle !== null) previousRenderState = captureRenderState(renderBuffer());
           if (tasIsFullscreen()) setTasChromeVisible(false);
           cancelTasAdvisoryWorker();
         } else {
+          if (tasIsFullscreen()) setTasChromeVisible(true);
           wakeTasIntents();
         }
       }
-      paused = value;
       accumulator = 0;
       last = performance.now();
       syncPauseButton();
@@ -4864,10 +5586,53 @@ async function boot() {
     resetClock() { resetTasClock(); updateScoreboard(); },
     noteTimelineInteraction() { tasLastInteraction = performance.now(); },
     renderDirty() { tasPaintDirty = true; },
+    beginStepHold() { cancelTasAdvisoryWorker(); },
+    syncRewindColors() { syncTeamColors(); },
+    endStepHold() {
+      // Settle on the last committed frame, without clearing actual key
+      // state or invalidating the map/rewind caches on pointerup/keyup.
+      previousRenderState = null;
+      accumulator = 0;
+      last = performance.now();
+      tasPaintDirty = true;
+    },
     intentWake() { wakeTasIntents(); },
+    async hydrateMapIntents(mapIndex) {
+      if (!tasSession || tasSession.disposed || !tasIntentCache || !tasUI?.assist?.render) return;
+      const item = tasSession.maps[mapIndex];
+      if (!item) return;
+      const mapKey = tasSession.mapCacheKey(mapIndex);
+      if (!mapKey) return;
+      const targetFrame = Math.min(item.frame ?? 0, item.inputs?.length ?? 0);
+      const sources = [0, 1].map(seat => tasSession.resolvedIntentSource(seat, targetFrame, mapIndex));
+      const jobs = [];
+      for (let seat = 0; seat < 2; seat++) {
+        const source = sources[seat];
+        if (!source || source === "off") continue;
+        const hKey = `${mapKey}:${seat}:${source}`;
+        if (tasIntentHydrated.has(hKey) || tasIntentHydrating.has(hKey)) continue;
+        tasIntentHydrating.add(hKey);
+        jobs.push(tasIntentCache.load(mapKey, seat, source).then((entries) => {
+          tasIntentHydrating.delete(hKey);
+          tasIntentHydrated.add(hKey);
+          if (!entries || !tasSession || tasSession.disposed) return;
+          if (tasSession.mapCacheKey(mapIndex) !== mapKey) return;
+          tasSession.hydrateIntents(mapIndex, seat, source, entries);
+        }).catch(() => {
+          tasIntentHydrating.delete(hKey);
+        }));
+      }
+      if (!jobs.length) return;
+      await Promise.race([
+        Promise.all(jobs),
+        new Promise(resolve => setTimeout(resolve, 60)),
+      ]);
+    },
     ensureControllers: (ids, opts) => ensureControllersReady(ids, { showLoader: true, ...opts }),
     ensureProjectControllers: (project, opts) => ensureProjectControllersReady(project, { showLoader: true, ...opts }),
     hasUnloadedControllers: (ids) => (ids ?? []).some((id) => id && isPolicyController(id) && !policies.has(id)),
+    canOffloadAssistController: (id) => tasWorkerAvailable() && isWorkerAdvisorySource(id) && !!observerAssetUrls(id) &&
+      typeof location !== "undefined" && location.protocol !== "file:",
     getAutoLoadModels: () => autoLoadModels.slice(),
     setAutoLoadModel,
     resetAutoLoadModels,
@@ -4938,7 +5703,7 @@ async function boot() {
   stage.addEventListener('wheel', event => {
     if (event.target.closest('.canvas-wrap')) tasUI.scrollMapStrip(event);
   }, { passive: false });
-  fullscreenButton.addEventListener("click", () => { toggleFullscreen(); fullscreenButton.blur(); });
+  fullscreenButton.addEventListener("click", () => toggleFullscreen());
   document.addEventListener("fullscreenchange", syncFullscreenButton);
   document.addEventListener("webkitfullscreenchange", syncFullscreenButton);
   screen.orientation?.addEventListener?.("change", syncOrientationHint);
@@ -4958,11 +5723,11 @@ async function boot() {
     touchFirePressed = pressed;
     syncImmediateHumanFire();
   };
-  rerollButton.addEventListener("click", () => { newGame(); rerollButton.blur(); });
-  resetScoreButton.addEventListener("click", () => { resetScore(); resetScoreButton.blur(); });
+  rerollButton.addEventListener("click", () => newGame());
+  resetScoreButton.addEventListener("click", () => resetScore());
   instantTurnButton.addEventListener("click", toggleInstantTurn);
-  pauseButton.addEventListener("click", () => { togglePause(); pauseButton.blur(); });
-  soundButton.addEventListener("click", () => { toggleSound(); soundButton.blur(); });
+  pauseButton.addEventListener("click", () => togglePause());
+  soundButton.addEventListener("click", () => toggleSound());
   [...controllerSelects, playOpponentSelect].forEach(select => select.addEventListener("change", () => {
     saveMatchAiSelections();
     newGame();
@@ -4991,16 +5756,59 @@ async function boot() {
     } catch { /* optional */ }
     syncOpeningDelayControl();
   });
+  // In real-time play, mouse-pressing a HUD action must not redirect game keys
+  // even before the button is released. Cancel mouse focus, not activation.
+  // Tab and keyboard activation, popups and editable controls retain focus.
+  stage.addEventListener("mousedown", event => {
+    if (mode !== "play" || event.button !== 0 || document.querySelector("dialog[open]")) return;
+    const button = event.target?.closest?.(".stage-toolbar button, .stage-match-actions button");
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    canvas.focus({ preventScroll: true });
+  }, true);
+  // Pointer users expect gameplay keys immediately after choosing a mode or
+  // completing a game action. Keyboard/AT activation (click.detail === 0)
+  // stays on the control; open menus, dialogs and editable inputs keep focus.
+  window.addEventListener("click", event => {
+    if (!(event.detail > 0) || document.querySelector("dialog[open]")) return;
+    const button = event.target?.closest?.("button");
+    if (!button || button.disabled || button.closest("dialog")) return;
+    if (button.matches(".mode-btn")) {
+      if (mode === "tas") tasUI?.focusEditor("timeline");
+      else canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (mode === "tas") return; // The editor has its own timeline/game focus zones.
+    if (button.classList.contains("controller-trigger") && button.getAttribute("aria-expanded") === "true") return;
+    if (button.matches('[role="option"]') || button.closest(".stage-toolbar, .stage-match-actions, #play-config, #watch-config, #viewer-utilities"))
+      canvas.focus({ preventScroll: true });
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('dialog[open], .controller-trigger[aria-expanded="true"]')) return;
+    if (stage.classList.contains("pseudo-fullscreen") && !fullscreenElement()) {
+      event.preventDefault();
+      releaseOrientationLock();
+      setPseudoFullscreen(false);
+    }
+  });
   watchButton.addEventListener("click", () => setMode("watch"));
   playButton.addEventListener("click", () => setMode("play"));
   tasButton.addEventListener("click", () => setMode("tas"));
   langToggle.addEventListener("click", toggleLanguage);
+  for (const button of document.querySelectorAll("[data-theme-mode]")) {
+    button.addEventListener("click", () => {
+      const next = button.dataset.themeMode;
+      if (next === themeMode) return;
+      applyThemeMode(next);
+    });
+  }
+  document.getElementById("palette-open")?.addEventListener("click", () => openPaletteDialog());
   helpToggle.addEventListener("click", () => {
     if (!helpDialog?.open) helpDialog?.showModal();
     helpToggle.blur();
   });
   modelLibraryButton?.addEventListener("click", () => { openModelLibrary(); modelLibraryButton.blur(); });
-  recordButton.addEventListener("click", () => { toggleMatchRecording(); recordButton.blur(); });
+  recordButton.addEventListener("click", () => toggleMatchRecording());
   autoRecordInput.addEventListener("change", () => {
     autoRecord = autoRecordInput.checked;
     try { localStorage.setItem(autoRecordKey, autoRecord ? '1' : '0'); } catch { /* Session-only. */ }

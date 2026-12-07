@@ -104,6 +104,34 @@ test('TAS playback interpolates display frames without changing the simulated fr
   assert.equal(v.scores.length, 1, 'interpolated paint does not touch the scoreboard');
 });
 
+test('held next runs real steps at playback cadence and uses the same interpolation without entering playback', () => {
+  const v = viewer();
+  const hold = { clocked: false };
+  let held = true;
+  v.state.tasUI.stepHoldForFrame = now => held && now >= 240 ? hold : null;
+  Object.defineProperty(v.state.tasUI, 'stepHoldMoving', { get: () => held });
+  v.state.tasUI.advanceStepHold = () => { v.state.world.frame++; return true; };
+  for (let at = 0; at < 240; at += 10) v.state.paint(at);
+  assert.equal(v.state.world.frame, 100);
+  v.state.paint(240);
+  assert.equal(v.state.world.frame, 101);
+  assert.equal(v.interpolation.at(-1).alpha, 0);
+  v.state.paint(260);
+  assert.equal(v.state.world.frame, 101);
+  assert.equal(v.interpolation.at(-1).alpha, .5);
+  assert.equal(v.interpolation.at(-1).prior.frame, 100);
+  v.state.paint(280);
+  assert.equal(v.state.world.frame, 102);
+  assert.equal(v.state.paused, true);
+  held = false;
+  v.state.tasPaintDirty = true;
+  v.state.paint(290);
+  assert.equal(v.state.world.frame, 102);
+  assert.equal(v.interpolation.at(-1).alpha, 1, 'release freezes the exact endpoint');
+  v.state.paint(550);
+  assert.equal(v.state.world.frame, 102, 'waiting after release does not advance');
+});
+
 test('TAS warms replay in small idle slices and gives interaction priority', () => {
   const callbacks = [];
   const budgets = [];

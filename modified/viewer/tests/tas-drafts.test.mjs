@@ -59,3 +59,31 @@ test('close-time archive captures the last frame synchronously without reusing t
   assert.equal(record.project.maps[0].inputs[0][0], 1);
   assert.equal((await repo.read(record.id)).project.maps[0].inputs[0][0], 1);
 });
+
+test('static-host 404 memoizes server absence and quota eviction prunes actionCache & oldest archives', async () => {
+  let fetches = 0;
+  const fetcher = async () => {
+    fetches++;
+    return { ok: false, status: 404, headers: { get: () => 'text/html' } };
+  };
+  const data = new Map();
+  const MAX_CHARS = 700;
+  const boundedStorage = {
+    getItem: key => data.get(key) ?? null,
+    setItem(key, value) {
+      if (value.length > MAX_CHARS) throw new Error('QuotaExceededError');
+      data.set(key, value);
+    },
+  };
+  const repo = new DraftRepository({ id: 'live', storage: boundedStorage, fetcher });
+  await repo.save(project(), 'archive-1', { archive: true, actionCache: { big: 'x'.repeat(500) } });
+  assert.equal(fetches, 1);
+  // Second save must NOT re-fetch /api/tas/drafts once 404 HTML proved static hosting.
+  await repo.save(project(), 'archive-2', { archive: true });
+  await repo.save(project(), 'archive-3', { archive: true });
+  await repo.save(project(), 'live-save', { archive: false });
+  assert.equal(fetches, 1, 'static host 404 stops redundant draft server requests');
+  const listed = await repo.list();
+  assert.equal(fetches, 1, 'list also skips dead disk endpoint once server absence is confirmed');
+  assert.ok(listed.some(r => r.id === 'live'), 'live draft is preserved across quota eviction');
+});

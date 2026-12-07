@@ -125,6 +125,7 @@ test('applySeatIntent writes suggested mask on manual seat and clears override o
       inputs: { 5: [4, TAS_OVERRIDE_BIT | 2] },
       naturalFrameAction: () => 8,
       edit(index, input) { this.inputs[index] = input.slice(); },
+      step(input) { this.inputs[this.frame++] = input.slice(); },
       intentAt: (frame, seat) => seat === 0
         ? { source: 'hybrid', mask: 17 }
         : { source: 'hybrid', mask: 8 },
@@ -140,7 +141,9 @@ test('applySeatIntent writes suggested mask on manual seat and clears override o
   assert.equal(ui.applySeatIntent(0, 5), true);
   assert.equal(commits[0].input[0], 17, 'manual seat receives exact AI intent mask');
   assert.equal(commits[0].opts.autoStep, true);
+  assert.equal(ui.session.frame, 6, 'auto-step advances recorded frame when applying intent');
 
+  ui.session.frame = 5;
   assert.equal(ui.applySeatIntent(1, 5), true);
   assert.equal(commits[1].input[1] & TAS_OVERRIDE_BIT, 0, 'returning AI seat to its own AI clears takeover bit');
   assert.equal(commits[1].opts.autoStep, false);
@@ -365,7 +368,7 @@ test('clamped fixed-playhead eliminates top/bottom whitespace and positions play
   assert.equal(playheadBar.style.transform, `translate3d(0, ${(visible - H).toFixed(2)}px, 0)`);
 });
 
-test('programmatic glide never rebounds via onTimelineScroll and holding > steps 1:1 with zero drops', () => {
+test('programmatic glide never rebounds and holding > steps on the playback clock', () => {
   const scrollSeekCalls = [];
   const wrap = { clientHeight: 445, scrollTop: 500 };
   const ui = Object.create(TasUI.prototype);
@@ -429,7 +432,7 @@ test('programmatic glide never rebounds via onTimelineScroll and holding > steps
   ui.onTimelineScroll(wrap);
   assert.deepEqual(scrollSeekCalls, [], 'programmatic scroll window must ignore layout scroll drift');
 
-  // 2) Holding > (1 initial keydown + 20 repeat keydowns + 1 keyup) advances EXACTLY +21 frames 1:1!
+  // 2) Holding > is clocked by the viewer, not by the operating system.
   const mkEvt = (repeat) => ({
     key: '.', code: 'Period', repeat,
     ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
@@ -437,14 +440,74 @@ test('programmatic glide never rebounds via onTimelineScroll and holding > steps
     preventDefault() {}, stopImmediatePropagation() {},
   });
   ui.onKey(mkEvt(false));
+  assert.equal(frame, 51, 'first press takes one exact step immediately');
+  const hold = ui._stepHold;
+  assert.equal(ui.stepHoldForFrame(hold.after - 1), null, 'taps do not auto-repeat');
   for (let i = 0; i < 20; i++) ui.onKey(mkEvt(true));
-  assert.equal(frame, 71, 'holding > for 1+20 keydowns advances exactly 21 frames with zero drops');
-  assert.equal(fullRefreshes, 1, 'repeat ticks skip heavy full refresh()');
-  assert.equal(fastRefreshes, 20, 'repeat ticks use lightweight refreshFrameView()');
+  assert.equal(frame, 51, 'OS repeats cannot advance the world, even in a burst');
+  assert.equal(ui.stepHoldForFrame(hold.after), hold);
+  for (let i = 0; i < 20; i++) assert.equal(ui.advanceStepHold(hold), true);
+  assert.equal(frame, 71, 'each playback-clock tick performs one real manual step');
+  assert.equal(fullRefreshes, 1, 'hold ticks skip heavy full refresh()');
+  assert.equal(fastRefreshes, 0, 'hold ticks share a pending refresh with the viewer');
+  assert.equal(ui.playbackDirty, true);
   ui.onKeyUp({ key: '.', code: 'Period' });
+  assert.equal(ui.advanceStepHold(hold), false, 'release cannot enqueue any more steps');
   assert.equal(fullRefreshes, 2, 'keyup performs one clean full refresh');
   assert.equal(autoSaves, 2, 'autoSave runs on initial press and final keyup only');
   assert.equal(intentWakes, 2, 'intentWake runs on initial press and final keyup only');
+});
+
+test('releasing held next during controller loading cannot perform a delayed extra step', async () => {
+  let allowController, frame = 21;
+  const controllers = new Promise(resolve => { allowController = resolve; });
+  const session = {
+    get frame() { return frame; },
+    length: 30,
+    roundEnded: false,
+    replayStep() { frame++; return 0; },
+  };
+  const ui = Object.create(TasUI.prototype);
+  Object.assign(ui, {
+    active: true, session, busy: false,
+    hooks: { paused: () => true, hasUnloadedControllers: () => true },
+    currentControllers: () => ['manual', 'hybrid'],
+    ensureActiveMapControllers: () => controllers,
+    autoSave() {}, refresh() {},
+  });
+  const hold = { direction: 1, owner: { key: 'Period' }, session, zone: 'timeline', running: true, clocked: true };
+  ui._stepHold = hold;
+  assert.equal(ui.advanceStepHold(hold), false, 'loading allots no simulation tick');
+  assert.equal(hold.pending, true);
+  ui.finishStepHold();
+  allowController();
+  await controllers;
+  await Promise.resolve();
+  assert.equal(frame, 21, 'late controller completion must not advance after release');
+  assert.equal(ui.stepHoldPressed, false);
+});
+
+test('unavailable assist model retains the saved choice independently of the active fallback and the other seat', async () => {
+  const writes = [];
+  const ui = Object.create(TasUI.prototype);
+  const session = { intentSources: ['follow', 'off'], setIntentSource(seat, id) { this.intentSources[seat] = id; } };
+  Object.assign(ui, {
+    assist: { sources: ['follow', 'off'] }, session, language: 'en',
+    showAssistModelError() {}, afterAssistChange() {},
+    hooks: {
+      persistAssistSource(seat, id) { writes.push([seat, id]); },
+      async ensureControllers() { throw new Error('weights missing'); },
+    },
+  });
+  assert.equal(await ui.setAssistSource(0, 't10'), false);
+  assert.equal(ui.assistSourceChoice(0), 't10');
+  assert.equal(session.intentSources[0], 'follow');
+  assert.equal(ui.assistSourceChoice(1), 'off');
+  assert.deepEqual(writes, [[0, 't10']]);
+  ui.hooks.ensureControllers = async () => {};
+  assert.equal(await ui.setAssistSource(0, 't10', { restoring: true }), true);
+  assert.deepEqual(session.intentSources, ['t10', 'off']);
+  assert.deepEqual(writes, [[0, 't10']], 'restoring does not write stale choices');
 });
 
 test('reverting an edited AI seat action back to the AI natural mask clears TAS_OVERRIDE_BIT', () => {
@@ -658,7 +721,7 @@ test('rapid Free <-> Lock toggles preserve C1 velocity via viscous coast and cri
   }
 });
 
-test('holding < steps backward 1:1 synchronously with rAF-coalesced UI updates and zero busy flicker', () => {
+test('holding < shares the forward clock and keeps backward snapshots exact', () => {
   const origRaf = globalThis.requestAnimationFrame;
   const origCancelRaf = globalThis.cancelAnimationFrame;
   let nextId = 1;
@@ -725,23 +788,21 @@ test('holding < steps backward 1:1 synchronously with rAF-coalesced UI updates a
     assert.equal(frame, 79, 'initial < press steps back 1 frame synchronously');
     assert.equal(fullRefreshes, 1);
 
-    // 20 rapid repeat keydowns inside a single rAF budget step back 20 frames 1:1,
-    // never set busy=true, and coalesce DOM updates to 1 pending rAF callback!
+    const hold = ui._stepHold;
     for (let i = 0; i < 20; i++) ui.onKey(mkEvt(true));
-    assert.equal(frame, 59, 'holding < for 1+20 keydowns steps back exactly 21 frames with zero drops');
-    assert.ok(busyObserved.every(b => b === false), 'synchronous stepBack never sets busy=true (no dropped canvas draws)');
-    assert.equal(fullRefreshes, 1, 'repeat ticks skip heavy full refresh()');
-    assert.equal(renderDirtyCount, 20, 'each repeat tick marks canvas dirty');
-    assert.equal(rafQueue.size, 1, 'multiple repeat keydowns coalesce into a single rAF DOM update');
-    assert.equal(ui._stepKeyRepeating, true, 'repeat flag suppresses speculative preview while held');
-
-    // Flushing the coalesced rAF runs exactly 1 lightweight refreshFrameView().
-    for (const [id, cb] of [...rafQueue.entries()]) { rafQueue.delete(id); cb(); }
-    assert.equal(fastRefreshes, 1, 'coalesced rAF runs exactly 1 refreshFrameView()');
-
-    // Releasing < performs one clean refresh, autoSave, and intentWake.
+    assert.equal(frame, 79, 'OS repeats never move the cursor');
+    assert.equal(ui.stepHoldForFrame(hold.after - 1), null);
+    assert.equal(ui.stepHoldForFrame(hold.after), hold);
+    for (let i = 0; i < 20; i++) assert.equal(ui.advanceStepHold(hold), true);
+    assert.equal(frame, 59, 'each clock tick restores exactly one frame');
+    assert.ok(busyObserved.every(b => b === false));
+    assert.equal(fullRefreshes, 1);
+    assert.equal(renderDirtyCount, 20);
+    assert.equal(rafQueue.size, 0, 'held UI refresh is owned by the shared clock');
+    assert.equal(fastRefreshes, 0);
+    assert.equal(ui.playbackDirty, true);
     ui.onKeyUp({ key: ',', code: 'Comma' });
-    assert.equal(ui._stepKeyRepeating, false);
+    assert.equal(ui.advanceStepHold(hold), false);
     assert.equal(fullRefreshes, 2);
     assert.equal(autoSaves, 2);
     assert.equal(intentWakes, 2);

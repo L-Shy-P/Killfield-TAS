@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Keyboard } from "../src/input.js";
-import { interpolatePredictedPose, simulationBudget } from "../src/low-latency.js";
+import { interpolatePredictedPose, runSimulationBudget, simulationBudget } from "../src/low-latency.js";
 
 class FakeTarget {
   constructor() { this.listeners = new Map(); }
@@ -57,5 +57,20 @@ assert.deepEqual(simulationBudget(0, 100, 40, 250, false), {
 assert.deepEqual(simulationBudget(30, 5, 40, 250, true), {
   steps: 0, remainder: 35, dropped: 0,
 });
+
+// An expensive Watch tick must return to rendering instead of draining the batch.
+const steps = [];
+const first = simulationBudget(0, 130, 40, 250, false);
+const carried = runSimulationBudget(first, 40, () => steps.push(steps.length), () => true);
+assert.deepEqual(steps, [0]);
+assert.equal(carried, 90);
+const second = simulationBudget(carried, 10, 40, 250, false);
+assert.equal(runSimulationBudget(second, 40, () => steps.push(steps.length)), 20);
+assert.deepEqual(steps, [0, 1, 2], "deferred decisions still run once, in order");
+assert.equal(runSimulationBudget({ steps: 0, remainder: 15 }, 40,
+  () => assert.fail("no due steps")), 15);
+assert.equal(runSimulationBudget(simulationBudget(0, 100, 40, 250, true),
+  40, () => steps.push(steps.length)), 20);
+assert.deepEqual(steps, [0, 1, 2, 3], "human Play continues to run one step");
 
 console.log("low-latency input prediction and frame budgeting OK");

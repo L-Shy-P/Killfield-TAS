@@ -16,8 +16,8 @@
  * Frames are grouped into one map per engine round, exactly like TasProject:
  * the frame that reports NewRound is the last frame of the previous map.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT } from './tas.js?v=ux9-perf-20261203';
-import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=ux9-perf-20261203';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, seatRolesValue } from './tas.js?v=tas-release-20261207c';
+import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=tas-release-20261207c';
 import { rankedAction } from './tas-ranked-replay.js?v=record-20261126';
 
 export const NO_ACTION = 255;
@@ -36,6 +36,11 @@ export class MatchRecorder {
   constructor({ identity, config, meta }) {
     this.identity = clone(identity);
     this.config = { seed: config.seed, controllers: [...config.controllers] };
+    // Presentation only: which role (red / black) each seat wore on screen.
+    // The engine derives spawn cells from the seat index, so the tape itself
+    // must stay in seat order for the replay to be bit-exact.
+    const roles = seatRolesValue(config.roles);
+    if (roles) this.config.roles = roles;
     this.meta = { ...meta };
     this.maps = [emptyMap(0)];
     this.pendingEdges = [];

@@ -77,7 +77,8 @@ test('editing the last recorded frame waits for both releases and stays in place
     await up(' ');
     assert.equal(project.frame, 1); assert.deepEqual(project.inputs[1], [8, 2]);
     await up('ArrowUp');
-    assert.equal(project.frame, 1); assert.deepEqual(project.inputs, [[1, 4], [25, 2]]);
+    assert.equal(project.frame, 2, 'auto-step advances across recorded frames when enabled');
+    assert.deepEqual(project.inputs, [[1, 4], [25, 2]]);
     await ui.history('undo');
     assert.deepEqual(project.exportProject(), before);
   } finally { close(); }
@@ -219,12 +220,11 @@ test('slash determines whether releasing a chord advances, including on the appe
     ui.toggleFrameBit(0, 8);
     assert.deepEqual(project.inputs, [[16, 0], [8, 0]]);
     assert.equal(project.frame, 1, 'mouse appends without advancing');
-    await down('ArrowUp'); await down('/', {code:'NumpadDivide'}); await up('ArrowUp');
+    await down('ArrowUp'); await down('/', {code:'Slash'}); await up('ArrowUp');
     assert.deepEqual(project.inputs, [[16, 0], [9, 0]]);
-    assert.equal(project.frame, 1, 'the mouse turned the pending row into an already recorded row');
-    await down('.'); assert.equal(project.frame, 2);
+    assert.equal(project.frame, 2, 're-enabling auto-step advances recorded frames too');
     await down('ArrowRight'); await up('ArrowRight');
-    assert.equal(project.frame, 3, 'auto-step applies to the unrecorded frame only');
+    assert.equal(project.frame, 3, 'auto-step advances across both recorded and pending frames');
     await ui.history('undo');
     assert.equal(project.frame, 2);
     await ui.history('undo');
@@ -267,8 +267,8 @@ test('a full staggered chord arriving during asynchronous back-step edits only t
     const operations = [down(','), down('ArrowUp'), down('ArrowRight'), up('ArrowUp'), up('ArrowRight')];
     assert.equal(project.frame, 1); assert.deepEqual(project.inputs, [[0, 0], [0, 0], [0, 0]]);
     releaseSeek(); await Promise.all(operations);
-    assert.equal(project.frame, 0); assert.deepEqual(project.inputs, [[9, 0], [0, 0], [0, 0]]);
-    assert.deepEqual(ui.frameInput(), [9, 0]);
+    assert.equal(project.frame, 1, 'chord edits frame 0 and auto-steps to frame 1');
+    assert.deepEqual(project.inputs, [[9, 0], [0, 0], [0, 0]]);
   } finally { close(); }
 });
 
@@ -285,7 +285,7 @@ test('blur during an asynchronous seek invalidates queued keydowns and releases 
     assert.equal(ui.frameChord, null); assert.deepEqual(ui.frameInput(), [0, 0]);
     await down(' '); await up(' ');
     assert.deepEqual(project.inputs, [[0, 0], [16, 0]], 'fresh input remains usable at the last recorded frame');
-    assert.equal(project.frame, 1);
+    assert.equal(project.frame, 2, 'auto-step advances after committing the recorded frame');
   } finally { close(); }
 });
 
@@ -305,7 +305,7 @@ test('two queued back-steps preserve the chord that was entered after both navig
     const operations = [down(','), down(','), down('ArrowUp'), down('ArrowRight'), up('ArrowUp'), up('ArrowRight')];
     assert.equal(project.frame, 3);
     releaseSeek(); await Promise.all(operations);
-    assert.equal(project.frame, 1);
+    assert.equal(project.frame, 2, 'chord edits frame 1 and auto-steps to frame 2');
     assert.deepEqual(project.inputs, [[0, 0], [9, 0], [0, 0]]);
   } finally { close(); }
 });

@@ -2,10 +2,11 @@
  *  Keeps the main UI thread at 60 FPS while running continuous round observation
  *  and neural-net + WDL evaluation off-thread on a separate CPU core.
  */
-import { R21Instance, r21ActionToMask } from './r21.js?v=ux9-perf-20261203';
+import { R21Instance, r21ActionToMask } from './r21.js?v=tas-release-20261205d';
 
 const models = new Map(); // source -> { module, weights, search, matrix, label }
 const modelLoads = new Map(); // source -> Promise
+const modelAborts = new Map(); // source -> AbortController
 const instances = new Map(); // source -> single reused R21Instance (halves RAM for 220MB+ models!)
 let currentJobId = 0;
 let watchState = null; // { sessionId, source, seed, meta, started }
@@ -102,7 +103,7 @@ async function runScan(job) {
       const prevAct = frames[f - 1].executedAction;
       inst.applied(prevAct >= 0 ? prevAct : 8);
       inst.observe(makeCtx(meta, frames[f], seat));
-      if (f % 64 === 0) {
+      if (f % 256 === 0) {
         await yieldTurn();
         if (jobId !== currentJobId) return;
       }
@@ -193,8 +194,11 @@ self.onmessage = (event) => {
   }
   if (msg.type === 'initUrl') {
     if (models.has(msg.source) || modelLoads.has(msg.source)) return;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    if (ctrl) modelAborts.set(msg.source, ctrl);
+    const fetchOpts = ctrl ? { signal: ctrl.signal } : undefined;
     const load = (async () => {
-      const [wasmRes, binRes] = await Promise.all([fetch(msg.wasmUrl), fetch(msg.weightsUrl)]);
+      const [wasmRes, binRes] = await Promise.all([fetch(msg.wasmUrl, fetchOpts), fetch(msg.weightsUrl, fetchOpts)]);
       if (!wasmRes.ok || !binRes.ok) {
         throw new Error(`Worker failed to fetch ${msg.source} (wasm=${wasmRes.status}, weights=${binRes.status})`);
       }
@@ -208,9 +212,15 @@ self.onmessage = (event) => {
         matrix: !!msg.matrix,
         label: msg.label ?? msg.source,
       });
+      self.postMessage({ type: 'model_ready', source: msg.source });
     })().catch((error) => {
       if (modelLoads.get(msg.source) === load) modelLoads.delete(msg.source);
+      if (error?.name !== 'AbortError') {
+        self.postMessage({ type: 'model_error', source: msg.source, error: error?.message ?? String(error) });
+      }
       throw error;
+    }).finally(() => {
+      if (modelAborts.get(msg.source) === ctrl) modelAborts.delete(msg.source);
     });
     // A scan may arrive later, after its replay input has been prepared.
     load.catch(() => {});
@@ -219,6 +229,11 @@ self.onmessage = (event) => {
   }
   if (msg.type === 'unload') {
     for (const source of msg.sources) {
+      const ctrl = modelAborts.get(source);
+      if (ctrl) {
+        try { ctrl.abort(); } catch {}
+        modelAborts.delete(source);
+      }
       modelLoads.delete(source);
       models.delete(source);
       instances.delete(source);
@@ -248,8 +263,8 @@ self.onmessage = (event) => {
       if (!watchState || watchState.sessionId !== sid) return;
       // Search disabled (searchOverride: null) for blazing-fast pure WDL neural-net evaluation!
       const inst = await getOrCreateInstance(watchState.source, 0, watchState.seed, { searchOverride: null });
-      if (!inst || !watchState || watchState.sessionId !== sid) return;
-      if (initFrame) {
+      if (!watchState || watchState.sessionId !== sid) return;
+      if (inst && initFrame) {
         const ctx = makeCtx(watchState.meta, initFrame, 0);
         inst.newRound(ctx);
         watchState.started = true;
@@ -257,8 +272,11 @@ self.onmessage = (event) => {
           inst.decide(ctx);
           const ev = inst.lastDetails?.eval ?? null;
           self.postMessage({ type: 'watch_eval', sessionId: sid, source: watchState.source, round: watchState.meta.round, eval: ev });
+          return;
         }
       }
+      // The viewer awaits a reply even if the initial scene is already over.
+      self.postMessage({ type: 'watch_ack', sessionId: sid });
     }).catch((error) => {
       if (watchState?.sessionId === sid) {
         self.postMessage({ type: 'watch_error', sessionId: sid, error: error?.message ?? String(error) });

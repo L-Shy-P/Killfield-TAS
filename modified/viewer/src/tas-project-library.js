@@ -5,7 +5,12 @@ const DATABASE_OPEN_TIMEOUT_MS = 1500;
 const BROWSER_READ_TIMEOUT_MS = 4000;
 const SERVER_READ_TIMEOUT_MS = 6000;
 
-class ProjectServerUnavailable extends Error {}
+class ProjectServerUnavailable extends Error {
+  constructor(message, { definitive = false } = {}) {
+    super(message);
+    this.definitive = definitive;
+  }
+}
 
 function withReadTimeout(result, timeoutMs, error, abort) {
   let timer;
@@ -62,6 +67,7 @@ export class ProjectLibrary {
     this.locations = new Map();
     this.revisions = new Map();
     this.pending = Promise.resolve();
+    this._serverUnavailable = false;
   }
 
   _status(mode, record = {}, error = '') {
@@ -86,27 +92,46 @@ export class ProjectLibrary {
     return record;
   }
 
-  _request(path = API, options) {
+  async _request(path = API, options) {
     if (options?.method) return this._fetchProject(path, options);
-    const controller = new AbortController();
-    return withReadTimeout(
-      this._fetchProject(path, { ...options, signal: controller.signal }),
-      SERVER_READ_TIMEOUT_MS,
-      new ProjectServerUnavailable('Project server read timed out'),
-      () => controller.abort(),
-    );
+    const delays = [0, 120, 280];
+    let lastError;
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      if (delays[attempt]) await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+      const controller = new AbortController();
+      try {
+        return await withReadTimeout(
+          this._fetchProject(path, { ...options, signal: controller.signal }),
+          SERVER_READ_TIMEOUT_MS,
+          new ProjectServerUnavailable('Project server read timed out'),
+          () => controller.abort(),
+        );
+      } catch (error) {
+        lastError = error;
+        const transient = (error instanceof ProjectServerUnavailable && !error.definitive)
+          || (typeof error?.status === 'number' && error.status >= 500 && error.status < 600);
+        if (!transient || attempt === delays.length - 1) throw error;
+      }
+    }
+    throw lastError;
   }
 
   async _fetchProject(path, options) {
-    if (!this.fetcher) throw new ProjectServerUnavailable('Project server unavailable');
+    if (!this.fetcher || this._serverUnavailable) {
+      throw new ProjectServerUnavailable('Project server unavailable', { definitive: true });
+    }
     let response;
     try { response = await this.fetcher(path, { cache: 'no-store', ...options }); }
     catch (error) { throw new ProjectServerUnavailable(error.message); }
     if ([405, 501].includes(response.status) || (path === API && !options?.method && response.status === 404)) {
-      throw new ProjectServerUnavailable('Project server unavailable');
+      this._serverUnavailable = true;
+      throw new ProjectServerUnavailable('Project server unavailable', { definitive: true });
     }
-    const isJson = (response.headers.get('Content-Type') || '').includes('application/json');
-    if (!isJson && (response.ok || response.status === 404)) throw new ProjectServerUnavailable('Project server unavailable');
+    const isJson = (response.headers?.get?.('Content-Type') || '').includes('application/json');
+    if (!isJson && (response.ok || response.status === 404)) {
+      this._serverUnavailable = true;
+      throw new ProjectServerUnavailable('Project server unavailable', { definitive: true });
+    }
     const data = isJson ? await response.json() : {};
     if (!response.ok) {
       const error = new Error(data.error || `Project server HTTP ${response.status}`);

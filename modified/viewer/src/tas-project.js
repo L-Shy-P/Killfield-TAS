@@ -2,9 +2,9 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled } from './tas.js?v=ux9-perf-20261203';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261207c';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=ux9-perf-20261203';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=tas-release-20261207c';
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;
@@ -235,6 +235,14 @@ export class TasProject {
   }
 
   get config() { return this._core.config; }
+  /** Display role (red / black) each seat wears. Presentation metadata only —
+   *  the engine's spawn cells and random draws stay keyed by seat index, so a
+   *  recorded match can never be replayed with its seats swapped. */
+  get roles() { return this.config.roles ?? DEFAULT_SEAT_ROLES; }
+  /** True when seat `seat` wears the red role. */
+  isRedSeat(seat) { return this.roles[seat === 1 ? 1 : 0] === 'red'; }
+  /** The seat wearing `role` ('red' | 'black'). */
+  seatForRole(role) { return this.roles[1] === role ? 1 : 0; }
   get frame() { return this.maps[this.activeMapIndex].frame; }
   get length() { return this.inputs.length; }
   get cachedFrame() { return this._core.length; }
@@ -1280,10 +1288,117 @@ export class TasProject {
       maps: data.maps.map(({ id, inputs, generators }) => ({ id, inputs, generators })), slots: data.slots });
   }
 
+  exportGhosts() {
+    if (!this._ghosts?.size) return null;
+    const out = [];
+    for (const [id, g] of this._ghosts) {
+      if (g?.inputs?.length) out.push([id, { start: g.start, inputs: g.inputs.map(v => v.slice()) }]);
+    }
+    return out.length ? out : null;
+  }
+
+  _restoreGhosts(ghosts) {
+    if (!this._ghosts) this._ghosts = new Map();
+    else this._ghosts.clear();
+    if (!ghosts) return;
+    for (const [id, g] of ghosts) {
+      if (g?.inputs?.length) this._ghosts.set(id, { start: g.start, inputs: g.inputs.map(v => v.slice()) });
+    }
+  }
+
+  ghostInputAt(frame, mapIndex = this.activeMapIndex) {
+    const item = this.maps?.[mapIndex];
+    const ghost = item && this._ghosts?.get(item.id);
+    if (!ghost?.inputs?.length) return null;
+    const offset = frame - ghost.start;
+    if (offset < 0 || offset >= ghost.inputs.length) return null;
+    return ghost.inputs[offset];
+  }
+
+  get ghostEnd() {
+    if (this.roundEnded) return 0;
+    const item = this.maps?.[this.activeMapIndex];
+    const ghost = item && this._ghosts?.get(item.id);
+    if (!ghost?.inputs?.length) return 0;
+    const end = ghost.start + ghost.inputs.length;
+    return end > item.inputs.length ? end : 0;
+  }
+
+  get ghostCount() {
+    const end = this.ghostEnd;
+    return end > this.length ? end - this.length : 0;
+  }
+
+  truncateFrom(frame = this.frame) {
+    this._ready();
+    const index = this.activeMapIndex;
+    const item = this.maps[index];
+    if (!Number.isInteger(frame) || frame < 0 || frame >= item.inputs.length) return 0;
+    return this._syncEdit('truncate frames', () => {
+      const oldLen = item.inputs.length;
+      const removed = item.inputs.slice(frame).map(v => v.slice());
+      const prevGhost = this._ghosts?.get(item.id);
+      if (prevGhost?.inputs?.length) {
+        const prevEnd = prevGhost.start + prevGhost.inputs.length;
+        if (prevEnd > oldLen) {
+          const tailOffset = Math.max(0, oldLen - prevGhost.start);
+          for (let i = tailOffset; i < prevGhost.inputs.length; i++) {
+            removed.push(prevGhost.inputs[i].slice());
+          }
+        }
+      }
+      this._invalidate(index, frame, { keepBoundaryIntent: true });
+      item.inputs.length = frame;
+      if (item.generators) {
+        const tracks = item.generators.map(track => track.filter(([at]) => at < frame));
+        if (tracks.some(track => track.length)) item.generators = tracks;
+        else delete item.generators;
+      }
+      if (!this._ghosts) this._ghosts = new Map();
+      if (removed.length) this._ghosts.set(item.id, { start: frame, inputs: removed });
+      else this._ghosts.delete(item.id);
+      return oldLen - frame;
+    });
+  }
+
+  restoreGhosts(upToFrame = this.ghostEnd) {
+    this._ready();
+    const index = this.activeMapIndex;
+    const item = this.maps[index];
+    const ghost = item && this._ghosts?.get(item.id);
+    if (!ghost?.inputs?.length) return 0;
+    const end = Math.min(upToFrame, ghost.start + ghost.inputs.length);
+    if (end <= item.inputs.length) return 0;
+    const added = end - item.inputs.length;
+    if (this.totalFrames + added > TAS_MAX_FRAMES) throw new Error('TAS frame limit reached');
+    return this._syncEdit('restore ghost frames', () => {
+      const from = item.inputs.length;
+      for (let f = from; f < end; f++) {
+        const g = this.ghostInputAt(f, index);
+        item.inputs.push(g ? g.slice() : [0, 0]);
+      }
+      if (item.inputs.length >= ghost.start + ghost.inputs.length) {
+        this._ghosts?.delete(item.id);
+      }
+      return added;
+    });
+  }
+
+  clearGhosts() {
+    this._ready();
+    const item = this.maps?.[this.activeMapIndex];
+    if (!item || !this._ghosts?.has(item.id)) return false;
+    this._ghosts.delete(item.id);
+    return true;
+  }
+
   beginTransaction(label = 'edit') {
     this._ready();
     if (this._transaction) { this._transaction.depth++; return; }
-    this._transaction = { label, before: this._data(), beforeCache: this.exportActionCache(), depth: 1 };
+    this._transaction = {
+      label, before: this._data(), beforeCache: this.exportActionCache(),
+      beforeGhosts: this.exportGhosts(), depth: 1,
+    };
   }
 
   endTransaction() {
@@ -1294,11 +1409,11 @@ export class TasProject {
     this._transaction = null;
     const after = this._data();
     if (tx.force ? JSON.stringify(tx.before) === JSON.stringify(after) : this._content(tx.before) === this._content(after)) return;
-    this._undo.push({ label: tx.label, text: JSON.stringify(tx.before), cache: tx.beforeCache });
+    this._undo.push({ label: tx.label, data: tx.before, cache: tx.beforeCache, ghosts: tx.beforeGhosts, bytes: -1, text: null });
     this._redo = [];
-    let bytes = this._undo.reduce((n, item) => n + item.text.length * 2, 0);
+    let bytes = this._undo.reduce((n, item) => n + this._entryBytes(item), 0);
     while (this._undo.length > 1 && (this._undo.length > 50 || bytes > this.historyBudget)) {
-      bytes -= this._undo.shift().text.length * 2;
+      bytes -= this._entryBytes(this._undo.shift());
       this.historyTrimmed++;
     }
   }
@@ -1309,6 +1424,7 @@ export class TasProject {
     if (!tx) return;
     this._transaction = null;
     await this._applyData(tx.before, { actionCache: tx.beforeCache });
+    this._restoreGhosts(tx.beforeGhosts);
   }
 
   _syncEdit(label, fn) {
@@ -1322,6 +1438,7 @@ export class TasProject {
       actions: this.maps.map(m => m.actions.slice()),
       cachedActions: this.maps.map(m => m._cachedActions),
       syncMasks: this.maps.map(m => new Map(m._syncMasks)),
+      ghosts: this._transaction.beforeGhosts,
     } : null;
     try { const result = fn(); if (own) this.endTransaction(); return result; }
     catch (error) {
@@ -1335,6 +1452,7 @@ export class TasProject {
           Object.assign(restored.markers, restore.markers[i]);
           return restored;
         });
+        this._restoreGhosts(restore.ghosts);
         this.activeMapIndex = restore.data.activeMapIndex;
         this._starts = restore.starts;
         this._slots = new Map(restore.data.slots.map(s => [s.name, s.project]));
@@ -1558,13 +1676,13 @@ export class TasProject {
   }
 
   /** Fast synchronous 1-frame backward step inside the active map (O(1) amortized via rolling rewind cache). */
-  stepBack({ roundOnly = true } = {}) {
+  stepBack({ roundOnly = true, preservePresentation = false } = {}) {
     this._ready();
     if (roundOnly && this.frame <= 0) return false;
     if (this._core.frame <= 0) return false;
     const start = this._starts[this.activeMapIndex] ?? 0;
     if (roundOnly && this._core.frame <= start) return false;
-    if (!this._core.stepBack()) return false;
+    if (!this._core.stepBack({ preservePresentation })) return false;
     this._absolutePosition(this._core.frame);
     return true;
   }
@@ -1628,6 +1746,11 @@ export class TasProject {
     // An explicit edit inside neutral padding materializes that prefix only.
     while (this.inputs.length < frame) this.inputs.push([0, 0]);
     this.inputs[frame] = mergeReplayDetails(this.inputs[frame], input);
+    const item = this.maps[mapIndex];
+    const ghost = item && this._ghosts?.get(item.id);
+    if (ghost && item.inputs.length >= ghost.start + ghost.inputs.length) {
+      this._ghosts.delete(item.id);
+    }
   }
 
   edit(index, masks) {
@@ -1739,7 +1862,7 @@ export class TasProject {
     return this.frame;
   }
 
-  _validate(data) {
+  _validate(data, { trusted = false } = {}) {
     const generators = data?.version === GENERATOR_PROJECT_VERSION;
     const ranked = !!data?.config?.ranked;
     const recorded = data?.version === RECORDED_PROJECT_VERSION;
@@ -1749,9 +1872,14 @@ export class TasProject {
         || (!generators && (data.version === RANKED_REPLAY_PROJECT_VERSION) !== ranked)
         || (!allowOverrides && (data.version === SEEDED_MAP_VERSION) !== Array.isArray(data.config?.mapSeeds))
         || data.fps !== TAS_FPS || !Array.isArray(data.maps) || !data.maps.length) throw new Error('Invalid TAS map project');
-    const flat = data.maps.flatMap(m => Array.isArray(m.inputs) ? m.inputs : [null]);
-    this._core._validateProject({ format: TAS_FORMAT, version: 1, fps: TAS_FPS, identity: data.identity, config: data.config, inputs: flat, frame: 0 },
-      { allowOverrides, allowReplay: ranked, allowGeneratorInputs: generators, allowStrengths });
+    // Undo/redo replays a snapshot this project produced itself, so its shape
+    // was already validated when it was recorded. Re-walking every frame of a
+    // 100k-frame tape three times just to re-prove that is pure overhead.
+    if (!trusted) {
+      const flat = data.maps.flatMap(m => Array.isArray(m.inputs) ? m.inputs : [null]);
+      this._core._validateProject({ format: TAS_FORMAT, version: 1, fps: TAS_FPS, identity: data.identity, config: data.config, inputs: flat, frame: 0 },
+        { allowOverrides, allowReplay: ranked, allowGeneratorInputs: generators, allowStrengths });
+    }
     if (!Number.isInteger(data.activeMapIndex) || data.activeMapIndex < 0 || data.activeMapIndex >= data.maps.length) throw new Error('Invalid active map');
     const ids = new Set();
     const maps = data.maps.map((m, index) => {
@@ -1891,6 +2019,7 @@ export class TasProject {
         this._invalidateIntents(state.intentCut.map, state.intentCut.frame, { keepBoundary: true });
       } else {
         this.resetIntents();
+        this._ghosts?.clear();
       }
     } catch (error) {
       if (this._core !== old.core) this._core.dispose();
@@ -1908,7 +2037,7 @@ export class TasProject {
   }
 
   async _applyData(data, options) {
-    const normalized = this._validate(data);
+    const normalized = this._validate(data, { trusted: !!options?.trusted });
     this._attachActionCache(normalized.maps, normalized.config, options?.actionCache);
     const prefix = options?.forceRebuild ? null : this._computeCommonPrefix(normalized);
     await this._stage(async (stage) => {
@@ -2065,15 +2194,39 @@ export class TasProject {
     });
   }
 
+  /** Snapshot the current state for the opposite history stack. Serializing a
+   *  100k-frame tape costs ~10 ms, so the text form is produced lazily: the
+   *  parsed object is all undo/redo ever needs, and only the memory budget
+   *  accounting falls back to the string. */
+  _historyEntry(label) {
+    const data = this._data();
+    return { label, data, cache: this.exportActionCache(), ghosts: this.exportGhosts(), bytes: -1, text: null };
+  }
+
+  /** Approximate retained size of a history entry in bytes. */
+  _entryBytes(entry) {
+    if (entry.bytes < 0) {
+      entry.text ??= JSON.stringify(entry.data);
+      entry.bytes = entry.text.length * 2;
+    }
+    return entry.bytes;
+  }
+
+  /** The snapshot of a history entry. Entries produced by this project carry
+   *  `data`; anything deserialized from an older shape only has `text`. */
+  _entryData(entry) {
+    return entry.data ?? JSON.parse(entry.text);
+  }
+
   async undo(options) {
     this._ready();
     if (this._transaction) throw new Error('Finish recording before undo');
     const entry = this._undo.at(-1);
     if (!entry) return false;
-    const current = JSON.stringify(this._data());
-    const currentCache = this.exportActionCache();
-    await this._applyData(JSON.parse(entry.text), { ...options, actionCache: entry.cache });
-    this._undo.pop(); this._redo.push({ label: entry.label, text: current, cache: currentCache });
+    const current = this._historyEntry(entry.label);
+    await this._applyData(this._entryData(entry), { ...options, actionCache: entry.cache, trusted: true });
+    this._restoreGhosts(entry.ghosts);
+    this._undo.pop(); this._redo.push(current);
     return true;
   }
 
@@ -2082,12 +2235,12 @@ export class TasProject {
     if (this._transaction) throw new Error('Finish recording before redo');
     const entry = this._redo.at(-1);
     if (!entry) return false;
-    const current = JSON.stringify(this._data());
-    const currentCache = this.exportActionCache();
-    await this._applyData(JSON.parse(entry.text), { ...options, actionCache: entry.cache });
-    this._redo.pop(); this._undo.push({ label: entry.label, text: current, cache: currentCache });
+    const current = this._historyEntry(entry.label);
+    await this._applyData(this._entryData(entry), { ...options, actionCache: entry.cache, trusted: true });
+    this._restoreGhosts(entry.ghosts);
+    this._redo.pop(); this._undo.push(current);
     return true;
   }
 
-  dispose() { this._ready(); this.resetIntents(); this._core.dispose(); this._slots.clear(); this._slotCaches.clear(); this.disposed = true; }
+  dispose() { this._ready(); this.resetIntents(); this._ghosts?.clear(); this._core.dispose(); this._slots.clear(); this._slotCaches.clear(); this.disposed = true; }
 }

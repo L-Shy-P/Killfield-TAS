@@ -28,6 +28,16 @@ Run the CLI from the Killfield package root. New and cloned projects go to `user
   - Max `5` active bullets per tank (`ammo` counts remaining available shots).
 - **Settlement window**:
   - After one tank is destroyed (`RED_KO` or `BLACK_KO`), the round continues for **75 frames** (`3 s`) before `SETTLE`. If the surviving tank dies during those 75 frames, the round becomes a draw (`同归`). Always verify survival past `settlement`!
+- **Seat vs. displayed colour**:
+  - The engine derives spawn cells and random draws from the **seat index**, so seat 0 and seat 1 can never be swapped without changing the match.
+  - A project recorded in Play mode stores `config.roles = ["black", "red"]` (seat 0 = the AI opponent was black, seat 1 = the human was red). This is **presentation only** — the tape, the physics and every action cache stay keyed by seat.
+  - CLI names follow the recorded pairing: `--seat red`, `--seat black`, `red@…` and `black@…` resolve through `config.roles`, while `--seat 0` / `1` and `0@` / `1@` always name the seat itself. `inspect`, `state` and `timeline` print which seat each colour maps to.
+  - Never "fix" a colour mismatch by swapping seat inputs: use `config.roles` instead.
+- **Capture mode (`逐帧` / `实时`)**:
+  - One state machine owns it. `captureMode` decides which option group is shown; `recording` says whether a live capture is running, and `recording ⇒ live` always holds.
+  - Any explicit mode choice stops a running capture first. `J` (rebindable) starts a live capture from either mode and stops it again; stopping leaves live mode selected, so the button and the shortcut can never disagree.
+  - The timeline stays editable while AI models download: rewriting a recorded frame is pure tape editing and never waits for a model. Only appending a *new* frame (`session.step`) has to wait.
+- **Rebindable keys**: every shortcut in `src/tas-keymap.js` (record, seat, intent, auto-advance, map nav, playback, fullscreen, step, and the five driving keys) can be changed from the deck's 按键 button. Bindings are stored by `KeyboardEvent.code` and persisted in `localStorage`; defaults reproduce the shipped layout exactly.
 - **Action bitmask & DSL**:
   - `1 = up (w/↑)`, `2 = down (s/↓)`, `4 = left (a/←)`, `8 = right (d/→)`, `16 = fire (f/•)`, `0 = none`.
   - Combine with `+`: `up+right`, `down+left+fire`, `up+fire`, `none`.

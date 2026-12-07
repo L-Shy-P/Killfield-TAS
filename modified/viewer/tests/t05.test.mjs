@@ -291,3 +291,40 @@ test('editing mid-tape with T0.5 opponent never livelocks intentCheckpoint even 
     if (game !== null) engine.kf_free(game);
   }
 });
+
+test('Watch evaluation releases a frozen reset without fabricating a score', async () => {
+  const engine = (await WebAssembly.instantiate(engineModule, {})).exports;
+  const handle = engine.kf_new(42, 0);
+  const originalSelf = globalThis.self;
+  try {
+    const buf = new Float32Array(engine.memory.buffer, engine.kf_render_ptr(handle), engine.kf_render_len(handle));
+    const count = buf[5] | 0;
+    const base = 138 + count * 4;
+    const walls = Array.from({ length: count }, (_, index) => Array.from(buf.subarray(138 + index * 4, 142 + index * 4)));
+    const tanks = [...buf.subarray(base, base + 4), ...buf.subarray(base + 6, base + 10)];
+    let resolve;
+    const fakeWorker = { postMessage: message => resolve?.(message) };
+    globalThis.self = fakeWorker;
+    await import('../src/advisory-worker.js');
+    const send = data => fakeWorker.onmessage({ data });
+    send({ type: 'init', source: 't05', module: t05Module, weights: t05Weights });
+    const reset = (sessionId, frozen) => new Promise((done, reject) => {
+      const timer = setTimeout(() => reject(new Error('Watch eval reset did not reply')), 5000);
+      resolve = message => { clearTimeout(timer); done(message); };
+      send({ type: 'watch_reset', source: 't05', sessionId, seed: 42, round: buf[9],
+        mazeW: buf[0], mazeH: buf[1], walls,
+        frame: { frame: 0, frozen, tanks, bullets: [], executedAction: -1 } });
+    });
+    assert.deepEqual(await reset(42, true), { type: 'watch_ack', sessionId: 42 });
+    const active = await reset(43, false);
+    assert.equal(active.type, 'watch_eval');
+    assert.equal(active.sessionId, 43);
+    assert.ok(Number.isFinite(active.eval?.win), 'a live reset still scores normally');
+    send({ type: 'watch_stop' });
+    send({ type: 'unload', sources: ['t05'] });
+  } finally {
+    if (originalSelf === undefined) delete globalThis.self;
+    else globalThis.self = originalSelf;
+    engine.kf_free(handle);
+  }
+});

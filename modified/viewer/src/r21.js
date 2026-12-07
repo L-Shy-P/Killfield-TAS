@@ -632,6 +632,7 @@ function createSharedModelLoader(wasmUrl, weightsUrl, label, defaults = {}) {
   let promise = null;
   let loadedModule = null;
   let lastProgress = null;
+  let activeAbort = null;
   const listeners = new Set();
   const notify = (info) => {
     lastProgress = info;
@@ -640,45 +641,63 @@ function createSharedModelLoader(wasmUrl, weightsUrl, label, defaults = {}) {
     }
   };
   const start = () => {
-    promise ??= (async () => {
-      notify({ label, stage: "fetch", loaded: 0, total: 0 });
-      const [wasmResp, weightsResp] = await Promise.all([fetch(wasmUrl), fetch(weightsUrl)]);
-      if (!wasmResp.ok || !weightsResp.ok) {
-        throw new Error(`${label} 资源加载失败: wasm=${wasmResp.status}, weights=${weightsResp.status}`);
-      }
-      let lastReport = -Infinity;
-      const [wasmBytes, weights] = await Promise.all([
-        wasmResp.arrayBuffer(),
-        readResponseBytes(weightsResp, (loaded, total) => {
-          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-          if (!(total && loaded >= total) && now - lastReport < 60) return;
-          lastReport = now;
-          notify({ label, stage: "download", loaded, total });
-        }),
-      ]);
-      notify({ label, stage: "compile", loaded: weights.byteLength, total: weights.byteLength });
-      const module = await WebAssembly.compile(wasmBytes);
-      loadedModule = module;
-      return {
-        module,
-        wasmBytes,
-        weights,
-        create: (renderBuffer, context = {}) => new R21Controller(module, weights, renderBuffer, {
-          ...defaults,
-          label,
-          seat: context.seat ?? 0,
-          seed: context.seed ?? 0,
-          argmax: context.argmax !== false,
-          heads: context.heads ?? defaults.heads ?? false,
-          deterministicClock: context.deterministicClock !== false,
-        }),
-      };
-    })().catch((error) => {
-      promise = null;
-      loadedModule = null;
-      lastProgress = null;
-      throw error;
-    });
+    if (!promise) {
+      const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+      activeAbort = abortCtrl;
+      const fetchOpts = abortCtrl ? { signal: abortCtrl.signal } : undefined;
+      promise = (async () => {
+        notify({ label, stage: "fetch", loaded: 0, total: 0 });
+        const [wasmResp, weightsResp] = await Promise.all([fetch(wasmUrl, fetchOpts), fetch(weightsUrl, fetchOpts)]);
+        if (!wasmResp.ok || !weightsResp.ok) {
+          throw new Error(`${label} 资源加载失败: wasm=${wasmResp.status}, weights=${weightsResp.status}`);
+        }
+        let lastReport = -Infinity;
+        const [wasmBytes, weights] = await Promise.all([
+          wasmResp.arrayBuffer(),
+          readResponseBytes(weightsResp, (loaded, total) => {
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (!(total && loaded >= total) && now - lastReport < 60) return;
+            lastReport = now;
+            notify({ label, stage: "download", loaded, total });
+          }),
+        ]);
+        if (abortCtrl?.signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        notify({ label, stage: "compile", loaded: weights.byteLength, total: weights.byteLength });
+        const module = await WebAssembly.compile(wasmBytes);
+        if (abortCtrl?.signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        loadedModule = module;
+        return {
+          module,
+          wasmBytes,
+          weights,
+          create: (renderBuffer, context = {}) => new R21Controller(module, weights, renderBuffer, {
+            ...defaults,
+            label,
+            seat: context.seat ?? 0,
+            seed: context.seed ?? 0,
+            argmax: context.argmax !== false,
+            heads: context.heads ?? defaults.heads ?? false,
+            deterministicClock: context.deterministicClock !== false,
+          }),
+        };
+      })().catch((error) => {
+        if (activeAbort === abortCtrl) activeAbort = null;
+        promise = null;
+        loadedModule = null;
+        lastProgress = null;
+        throw error;
+      }).finally(() => {
+        if (activeAbort === abortCtrl) activeAbort = null;
+      });
+    }
     return promise;
   };
   const loader = ({ onProgress, signal } = {}) => {
@@ -714,6 +733,10 @@ function createSharedModelLoader(wasmUrl, weightsUrl, label, defaults = {}) {
     });
   };
   loader.clear = () => {
+    if (activeAbort) {
+      try { activeAbort.abort(); } catch {}
+      activeAbort = null;
+    }
     if (loadedModule) {
       idleInstances.delete(loadedModule);
       loadedModule = null;

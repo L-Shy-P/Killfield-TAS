@@ -3,8 +3,8 @@ import { FABLE_IMPLEMENTATION } from './fable.js?v=fable-20261118';
 import { HybridPolicy as PrismHybridPolicy } from './prism-hybrid.js?v=t05-perf-20261128';
 import { loadPrism2 } from './prism2.js?v=t05-perf2-20261128';
 import { loadV4, getV4WasmBytes, unloadV4 } from './v4bot.js?v=ux9-perf-20261203';
-import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=ux9-perf-20261203';
-import { loadV7, unloadV7 } from './v7.js?v=ux9-perf-20261203';
+import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261205d';
+import { loadV7, unloadV7 } from './v7.js?v=tas-release-20261207c';
 import { HybridPolicy } from './hybrid.js?v=t05-perf-20261128';
 import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
 
@@ -515,8 +515,8 @@ export function populateAiPicker(picker, selected, filter = () => true) {
 }
 
 /** V7 运行时（每个对局单独实例化）的懒加载入口与卸载入口。 */
-export async function loadV7Runtime() {
-  return loadV7();
+export async function loadV7Runtime(onProgress = null) {
+  return loadV7(onProgress);
 }
 
 export function unloadV7Runtime() {

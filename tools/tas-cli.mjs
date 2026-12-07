@@ -87,11 +87,15 @@ function parseArgs(argv) {
   return { cmd: pos[0], args: pos.slice(1), flags };
 }
 
-function parseSeat(v, fallback = 0) {
+function parseSeat(v, fallback = 0, roles = ['red', 'black']) {
   if (v === undefined || v === null || v === true) return fallback;
   const s = String(v).toLowerCase();
-  if (s === '0' || s === 'red' || s === 'r') return 0;
-  if (s === '1' || s === 'black' || s === 'b') return 1;
+  // Seat indices stay authoritative (the engine derives spawn cells from them);
+  // red / black resolve through the project's recorded display pairing.
+  if (s === '0') return 0;
+  if (s === '1') return 1;
+  if (s === 'red' || s === 'r') return roles[1] === 'red' ? 1 : 0;
+  if (s === 'black' || s === 'b') return roles[1] === 'black' ? 1 : 0;
   throw new Error(`Invalid --seat "${v}" (expected 0/1 or red/black)`);
 }
 
@@ -113,17 +117,19 @@ async function simulateMapToEnd(project, mapIndex) {
   const target = project.maps[mapIndex].inputs.length;
   if (target > 0) await project.seekAsync(target);
   const m = project.maps[mapIndex];
-  const st = analyzeRenderBuffer(project.adapter.readRender(), null, project.adapter.ammo?.());
+  const st = analyzeRenderBuffer(project.adapter.readRender(), null, project.adapter.ammo?.(), project.roles);
   const deaths = m.markers?.deaths ?? [null, null];
+  const redSeat = project.isRedSeat(1) ? 1 : 0;
   return {
     mapIndex,
     seed: mapSeed(project.config, mapIndex),
     length: m.inputs.length,
     playableLength: project.playableLength,
     controllers: project.controllersAt(0, mapIndex),
+    roles: [...project.roles],
     markers: {
-      redDeath: deaths[0] ?? null,
-      blackDeath: deaths[1] ?? null,
+      redDeath: deaths[redSeat] ?? null,
+      blackDeath: deaths[1 - redSeat] ?? null,
       settlement: m.markers?.settlement ?? null,
       end: m.markers?.end ?? null,
     },
@@ -246,14 +252,17 @@ async function main() {
         file: path.relative(REPO_ROOT, projectFile).replace(/\\/g, '/'),
         revision: envelope.revision ?? 0,
         controllers: project.config.controllers,
+        roles: [...project.roles],
         activeMapIndex: project.activeMapIndex,
         maps,
       };
       printOutput(info, (d) => {
+        const redSeat = d.roles[1] === 'red' ? 1 : 0;
+        const blackSeat = 1 - redSeat;
         const lines = [
           `Project: "${d.title}" (${d.id})`,
           `File:    ${d.file}  (rev ${d.revision})`,
-          `Sides:   Red=${d.controllers[0]} (${CONTROLLER_NAMES[d.controllers[0]] ?? d.controllers[0]}) vs Black=${d.controllers[1]} (${CONTROLLER_NAMES[d.controllers[1]] ?? d.controllers[1]})`,
+          `Sides:   Red=${d.controllers[redSeat]} (${CONTROLLER_NAMES[d.controllers[redSeat]] ?? d.controllers[redSeat]}) [seat ${redSeat}] vs Black=${d.controllers[blackSeat]} (${CONTROLLER_NAMES[d.controllers[blackSeat]] ?? d.controllers[blackSeat]}) [seat ${blackSeat}]`,
           `Maps (${d.maps.length}):`,
           '  Idx  Seed        Len  RedKO  BlkKO  Settle  End  Score  Status',
         ];
@@ -285,7 +294,7 @@ async function main() {
       }
       await project.seekAsync(frame);
       const curBuf = Float32Array.from(adapter.readRender());
-      const state = analyzeRenderBuffer(curBuf, prevBuf, adapter.ammo?.());
+      const state = analyzeRenderBuffer(curBuf, prevBuf, adapter.ammo?.(), project.roles);
       const rawIn = project.maps[mapIndex].inputs[frame] ?? [0, 0];
       const packed = project.frameActions(frame);
       const resolved = [0, 1].map((s) => {
@@ -295,7 +304,7 @@ async function main() {
       });
       let evalOut = null;
       if (evalModel && evalModel !== 'true') {
-        const seat = parseSeat(flags.seat, 0);
+        const seat = parseSeat(flags.seat, 0, project.roles);
         project.setIntentEnabled(true);
         project.setIntentSource(seat, evalModel);
         project.updateIntents({ budgetMs: 800, currentOnly: true });
@@ -316,13 +325,16 @@ async function main() {
           };
         }
       }
+      const redSeat = project.isRedSeat(1) ? 1 : 0;
+      const blackSeat = 1 - redSeat;
       const payload = {
         mapIndex,
         frame,
         controllers: project.controllersAt(frame),
+        roles: [...project.roles],
         inputs: {
-          red: formatActionMask(resolved[0], { ascii: true }),
-          black: formatActionMask(resolved[1], { ascii: true }),
+          red: formatActionMask(resolved[redSeat], { ascii: true }),
+          black: formatActionMask(resolved[blackSeat], { ascii: true }),
         },
         maze: state.maze,
         scores: state.scores,
@@ -336,7 +348,7 @@ async function main() {
       printOutput(payload, (d) => {
         const lines = [
           `Map ${d.mapIndex} · Frame ${d.frame} · Score ${d.scores[0]}-${d.scores[1]} · Maze ${d.maze.cols}x${d.maze.rows} (scale=${d.maze.scale})`,
-          `Inputs: Red=${d.inputs.red} (${d.controllers[0]}) | Black=${d.inputs.black} (${d.controllers[1]})`,
+          `Inputs: Red=${d.inputs.red} (${d.controllers[redSeat]}) [seat ${redSeat}] | Black=${d.inputs.black} (${d.controllers[blackSeat]}) [seat ${blackSeat}]`,
         ];
         for (const t of d.tanks) {
           if (!t) continue;
@@ -367,7 +379,7 @@ async function main() {
       const from = Math.max(0, Number(flags.from ?? 0));
       const to = Math.min(len, Number(flags.to ?? Math.min(len, from + 60)));
       await project.seekAsync(to);
-      const seat = parseSeat(flags.seat, 0);
+      const seat = parseSeat(flags.seat, 0, project.roles);
       if (evalModel && evalModel !== 'true') {
         project.setIntentEnabled(true);
         project.setIntentSource(seat, evalModel);
@@ -377,6 +389,8 @@ async function main() {
         }
       }
       const mk = project.maps[mapIndex].markers ?? {};
+      const redSeat = project.isRedSeat(1) ? 1 : 0;
+      const blackSeat = 1 - redSeat;
       const rows = [];
       for (let f = from; f < to; f++) {
         const raw = project.maps[mapIndex].inputs[f] ?? [0, 0];
@@ -385,17 +399,17 @@ async function main() {
         const maskFor = (s) => (ctrls[s] === 'manual' || (raw[s] & TAS_OVERRIDE_BIT))
           ? (raw[s] & TAS_ACTION_MASK)
           : (packed != null ? ((packed >> (8 * s)) & 255) : null);
-        const rMask = maskFor(0);
-        const bMask = maskFor(1);
+        const rMask = maskFor(redSeat);
+        const bMask = maskFor(blackSeat);
         const events = [];
-        if (mk.deaths?.[0] === f) events.push('RED_KO');
-        if (mk.deaths?.[1] === f) events.push('BLACK_KO');
+        if (mk.deaths?.[redSeat] === f) events.push('RED_KO');
+        if (mk.deaths?.[blackSeat] === f) events.push('BLACK_KO');
         if (mk.settlement === f) events.push('SETTLE');
         if (mk.end === f) events.push('END');
         let scoreInfo = null;
         if (evalModel && evalModel !== 'true') {
           const intent = project.intentAt(f, seat);
-          const ev = intent ? scoreAction(intent, seat === 0 ? (rMask ?? 0) : (bMask ?? 0)) : null;
+          const ev = intent ? scoreAction(intent, seat === redSeat ? (rMask ?? 0) : (bMask ?? 0)) : null;
           if (ev) {
             scoreInfo = {
               score: Math.round(ev.score),
@@ -408,15 +422,15 @@ async function main() {
         rows.push({
           frame: f,
           red: formatActionMask(rMask, { ascii: true }),
-          redSrc: ctrls[0] === 'manual' ? 'player' : (raw[0] & TAS_OVERRIDE_BIT ? 'override' : ctrls[0]),
+          redSrc: ctrls[redSeat] === 'manual' ? 'player' : (raw[redSeat] & TAS_OVERRIDE_BIT ? 'override' : ctrls[redSeat]),
           black: formatActionMask(bMask, { ascii: true }),
-          blackSrc: ctrls[1] === 'manual' ? 'player' : (raw[1] & TAS_OVERRIDE_BIT ? 'override' : ctrls[1]),
+          blackSrc: ctrls[blackSeat] === 'manual' ? 'player' : (raw[blackSeat] & TAS_OVERRIDE_BIT ? 'override' : ctrls[blackSeat]),
           events,
           eval: scoreInfo,
         });
       }
-      printOutput({ mapIndex, from, to, rows }, (d) => {
-        const lines = [`Map ${d.mapIndex} Timeline [${d.from}..${d.to - 1}]:`, 'Frame  Red (src)               Black (src)             Eval / Events'];
+      printOutput({ mapIndex, from, to, roles: [...project.roles], rows }, (d) => {
+        const lines = [`Map ${d.mapIndex} Timeline [${d.from}..${d.to - 1}]  (red=seat ${redSeat}, black=seat ${blackSeat}):`, 'Frame  Red (src)               Black (src)             Eval / Events'];
         for (const r of d.rows) {
           const rCol = `${r.red} (${r.redSrc})`.padEnd(23);
           const bCol = `${r.black} (${r.blackSrc})`.padEnd(23);
@@ -432,7 +446,7 @@ async function main() {
     if (cmd === 'eval') {
       const model = String(flags.model ?? flags.eval ?? 'hybrid');
       await runtime.ensureControllers([model]);
-      const seat = parseSeat(flags.seat, 0);
+      const seat = parseSeat(flags.seat, 0, project.roles);
       const from = Number(flags.from ?? flags.frame ?? 0);
       const to = flags.to != null ? Number(flags.to) : from;
       const len = project.maps[mapIndex].inputs.length;
@@ -505,10 +519,10 @@ async function main() {
     }
 
     if (cmd === 'edit') {
-      const defaultSeat = parseSeat(flags.seat, 0);
+      const defaultSeat = parseSeat(flags.seat, 0, project.roles);
       const rawOps = flags.file ? fs.readFileSync(path.resolve(flags.file), 'utf8') : flags.ops;
       if (!rawOps) throw new Error('edit requires --ops "<dsl>" or --file <ops.json>');
-      const ops = parseOpsSpec(rawOps, defaultSeat);
+      const ops = parseOpsSpec(rawOps, defaultSeat, project.roles);
       const before = await simulateMapToEnd(project, mapIndex);
 
       let maxFrameTouched = before.length;
@@ -574,7 +588,7 @@ async function main() {
     }
 
     if (cmd === 'adopt-ai') {
-      const seat = parseSeat(flags.seat, 0);
+      const seat = parseSeat(flags.seat, 0, project.roles);
       const model = String(flags.model ?? 'hybrid');
       const from = Number(flags.from ?? 0);
       const to = Number(flags.to ?? (from + 30));
@@ -615,7 +629,7 @@ async function main() {
     }
 
     if (cmd === 'search') {
-      const seat = parseSeat(flags.seat, 0);
+      const seat = parseSeat(flags.seat, 0, project.roles);
       const fromFrame = Number(flags.from ?? flags.frame ?? 0);
       const horizon = Math.max(5, Math.min(120, Number(flags.horizon ?? 35)));
       const goal = String(flags.goal ?? 'win');
@@ -625,7 +639,7 @@ async function main() {
       });
       let appliedSummary = null;
       if (flags.apply && results.length) {
-        const ops = parseOpsSpec(results[0].ops, seat);
+        const ops = parseOpsSpec(results[0].ops, seat, project.roles);
         const m = project.maps[mapIndex];
         for (const op of ops) {
           for (let f = op.from; f <= op.to; f++) {
@@ -687,7 +701,7 @@ async function main() {
           }
           if (k === f - 1) prevBuf = buf;
           if (k === f) {
-            const state = analyzeRenderBuffer(buf, prevBuf, adapter.ammo?.());
+            const state = analyzeRenderBuffer(buf, prevBuf, adapter.ammo?.(), project.roles);
             panels.push({ frame: f, state, trails });
           }
         }

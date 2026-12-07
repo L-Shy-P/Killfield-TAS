@@ -148,15 +148,24 @@ export function formatActionMask(mask, { ascii = false } = {}) {
  * DSL examples:
  *   "0-15:up+right, 16:up+fire, 17-30:left"
  *   "red@10-20:up+fire; black@15:ai"
+ * `roles` maps the red / black names onto seat indices for projects whose
+ * recorded display pairing differs from the default; numeric prefixes always
+ * name the seat itself.
  */
-export function parseOpsSpec(opsInput, defaultSeat = 0) {
+export function parseOpsSpec(opsInput, defaultSeat = 0, roles = ['red', 'black']) {
+  const seatForTag = (tag) => {
+    const s = String(tag).toLowerCase();
+    if (s === '0') return 0;
+    if (s === '1') return 1;
+    if (s === 'red' || s === 'r') return roles[1] === 'red' ? 1 : 0;
+    if (s === 'black' || s === 'b') return roles[1] === 'black' ? 1 : 0;
+    return null;
+  };
   if (Array.isArray(opsInput)) {
     return opsInput.map((item) => {
       const from = Number(item.from ?? item.frame);
       const to = Number(item.to ?? from);
-      const seat = item.seat === 'red' || item.seat === 0 ? 0
-        : item.seat === 'black' || item.seat === 1 ? 1
-        : defaultSeat;
+      const seat = item.seat === undefined || item.seat === null ? defaultSeat : (seatForTag(item.seat) ?? defaultSeat);
       const parsed = parseActionSpec(item.action ?? item.mask ?? 0);
       if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) {
         throw new Error(`Invalid frame range in op: ${JSON.stringify(item)}`);
@@ -167,7 +176,7 @@ export function parseOpsSpec(opsInput, defaultSeat = 0) {
   const text = String(opsInput ?? '').trim();
   if (!text) return [];
   if (text.startsWith('[')) {
-    return parseOpsSpec(JSON.parse(text), defaultSeat);
+    return parseOpsSpec(JSON.parse(text), defaultSeat, roles);
   }
   const ops = [];
   for (const chunk of text.split(/[;,]+/).map(s => s.trim()).filter(Boolean)) {
@@ -182,9 +191,9 @@ export function parseOpsSpec(opsInput, defaultSeat = 0) {
     if (atIdx >= 0) {
       const sTag = lhs.slice(0, atIdx).trim().toLowerCase();
       lhs = lhs.slice(atIdx + 1).trim();
-      if (sTag === 'red' || sTag === 'r' || sTag === '0') seat = 0;
-      else if (sTag === 'black' || sTag === 'b' || sTag === '1') seat = 1;
-      else throw new Error(`Invalid seat prefix "${sTag}" in "${chunk}" (use red/black or 0/1)`);
+      const resolved = seatForTag(sTag);
+      if (resolved === null) throw new Error(`Invalid seat prefix "${sTag}" in "${chunk}" (use red/black or 0/1)`);
+      seat = resolved;
     }
     const rangeMatch = lhs.match(/^(\d+)(?:\s*(?:-|\.\.)\s*(\d+))?$/);
     if (!rangeMatch) throw new Error(`Invalid frame range "${lhs}" in "${chunk}"`);
@@ -971,8 +980,12 @@ function normalizeDeg(deg) {
 /**
  * Parse a WASM render buffer (plus optional previous-frame buffer for bullet velocities)
  * into a comprehensive, LLM-intuitive spatial & tactical snapshot.
+ * `roles` only relabels `tanks[].name` for projects whose recorded display
+ * pairing differs from the default; every geometric quantity (distances, aim
+ * errors, scores) stays keyed by seat index because that is what the engine
+ * simulated.
  */
-export function analyzeRenderBuffer(buf, prevBuf = null, ammo = null) {
+export function analyzeRenderBuffer(buf, prevBuf = null, ammo = null, roles = ['red', 'black']) {
   const cols = buf[0] | 0;
   const rows = buf[1] | 0;
   const scale = buf[2];
@@ -1012,7 +1025,7 @@ export function analyzeRenderBuffer(buf, prevBuf = null, ammo = null) {
     } : null;
     tanks[seat] = {
       seat,
-      name: seat === 0 ? 'red' : 'black',
+      name: roles[seat === 1 ? 1 : 0] ?? (seat === 0 ? 'red' : 'black'),
       alive,
       x: Math.round(x * 10) / 10,
       y: Math.round(y * 10) / 10,

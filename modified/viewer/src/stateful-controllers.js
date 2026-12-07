@@ -1,4 +1,4 @@
-import { isStatefulController } from './controllers.js?v=ux9-perf-20261203';
+import { isStatefulController } from './controllers.js?v=tas-release-20261205d';
 
 /** 单席位生命周期与 TAS 回档。上下文（种子等）由外部提供，
  *  让 R2.1 之类自带随机数的策略也能在 TAS 中复现。 */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TasUI, timelineWindow, TIMELINE_ROW_HEIGHT } from '../src/tas-ui.js';
+import { TasUI, timelineWindow, TIMELINE_ROW_HEIGHT, timelineScrubPosition } from '../src/tas-ui.js';
 
 test('virtual timeline reaches zero, a distant frame and the append row with bounded DOM work', () => {
   const first = timelineWindow(100_000, 0, 300);
@@ -16,6 +16,20 @@ test('virtual timeline reaches zero, a distant frame and the append row with bou
   assert.ok(last.start <= 100_000);
   assert.deepEqual(timelineWindow(0, 0, 300), { start: 0, end: 1, total: 1 });
   assert.equal(timelineWindow(12, -1000, 0).start, 0);
+});
+
+test('a partial last row remains in the visible window after a rapid scroll jump', () => {
+  assert.deepEqual(timelineWindow(10, 26, 28, 27, 0), { start: 0, end: 2, total: 11 });
+  assert.deepEqual(timelineWindow(10, 26, 29, 27, 0), { start: 0, end: 3, total: 11 });
+  assert.deepEqual(timelineWindow(10, 1e9, 29, 27, 0), { start: 9, end: 11, total: 11 });
+});
+
+test('native scroll positions map to a continuous playhead and retain exact endpoints', () => {
+  assert.deepEqual(timelineScrubPosition(0, 300, 101, 100, 20), { frame: 0, y: 0 });
+  const middle = timelineScrubPosition(500, 300, 101, 100, 20);
+  assert.equal(middle.frame, (500 + middle.y) / 27);
+  assert.equal(timelineScrubPosition(2427, 300, 101, 100, 20).frame, 100);
+  assert.equal(timelineScrubPosition(0, 300, 4, 3, 2).frame, 2);
 });
 
 // Minimal node tree for verifying identity and the exact DOM properties the

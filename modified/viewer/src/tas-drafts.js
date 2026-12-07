@@ -16,6 +16,7 @@ export class DraftRepository {
     this.liveId = id ?? globalThis.crypto.randomUUID().replaceAll('-', '');
     this.lastStatus = { mode: 'idle', updatedAt: null, error: null };
     this.queue = Promise.resolve();
+    this._serverUnavailable = false;
   }
 
   _status(value) { this.lastStatus = value; this.onStatus(value); }
@@ -29,10 +30,51 @@ export class DraftRepository {
     return records;
   }
 
+  _writeLocalCatalog(catalog, keepId) {
+    try {
+      this.storage.setItem(KEY, JSON.stringify(catalog));
+      return;
+    } catch (firstError) {
+      // Static hosts fall back to localStorage (~5 MB). Strip bulky action caches and
+      // prune oldest archived drafts so quota pressure never bricks new saves/edits.
+      let pruned = false;
+      for (const entry of Object.values(catalog)) {
+        if (entry && 'actionCache' in entry) {
+          delete entry.actionCache;
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        try {
+          this.storage.setItem(KEY, JSON.stringify(catalog));
+          return;
+        } catch {}
+      }
+      const evictable = Object.entries(catalog)
+        .filter(([id, entry]) => id !== keepId && id !== this.liveId && entry?.archive)
+        .sort((a, b) => (a[1]?.updatedAt ?? '').localeCompare(b[1]?.updatedAt ?? ''));
+      for (const [oldId] of evictable) {
+        delete catalog[oldId];
+        try {
+          this.storage.setItem(KEY, JSON.stringify(catalog));
+          return;
+        } catch {}
+      }
+      throw firstError;
+    }
+  }
+
   async _request(path, options) {
-    if (!this.fetcher) throw new Error('Draft server unavailable');
+    if (!this.fetcher || this._serverUnavailable) throw new Error('Draft server unavailable');
     const fetchDraft = async requestOptions => {
       const response = await this.fetcher(path, { cache: 'no-store', ...requestOptions });
+      const contentType = response.headers?.get?.('Content-Type') ?? null;
+      const isHtmlOrText = contentType !== null && !contentType.includes('application/json');
+      if ([405, 501].includes(response.status) || ((response.status === 404 || response.ok) && isHtmlOrText) ||
+          (path === '/api/tas/drafts' && response.status === 404)) {
+        this._serverUnavailable = true;
+        throw new Error(`Draft server HTTP ${response.status}`);
+      }
       if (!response.ok) throw new Error(`Draft server HTTP ${response.status}`);
       const value = await response.json();
       if (value.error) throw new Error(value.error);
@@ -85,7 +127,7 @@ export class DraftRepository {
           };
           const catalog = this._localRecords();
           catalog[id] = record;
-          this.storage.setItem(KEY, JSON.stringify(catalog));
+          this._writeLocalCatalog(catalog, id);
           this._status({ mode: 'browser', updatedAt: record.updatedAt, error: serverError.message });
           return metadata(record);
         } catch (storageError) {
@@ -146,9 +188,10 @@ export class DraftRepository {
         const catalog = this._localRecords();
         catalog[id] = { ...payload, updatedAt: new Date().toISOString(), mapCount: captured.maps?.length || 1,
           frameCount: captured.maps?.reduce((n, map) => n + (map.inputs?.length ?? 0), 0) ?? captured.inputs?.length ?? 0 };
-        this.storage.setItem(KEY, JSON.stringify(catalog));
+        this._writeLocalCatalog(catalog, id);
       }
     } catch (error) { console.error('TAS close-time browser draft failed', error); }
+    if (this._serverUnavailable) return;
     try {
       if (sender && !sender('/api/tas/drafts', new Blob([JSON.stringify(payload)], { type: 'application/json' }))) {
         console.error('TAS close-time disk draft could not be queued');

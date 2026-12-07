@@ -38,3 +38,14 @@ export function simulationBudget(accumulator, elapsedMs, stepMs, maxCatchupMs, h
   }
   return { steps: due, remainder: total - due * stepMs, dropped: 0 };
 }
+
+/** Yield only between complete ticks, carrying their unused time to the next draw. */
+export function runSimulationBudget(budget, stepMs, step, shouldYield = null) {
+  let completed = 0;
+  while (completed < budget.steps) {
+    step();
+    completed += 1;
+    if (completed < budget.steps && shouldYield?.()) break;
+  }
+  return budget.remainder + (budget.steps - completed) * stepMs;
+}

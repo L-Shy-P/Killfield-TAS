@@ -2,6 +2,15 @@
 
 All commands accept `--json` for structured machine-readable output.
 
+## Seat vs. colour
+
+The engine derives spawn cells and random draws from the **seat index**, so seats can never be swapped without changing the match. A project recorded in Play mode stores `config.roles = ["black", "red"]` (seat 0 was the AI opponent shown black, seat 1 was the human shown red). This is presentation only — the tape, the physics and every action cache stay keyed by seat.
+
+- `--seat red` / `--seat black`, and the `red@` / `black@` op prefixes, resolve through `config.roles`.
+- `--seat 0` / `--seat 1`, and the `0@` / `1@` op prefixes, always name the seat itself.
+- `inspect`, `state` and `timeline` report `roles` and print which seat each colour maps to.
+- Never "fix" a colour mismatch by swapping seat inputs — set `config.roles` instead.
+
 ---
 
 ## 1. Project & Model Discovery
@@ -68,7 +77,7 @@ Note: Keep temporary renders inside a scratch directory (not `userdata/` or `ori
 - Inclusive range: `0-15:up+right` (or `0..15:up+right`)
 - Multiple clauses separated by `,` or `;`:
   `"0-12:up+right, 13:up+fire, 14-28:down+left, 29-40:none"`
-- Per-clause seat prefix (`red@` / `black@` / `0@` / `1@`):
+- Per-clause seat prefix (`red@` / `black@` / `0@` / `1@`); `red`/`black` follow the project's recorded `config.roles`, `0`/`1` name the seat:
   `"red@10-20:up+left, black@15:ai"`
 - Valid key tokens:
   - Forward (`1`): `up`, `u`, `w`, `fwd`, `↑`

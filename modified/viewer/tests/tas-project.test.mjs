@@ -383,3 +383,92 @@ test('explicit frozen stepping preserves the tape and finds the final frame with
     } finally { f.close(); }
   }
 });
+
+test('a recorded red/black pairing is presentation only: identical world, tape and action cache', async () => {
+  const plain = await fixture();
+  const swapped = await fixture();
+  try {
+    for (let i = 0; i < 120; i++) plain.session.step(action(i), { silent: true });
+    const tape = plain.session.exportProject();
+    const expected = plain.observe();
+    // Play records the human on seat 1 as red and the opponent on seat 0 as black.
+    const recorded = { ...tape, config: { ...tape.config, roles: ['black', 'red'] } };
+    await swapped.session.importProjectAsync(recorded, { actionCache: plain.session.exportActionCache() });
+
+    // The engine keys spawn cells and random draws off the seat index, so the
+    // pairing must never move a single bit of the simulation.
+    assert.deepEqual(swapped.observe().buffer, expected.buffer, 'swapping the displayed roles changes no render word');
+    assert.deepEqual(swapped.observe().js.score, expected.js.score);
+    assert.deepEqual(swapped.observe().js.frame, expected.js.frame);
+    assert.deepEqual(swapped.observe().js.round, expected.js.round);
+    assert.deepEqual(swapped.session.inputs, plain.session.inputs);
+    assert.deepEqual(swapped.session.exportActionCache(), plain.session.exportActionCache());
+    assert.deepEqual(swapped.session.roles, ['black', 'red']);
+    assert.equal(swapped.session.isRedSeat(1), true);
+    assert.equal(swapped.session.isRedSeat(0), false);
+    assert.equal(swapped.session.seatForRole('red'), 1);
+    assert.equal(swapped.session.seatForRole('black'), 0);
+    assert.deepEqual(plain.session.roles, ['red', 'black']);
+    // A default pairing is not persisted, so legacy files keep their exact bytes.
+    assert.equal(Object.hasOwn(plain.session.exportProject().config, 'roles'), false);
+    // Round-tripping keeps the recorded pairing.
+    assert.deepEqual(swapped.session.exportProject().config.roles, ['black', 'red']);
+  } finally { plain.close(); swapped.close(); }
+});
+
+test('undo and redo stay exact across a deep history with lazy serialization', async () => {
+  const f = await fixture();
+  const { session } = f;
+  try {
+    session.beginTransaction('record');
+    for (let i = 0; i < 400; i++) session.step(action(i), { silent: true });
+    session.endTransaction();
+
+    const states = [f.observe()];
+    const tapes = [session.exportProject()];
+    // Recording crossed several rounds, so edit inside the map the cursor ended
+    // on rather than at an absolute frame that may belong to an earlier one.
+    const tail = session.length;
+    for (let i = 0; i < 8; i++) {
+      const frame = Math.max(0, tail - 2 - i);
+      session.beginTransaction('edit ' + i);
+      session.edit(frame, [31, 0]);
+      session.endTransaction();
+      states.push(f.observe());
+      tapes.push(session.exportProject());
+    }
+    assert.equal(session._undo.length, 9, 'one recording plus eight edits');
+
+    // Each undo removes the last edit, so the first undo lands on states[7] and
+    // the eighth on states[0]. The recording itself stays undoable after that.
+    for (let i = 7; i >= 0; i--) {
+      await session.undo();
+      assert.deepEqual(f.observe().buffer, states[i].buffer, `undo to step ${i} restores the exact world`);
+      assert.deepEqual(session.exportProject(), tapes[i], `undo to step ${i} restores the exact tape`);
+    }
+    assert.equal(session.canUndo, true, 'the recording itself is still undoable');
+    for (let i = 1; i <= 8; i++) {
+      await session.redo();
+      assert.deepEqual(f.observe().buffer, states[i].buffer, `redo to step ${i} restores the exact world`);
+      assert.deepEqual(session.exportProject(), tapes[i], `redo to step ${i} restores the exact tape`);
+    }
+    assert.equal(session.canRedo, false);
+
+    // A history entry keeps its parsed snapshot, so undo never re-parses.
+    const entry = session._undo.at(-1);
+    assert.ok(entry.data, 'entries carry the parsed snapshot');
+    assert.equal(entry.text, null, 'and defer serialization until the budget needs it');
+    assert.ok(session._entryBytes(entry) > 0);
+    assert.equal(typeof entry.text, 'string');
+  } finally { f.close(); }
+});
+
+test('an invalid role mapping is rejected before any simulation runs', async () => {
+  for (const roles of [['red', 'red'], ['black', 'black'], ['red'], ['red', 'blue'], 'red']) {
+    const f = await fixture();
+    try {
+      assert.throws(() => new TasSession(f.adapter, { ...config, roles }, identity, { checkpointInterval: 17, maxCheckpoints: 6 }),
+        /阵营显示映射无效/);
+    } finally { f.close(); }
+  }
+});

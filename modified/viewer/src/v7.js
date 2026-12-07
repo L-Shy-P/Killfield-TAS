@@ -5,8 +5,25 @@ export const V7_SEARCH_STEPS = 8;
 let loadPromise = null;
 
 /** 读取 V7 运行时与共享权重；返回可直接 kf_new 的引擎导出。 */
-export function loadV7() {
+export function loadV7(onProgress = null) {
   loadPromise ??= (async () => {
+    // Report byte progress so the toolbar pill and the model library can show a
+    // real bar instead of an indeterminate spinner for this 25.7 MB download.
+    const readWithProgress = async (response, label) => {
+      const total = Number(response.headers.get('Content-Length')) || 0;
+      if (!response.body?.getReader || !total) return new Uint8Array(await response.arrayBuffer());
+      const reader = response.body.getReader();
+      const bytes = new Uint8Array(total);
+      let loaded = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, loaded);
+        loaded += value.byteLength;
+        onProgress?.({ label, loaded, total });
+      }
+      return bytes;
+    };
     const [runtimeResp, weightsResp] = await Promise.all([
       fetch(new URL("../assets/kfv7-runtime.wasm", import.meta.url)),
       fetch(new URL("../assets/v71.kfv7", import.meta.url)),
@@ -16,8 +33,9 @@ export function loadV7() {
     }
     const [runtimeBytes, weights] = await Promise.all([
       runtimeResp.arrayBuffer(),
-      weightsResp.arrayBuffer().then((buf) => new Uint8Array(buf)),
+      readWithProgress(weightsResp, 'V7.1 (9.25B)'),
     ]);
+    onProgress?.({ label: 'V7.1 (9.25B)', stage: 'compile' });
     const { module, instance } = await WebAssembly.instantiate(runtimeBytes, {});
     return { module, engine: instance.exports, weights, wasmBytes: runtimeBytes };
   })().catch((error) => {

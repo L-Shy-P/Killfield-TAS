@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=ux9-perf-20261203';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=tas-release-20261207c';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;
@@ -30,6 +30,23 @@ export function throwIfSeekCancelled(signal) {
   if (signal?.aborted) throw new DOMException('TAS seek cancelled', 'AbortError');
 }
 
+export const DEFAULT_SEAT_ROLES = Object.freeze(['red', 'black']);
+
+/** Which display role (red / black) each seat wears. The engine derives spawn
+ *  cells and random draws from the seat index, so a recorded match cannot be
+ *  replayed with its seats swapped — only the presentation may be remapped.
+ *  This is metadata only: it never changes simulation, cached actions or any
+ *  action-cache key. */
+export function seatRolesValue(roles) {
+  if (roles === undefined || roles === null) return undefined;
+  if (!Array.isArray(roles) || roles.length !== 2
+      || !roles.every((role) => role === 'red' || role === 'black')
+      || roles[0] === roles[1]) {
+    throw new Error("Invalid seat role mapping / 阵营显示映射无效");
+  }
+  return [...roles];
+}
+
 function configValue(config) {
   if (!config || !Number.isInteger(config.seed) || config.seed < 0 || config.seed > 0xffffffff
       || !Array.isArray(config.controllers) || config.controllers.length !== 2
@@ -45,6 +62,10 @@ function configValue(config) {
     }
     value.mapSeeds = [...config.mapSeeds];
   }
+  const roles = seatRolesValue(config.roles);
+  // Only a non-default mapping is stored, so files written by earlier builds
+  // and every project created here keep the exact legacy bytes.
+  if (roles && (roles[0] !== DEFAULT_SEAT_ROLES[0] || roles[1] !== DEFAULT_SEAT_ROLES[1])) value.roles = roles;
   return value;
 }
 
@@ -355,14 +376,14 @@ export class TasSession {
     }
   }
 
-  stepBack() {
+  stepBack({ preservePresentation = false } = {}) {
     this._ready();
     if (this.frame <= 0) return false;
     const target = this.frame - 1;
     // Fast O(1) restore if target is already in checkpoints or the rolling rewind cache.
     const direct = this._snapshotAt(target);
     if (direct) {
-      this.adapter.restore(direct, { background: false });
+      this.adapter.restore(direct, { background: preservePresentation });
       this.frame = target;
       if (this._rewindCache.has(target)) {
         this._releaseSnapshot(this._rewindCache.get(target));
@@ -372,7 +393,7 @@ export class TasSession {
     }
     // Refill the 16-frame rolling rewind window along the single checkpoint replay pass.
     this._clearRewindCache();
-    for (const _ of this._seekFrames(target, { cacheRewind: true })) { /* synchronous refill */ }
+    for (const _ of this._seekFrames(target, { cacheRewind: true, background: preservePresentation })) { /* synchronous refill */ }
     return true;
   }
 

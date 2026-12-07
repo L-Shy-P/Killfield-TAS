@@ -29,25 +29,44 @@ function enabledButtons(record) { return optionButtons(record).filter((button) =
 
 const MAX_POPUP_HEIGHT = 272;
 
+export function pickerPopupWidth(triggerRight, preferredWidth, viewportWidth, margin = 8) {
+  const width = Math.min(Math.max(0, viewportWidth - 2 * margin), preferredWidth);
+  return { width, left: Math.max(margin, Math.min(triggerRight - width, viewportWidth - width - margin)) };
+}
+
 function position(record) {
   if (!record.picker.isConnected || record.select.disabled || record.trigger.disabled) { closePickers(); return; }
-  const box = record.picker.getBoundingClientRect();
-  const width = Math.max(box.width + 2, 128);
+  const box = record.trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   if (box.bottom <= 0 || box.top >= viewport.clientHeight) { closePickers(); return; }
-  const left = Math.max(8, Math.min(box.left - 1, viewport.clientWidth - width - 8));
+  const preferred = Math.max(record.picker.getBoundingClientRect().width + 2, box.width, 128);
+  const { width, left } = pickerPopupWidth(box.right, preferred, viewport.clientWidth);
+  const popup = record.popup;
   const below = viewport.clientHeight - box.bottom - 14;
   const above = box.top - 14;
-  Object.assign(record.menu.style, { left: `${left}px`, width: `${width}px` });
-  const desired = Math.min(record.menu.scrollHeight + 4, MAX_POPUP_HEIGHT);
+  popup.style.width = width + 'px';
+  const desired = Math.min(record.menu.scrollHeight + 2, MAX_POPUP_HEIGHT);
   const aboveMenu = desired > below && above > below;
   const maxHeight = Math.max(64, Math.min(MAX_POPUP_HEIGHT, aboveMenu ? above : below));
-  record.menu.style.maxHeight = `${maxHeight}px`;
-  const renderedHeight = Math.min(record.menu.offsetHeight || desired, maxHeight);
+  record.menu.style.maxHeight = Math.max(0, maxHeight - 2) + 'px';
+  const renderedHeight = Math.min(popup.offsetHeight || desired, maxHeight);
   const top = aboveMenu
     ? Math.max(8, box.top - renderedHeight - 6)
     : Math.min(viewport.clientHeight - renderedHeight - 8, box.bottom + 6);
-  record.menu.style.top = `${top}px`;
+  // While a modal animates its transform it is the fixed containing block.
+  // Use that temporary coordinate system; after it settles, return to viewport coordinates.
+  const surface = popup.parentElement;
+  if (surface?.matches('dialog[open]') && getComputedStyle(surface).transform !== 'none') {
+    popup.style.left = popup.style.top = '0px';
+    const zero = popup.getBoundingClientRect();
+    const sx = zero.width / Math.max(1, popup.offsetWidth) || 1;
+    const sy = zero.height / Math.max(1, popup.offsetHeight) || 1;
+    popup.style.left = (left - zero.left) / sx + 'px';
+    popup.style.top = (top - zero.top) / sy + 'px';
+  } else {
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
+  }
 }
 
 export function closePickers(except = null, { focus = false } = {}) {
@@ -62,7 +81,8 @@ export function closePickers(except = null, { focus = false } = {}) {
   optionButtons(record).forEach((button) => { button.tabIndex = -1; });
   // Keep the closing surface at its viewport position until its fade finishes.
   // Opening the same picker again cancels this particular return to its owner.
-  const exit = record.menu.getAnimations().map(animation => animation.finished);
+  record.popup.dataset.closed = '1';
+  const exit = record.popup.getAnimations().map(animation => animation.finished);
   record.exit = exit;
   const dock = () => {
     if (record.exit !== exit) return;
@@ -71,6 +91,7 @@ export function closePickers(except = null, { focus = false } = {}) {
     record.menu.removeAttribute('style');
     if (record.placeholder.parentNode && record.picker.isConnected) record.placeholder.replaceWith(record.menu);
     else { record.menu.remove(); record.placeholder.remove(); }
+    record.popup.remove();
   };
   if (exit.length) Promise.allSettled(exit).then(dock);
   else dock();
@@ -84,9 +105,11 @@ function open(record, focus = false, last = false) {
     if (!record.placeholder.parentNode) {
       record.menu.replaceWith(record.placeholder);
       const surface = record.picker.closest('dialog[open]') ?? document.fullscreenElement ?? document.body;
-      surface.append(record.menu);
+      record.popup.append(record.menu);
+      surface.append(record.popup);
     }
     record.menu.classList.add('picker-popup');
+    record.popup.dataset.closed = '0';
     for (const theme of ['red', 'black']) record.menu.classList.toggle(`role-${theme}`, record.picker.classList.contains(`role-${theme}`));
     record.picker.classList.add('open');
     record.trigger.setAttribute('aria-expanded', 'true');
@@ -95,6 +118,11 @@ function open(record, focus = false, last = false) {
     active = record;
     syncRecord(record);
     position(record);
+    const dialog = record.popup.parentElement?.closest('dialog[open]');
+    if (dialog) {
+      const animation = dialog.getAnimations().map(item => item.finished);
+      if (animation.length) Promise.allSettled(animation).then(() => { if (active === record) position(record); });
+    }
   }
   if (focus) {
     const choices = enabledButtons(record);
@@ -170,7 +198,9 @@ export function mountPickers(root = document) {
     if (!select || !trigger || !menu) throw new Error('Incomplete themed picker');
     if (!menu.id) menu.id = `${select.id}-menu`;
     if (picker.dataset.labelId) menu.setAttribute('aria-labelledby', picker.dataset.labelId);
-    const record = { picker, select, trigger, menu, placeholder: document.createComment('picker popup') };
+    const popup = document.createElement('div');
+    popup.className = 'picker-popup-surface';
+    const record = { picker, select, trigger, menu, popup, placeholder: document.createComment('picker popup') };
     records.set(picker, record);
     trigger.addEventListener('click', () => { if (active === record) closePickers(); else open(record); });
     trigger.addEventListener('keydown', (event) => {
