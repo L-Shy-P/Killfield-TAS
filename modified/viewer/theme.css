@@ -111,12 +111,13 @@ html[data-theme-fallback="1"] .tas-dialog {
 }
 
 /* Pressed keys are filled with --ink and lettered white. In dark mode --ink is
-   light, so the glyph must flip to dark or the key reads as an empty box. */
+   light, which turned the black side's keys into white blocks; give them their
+   own slate fill with a light glyph so each side keeps its identity. */
 :root[data-theme="page-dark"] :is(.tas-keypad, .tas-table) button[aria-pressed="true"],
 :root[data-theme="full-dark"] :is(.tas-keypad, .tas-table) button[aria-pressed="true"] {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #14161a;
+  background: #3c434e;
+  border-color: #4b525d;
+  color: #f2f1ed;
 }
 :root[data-theme="page-dark"] :is(.tas-keypad, .tas-table) .tas-red button[aria-pressed="true"],
 :root[data-theme="full-dark"] :is(.tas-keypad, .tas-table) .tas-red button[aria-pressed="true"] {
@@ -197,8 +198,7 @@ html[data-theme-fallback="1"] .tas-dialog {
   ::view-transition-new(root) { animation-duration: .01s; }
 }
 
-/* ---- Palette editor -------------------------------------------------- */
-.palette-dialog {
+/* ---- Palette editor -------------------------------------------------- */.palette-dialog {
   width: min(560px, calc(100vw - 28px));
   max-height: min(86dvh, 760px);
   display: flex;

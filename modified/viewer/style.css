@@ -2544,6 +2544,11 @@ body.tas-mode #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscre
 }
 .tas-panel .tas-quick-advance {
   flex:none;
+  /* Fixed width for the widest label ("空操作下一帧 →"). Its text changes with
+     the frame state, and without this the button resized and shoved the delete
+     pill beside it on every change. */
+  min-width:112px;
+  justify-content:center;
   height:24px;
   min-height:24px;
   padding:0 9px;
@@ -4428,6 +4433,115 @@ body.tas-mode .tas-project-bar-name {
   gap: 3px;
   flex-shrink: 0;
 }
+
+/* Editable key chips, used inline inside the shortcuts list so the list itself
+   is the editor — no second, duplicate page of the same information. */
+.tas-help-sections .tas-key-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tas-help-sections .tas-key-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.55;
+}
+.tas-help-sections .tas-key-chip.is-custom {
+  border-color: rgba(49,95,98,.45);
+  background: rgba(49,95,98,.09);
+  color: var(--accent);
+}
+.tas-help-sections .tas-key-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tas-help-sections .tas-key-chip button:hover:where(:enabled) { background: rgba(184,46,54,.13); color: var(--red); }
+.tas-help-sections .tas-key-chip button:disabled { opacity: .26; cursor: default; }
+.tas-help-sections .tas-key-add,
+.tas-help-sections .tas-key-revert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 620;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease, color .16s ease;
+}
+.tas-help-sections .tas-key-add:hover:where(:enabled),
+.tas-help-sections .tas-key-revert:hover:where(:enabled) {
+  border-color: rgba(49,95,98,.5);
+  background: rgba(49,95,98,.08);
+  color: var(--accent);
+}
+.tas-help-sections .tas-key-add:disabled {
+  border-style: solid;
+  border-color: rgba(49,95,98,.45);
+  background: rgba(49,95,98,.1);
+  color: var(--accent);
+  cursor: default;
+}
+.tas-help-sections .tas-key-revert { border-style: solid; }
+.tas-help-sections .tas-help-editable {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(49,95,98,.12);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 680;
+  letter-spacing: .03em;
+  vertical-align: 1px;
+}
+.tas-help-sections .tas-help-row-editable dt { gap: 4px; }
+.tas-help-sections .tas-keys-conflicts {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(184,46,54,.28);
+  background: rgba(184,46,54,.07);
+  color: var(--red);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.tas-help-sections .tas-keys-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+kbd.kbd-mod { color: var(--accent); }
 kbd.kbd-key {
   display: inline-flex;
   align-items: center;

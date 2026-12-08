@@ -2,9 +2,9 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261207c';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261208a';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=tas-release-20261207c';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=tas-release-20261208a';
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;

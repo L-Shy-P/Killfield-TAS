@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=tas-release-20261207c';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=tas-release-20261208a';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;

@@ -13,8 +13,8 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=tas-release-20261207c">
-<link rel="stylesheet" href="theme.css?v=tas-release-20261207c">
+<link rel="stylesheet" href="style.css?v=tas-release-20261208a">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261208a">
 </head>
 <body>
 <main>
@@ -47,10 +47,10 @@
           <button id="tas-help" type="button" class="quiet" aria-haspopup="dialog" hidden></button>
           <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
           <div id="theme-toggle" class="theme-toggle" role="group" aria-label="主题 / Theme">
-            <button type="button" data-theme-mode="light" aria-pressed="true" title="浅色" aria-label="浅色">☀</button>
-            <button type="button" data-theme-mode="page-dark" aria-pressed="false" title="页面深色（地图保持浅色）" aria-label="页面深色">◐</button>
-            <button type="button" data-theme-mode="full-dark" aria-pressed="false" title="全屏深色" aria-label="全屏深色">●</button>
-            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" title="自定义配色" aria-label="自定义配色" data-tip-head="自定义配色">🎨</button>
+            <button type="button" data-theme-mode="light" aria-pressed="true" aria-label="浅色" data-tip-head="浅色" data-tip-body="跟随系统纸张配色的浅色界面">☀</button>
+            <button type="button" data-theme-mode="page-dark" aria-pressed="false" aria-label="页面深色" data-tip-head="页面深色" data-tip-body="界面转为深色，地图与战车保持浅色渲染，不影响手感">◐</button>
+            <button type="button" data-theme-mode="full-dark" aria-pressed="false" aria-label="全屏深色" data-tip-head="全屏深色" data-tip-body="界面与竞技场一起转深色，黑方战车会自动提亮以保持可辨">●</button>
+            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" aria-label="自定义配色" data-tip-head="自定义配色" data-tip-keys="点击打开" data-tip-body="按分类调整界面、竞技场与战车颜色；每个主题各存一套">🎨</button>
           </div>
         </div>
         <div id="record-notice" class="record-notice" hidden>
@@ -240,6 +240,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=tas-release-20261207c"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261208a"></script>
 </body>
 </html>

@@ -632,29 +632,43 @@ test('the delete slot animates its own width and is skipped by the row handoff',
   const ui = Object.create(TasUI.prototype);
   const animations = [];
   const child = { hidden: false, animate: () => { animations.push('child'); return { finished: Promise.resolve() }; } };
+  const ghost = { hidden: true, animate: () => { animations.push('ghost'); return { finished: Promise.resolve() }; } };
   const slot = {
     dataset: {},
     _width: 120,
     get offsetWidth() { return this._width; },
-    children: [child],
+    children: [child, ghost],
     animate(frames, options) { animations.push({ frames, options }); return { finished: Promise.resolve() }; },
   };
   ui.$ = (id) => (id === 'tas-delete-slot' ? slot : null);
 
-  // First sighting only records the width; nothing is animated from nothing.
+  // First sighting only records the state; nothing is animated from nothing.
   ui.animateDeleteSlot(true);
-  assert.equal(animations.length, 0, 'no baseline width means no animation');
+  assert.equal(animations.length, 0, 'no baseline yet');
 
-  // Growing "删除" into "恢复 7 帧 ×" animates the slot's own box.
+  // Same kind of control ("删除") with a new width stays still. Animating every
+  // width delta made the pill twitch whenever the restore count changed by one.
+  slot._width = 130;
+  ui.animateDeleteSlot(true);
+  assert.equal(animations.length, 0, 'a width-only change does not animate');
+
+  // A real swap (删除 → 恢复残影) animates the slot's own box.
+  child.hidden = true;
+  ghost.hidden = false;
   slot._width = 168;
   ui.animateDeleteSlot(true);
   const widthAnim = animations.find(entry => entry?.frames);
-  assert.ok(widthAnim, 'the slot animates its width');
-  assert.deepEqual(widthAnim.frames, [{ width: '120px' }, { width: '168px' }]);
+  assert.ok(widthAnim, 'the slot animates its width on a kind change');
+  assert.deepEqual(widthAnim.frames, [{ width: '130px' }, { width: '168px' }]);
   assert.equal(slot.dataset.selfAnimating, '1', 'the row handoff must skip this node meanwhile');
+  // The pill itself never fades: that fade on top of the width animation read as
+  // a flash, so only the slot's box is animated.
+  assert.equal(animations.some(entry => entry === 'child' || entry === 'ghost'), false, 'children do not fade');
 
   // With motion disallowed the width is still tracked, but nothing animates.
   animations.length = 0;
+  child.hidden = false;
+  ghost.hidden = true;
   slot._width = 90;
   ui.animateDeleteSlot(false);
   assert.equal(animations.length, 0);
@@ -721,13 +735,20 @@ test('a cross-mode swap morphs colour only, so the middle and right never blink 
   assert.equal(deckSwapKeyframes(null, next, true), null);
 });
 
-test('switching assist off cross-fades the readout instead of cutting it', async () => {
+test('switching assist off cross-fades the readout and glides the card height', async () => {
   const ui = Object.create(TasUI.prototype);
   ui.active = true;
   ui.assist = { render: true, surfaces: { score: true, pad: true, timeline: true, canvas: true } };
   ui.hooks = { renderDirty() {}, intentWake() {} };
-  ui.refresh = () => { ui.refreshed = (ui.refreshed ?? 0) + 1; };
   const animations = [];
+  let surfaceHeight = 240;
+  const surface = {
+    style: { removeProperty() {} },
+    getBoundingClientRect: () => ({ height: surfaceHeight }),
+    animate(frames) { animations.push({ target: 'surface', frames }); return { finished: Promise.resolve() }; },
+  };
+  ui.panelRoot = { querySelector: (sel) => (sel === '.tas-deck-surface' ? surface : null) };
+  ui.refresh = () => { ui.refreshed = (ui.refreshed ?? 0) + 1; };
   const deck = { animate: (frames) => { animations.push({ target: 'deck', frames }); return { finished: Promise.resolve() }; } };
   ui.$ = (id) => (id === 'tas-tactical-deck' ? deck : null);
   globalThis.matchMedia = () => ({ matches: false });
@@ -736,11 +757,21 @@ test('switching assist off cross-fades the readout instead of cutting it', async
   ui.afterAssistChange();
   assert.equal(animations.length, 0, 'no animation without a real flip');
 
-  ui.setAssistRender(false);
+  // Switching off clears the readout, which makes the card shorter.
+  ui.assist.render = false;
+  const originalRefresh = ui.refresh;
+  ui.refresh = () => { surfaceHeight = 180; originalRefresh(); };
+  ui.afterAssistChange();
   const deckAnim = animations.find(entry => entry.target === 'deck');
   assert.ok(deckAnim, 'the readout cross-fades when assist is switched off');
-  assert.equal(deckAnim.frames[0].opacity, 0.35, 'it dips rather than blinking to zero');
+  assert.equal(deckAnim.frames[0].opacity, 0.25, 'it dips rather than blinking to zero');
   assert.equal(deckAnim.frames[1].opacity, 1);
+  // The card's height glides, so the timeline below does not snap upward.
+  const heightAnim = animations.find(entry => entry.target === 'surface');
+  assert.ok(heightAnim, 'the card height animates');
+  assert.equal(heightAnim.frames[0].height, '240px');
+  assert.equal(heightAnim.frames[1].height, '180px');
+  assert.equal(heightAnim.frames[0].overflow, 'hidden', 'the shrinking card clips while it moves');
   assert.equal(ui.refreshed, 2, 'the content still updates exactly once per change');
 });
 
@@ -769,6 +800,60 @@ test('the review bar fades out before it leaves the layout', async () => {
   ui.showReviewBar(bar);
   assert.equal(bar.hidden, false);
   assert.equal(ui._reviewBarHiding, false);
+});
+
+test('the shortcuts list is the key editor: one list, no second copy', () => {
+  const ui = Object.create(TasUI.prototype);
+  ui.language = 'zh';
+  ui.keymap = new TasKeymap({ getItem: () => null, setItem() {}, removeItem() {} });
+  ui._shortcutGroups = [
+    ['逐帧编辑', [
+      [[['Del']], '清空本帧当前方输入'],
+      [[['Ctrl', 'Z']], '撤销 / 重做'],
+    ]],
+    ['编辑与切换', [
+      [[['X']], '切换编辑方', 'seat'],
+      [[['Shift', 'I']], '显示 / 隐藏操作辅助', 'intent', 'Shift'],
+    ]],
+  ];
+  const html = ui.shortcutListHtml();
+  // Bindable rows carry editable chips; static rows keep plain key caps.
+  assert.match(html, /data-key-add="seat"/);
+  assert.match(html, /data-key-remove="seat"/);
+  assert.match(html, /data-key-add="intent"/);
+  // A Shift-distinguished action shows its modifier inside the chip.
+  assert.match(html, /kbd-mod">Shift/);
+  // Rows without an action stay read-only key caps and get no editor.
+  assert.equal((html.match(/data-key-add=/g) ?? []).length, 2, 'only the two bindable rows are editable');
+  assert.match(html, /kbd-key">Del/);
+  assert.match(html, /kbd-key">Ctrl/);
+  // The list labels which rows can be edited, and offers one reset for all keys.
+  assert.match(html, /tas-help-editable/);
+  assert.match(html, /id="tas-keys-reset"/);
+  assert.equal(html.includes('tas-keys-host'), false, 'the duplicate editor host is gone');
+});
+
+test('rebinding from the list refreshes the list instead of a second panel', () => {
+  const ui = Object.create(TasUI.prototype);
+  ui.language = 'zh';
+  ui.keymap = new TasKeymap({ getItem: () => null, setItem() {}, removeItem() {} });
+  ui._shortcutGroups = [['编辑与切换', [[[['X']], '切换编辑方', 'seat']]]];
+  let refreshed = 0;
+  let rerendered = 0;
+  ui.refresh = () => { refreshed++; };
+  const host = {
+    innerHTML: '',
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  };
+  ui.$ = (id) => (id === 'tas-help-sections' ? host : null);
+  const originalHtml = ui.shortcutListHtml.bind(ui);
+  ui.shortcutListHtml = () => { rerendered++; return originalHtml(); };
+
+  ui.afterKeymapChange();
+  assert.equal(rerendered, 1, 'the shared list is rebuilt');
+  assert.equal(refreshed, 1, 'and the editor state is refreshed');
+  assert.match(host.innerHTML, /data-key-add="seat"/, 'the rebuilt markup is installed in place');
 });
 
 test('the timeline stays editable while a model is still loading', async () => {

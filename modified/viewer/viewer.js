@@ -38,19 +38,19 @@ import {
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=tas-release-20261207c";
-import { attachV7 } from "./src/v7.js?v=tas-release-20261207c";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261207c";
+} from "./src/controllers.js?v=tas-release-20261208a";
+import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261208a";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261207c";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261208a";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261207c";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261207c";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261208a";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261208a";
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261205h";
 import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261205h";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261207c";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261207c";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261208a";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261208a";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
@@ -60,7 +60,7 @@ import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?
 import {
   PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
   sanitizeColour, sanitizeAll, resolveColour, cssOverrides, canvasPalette, isCustomised,
-} from "./src/theme-palette.js?v=tas-release-20261207c";
+} from "./src/theme-palette.js?v=tas-release-20261208a";
 
 const STEP_MS = 1000 / C.FPS; // 40 ms
 const MAX_CATCHUP_MS = 250;
@@ -401,8 +401,10 @@ function syncPaletteDialog() {
 
 function openPaletteDialog() {
   const dialog = buildPaletteDialog();
-  syncPaletteDialog();
+  // Show it first: syncPaletteDialog only paints an open dialog, so filling it
+  // before showModal() left the panel blank.
   if (!dialog.open) dialog.showModal();
+  syncPaletteDialog();
 }
 
 let themeFallbackTimer = 0;
@@ -3931,7 +3933,7 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261207c", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261208a", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;

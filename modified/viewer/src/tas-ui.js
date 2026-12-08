@@ -1,18 +1,17 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
 import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261205';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261207c';
-import { mapSeed } from './tas-project.js?v=tas-release-20261207c';
-import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261207c';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261208a';
+import { mapSeed } from './tas-project.js?v=tas-release-20261208a';
+import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261208a';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=record-20261126';
 import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
-} from './tas-scoring.js?v=tas-release-20261207c';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261207c';
+} from './tas-scoring.js?v=tas-release-20261208a';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261208a';
 import {
-  TasKeymap, KEY_ACTIONS, KEY_GROUPS, keyAction, actionName, codeLabel,
-  isBindableCode, normalizeKey,
-} from './tas-keymap.js?v=tas-release-20261207c';
+  TasKeymap, keyAction, actionName, codeLabel, isBindableCode,
+} from './tas-keymap.js?v=tas-release-20261208a';
 
 const SCORABLE_SOURCES = new Set([
   't10', 't08r2', 't05', 'r21', 'fable', 'prism2',
@@ -370,7 +369,9 @@ export class TasUI {
     this.$('tas-help').addEventListener('click', () => this.run(() => {
       this.stopRecording();
       this.hideEvalPopover?.(true);
-      this.mountKeySettings(this.$('tas-keys-host'));
+      // Rebuild the list so it reflects the current bindings, then wire its
+      // editable chips (the list carries the editor inline).
+      this.refreshShortcutList();
       this.$('tas-help-dialog').showModal();
       this.dialogOpen = true;
     }));
@@ -471,25 +472,33 @@ export class TasUI {
         <div id="tas-game-controls" class="tas-game-controls"></div></div>`;
     const shortcuts = [
       [zh ? '逐帧编辑' : 'Frame editing', [
-        [[['↑ ↓ ← →'], ['W A S D']], zh ? '切换本帧动作' : 'Toggle frame actions'],
-        [[[space]], zh ? '切换本帧射击' : 'Toggle fire on this frame'],
         [[['Del'], ['Backspace']], zh ? '清空本帧当前方输入' : 'Clear current side on this frame'],
         [[['Ctrl', 'Del'], ['Ctrl', 'Backspace']], zh ? '删除从此帧起后续帧（保留灰色残影）' : 'Trim frames from here (keep grey ghost trail)'],
-        [[['/']], zh ? '切换自动步进（开启时按住 Shift 操作不步进）' : 'Toggle auto-step (hold Shift to stay on frame)'],
-        [[['<'], ['>']], zh ? '上一帧 / 下一帧（末尾写空帧，局末进下一局）' : 'Prev / next frame (appends idle at tail, next round at end)'],
-        [[[zh ? '滚轮' : 'Wheel']], zh ? '锁定模式滚轮切帧，控制条上逐帧微调' : 'Wheel steps frames in Lock mode or over controls'],
-        [[['X']], zh ? '切换编辑方' : 'Switch editing side'],
-        [[['Tab'], ['Enter'], ['I']], zh ? '采纳当前帧 AI 建议' : 'Apply current AI suggestion'],
+        [[['Tab'], ['Enter'], ['I']], zh ? '采纳当前帧 AI 建议' : 'Apply current AI suggestion', 'intent'],
         [[['Shift', 'Enter']], zh ? '采纳灰色残影原操作（无残影时原地采纳 AI）' : 'Adopt grey ghost action (or AI in place)'],
-        [[['Shift', 'I']], zh ? '显示 / 隐藏操作辅助' : 'Show / hide operation assist'],
+        [[[zh ? '滚轮' : 'Wheel']], zh ? '锁定模式滚轮切帧，控制条上逐帧微调' : 'Wheel steps frames in Lock mode or over controls'],
       ]],
-      [zh ? '录制与播放' : 'Recording and playback', [
-        [[['J']], zh ? '开始 / 停止实时录制' : 'Start / stop live recording'],
-        [[['G']], zh ? '播放 / 暂停整个工程' : 'Play / pause entire project'],
-        [[['F']], zh ? '全屏 / 退出全屏' : 'Toggle fullscreen'],
-        [[[space]], zh ? '录制时射击；全屏或全局条上播放整场' : 'Fire while recording; play project in fullscreen or on global bar'],
-        [[['Q'], ['E']], zh ? '上一张 / 下一张地图' : 'Previous / next map'],
+      [zh ? '编辑与切换' : 'Editing', [
+        [[['X']], zh ? '切换编辑方' : 'Switch editing side', 'seat'],
+        [[['/']], zh ? '切换自动步进（开启时按住 Shift 操作不步进）' : 'Toggle auto-step (hold Shift to stay on frame)', 'auto-advance'],
+        [[['<']], zh ? '上一帧（末尾写空帧，局末进下一局）' : 'Previous frame (idles at tail, next round at end)', 'step-back'],
+        [[['>']], zh ? '下一帧（末尾写空帧，局末进下一局）' : 'Next frame (idles at tail, next round at end)', 'step-forward'],
+        [[['Shift', 'I']], zh ? '显示 / 隐藏操作辅助' : 'Show / hide operation assist', 'intent', 'Shift'],
         [[['Ctrl', 'Z'], ['Ctrl', 'Y']], zh ? '撤销 / 重做（支持连按与长按）' : 'Undo / redo (tap rapidly or hold)'],
+      ]],
+      [zh ? '驾驶按键' : 'Driving keys', [
+        [[['W'], ['↑']], zh ? '前进' : 'Forward', 'forward'],
+        [[['S'], ['↓']], zh ? '后退' : 'Reverse', 'reverse'],
+        [[['A'], ['←']], zh ? '左转' : 'Turn left', 'left'],
+        [[['D'], ['→']], zh ? '右转' : 'Turn right', 'right'],
+        [[[space]], zh ? '开火（录制时射击）' : 'Fire (and fire while recording)', 'fire'],
+      ]],
+      [zh ? '录制与视图' : 'Capture and view', [
+        [[['J']], zh ? '开始 / 停止实时录制' : 'Start / stop live recording', 'record'],
+        [[['G']], zh ? '播放 / 暂停整个工程' : 'Play / pause entire project', 'playback'],
+        [[['F']], zh ? '全屏 / 退出全屏' : 'Toggle fullscreen', 'fullscreen'],
+        [[['Q']], zh ? '上一张地图' : 'Previous map', 'prev-map'],
+        [[['E']], zh ? '下一张地图' : 'Next map', 'next-map'],
       ]],
       [zh ? '小键盘一体化（全功能单手操控）' : 'Numpad all-in-one controls', [
         [[[zh ? '小键盘 1–9' : 'Num 1–9']], zh ? '9 宫格直选方向（5 为无操作，如 9=↑→）' : '9-way grid move (5 = idle, e.g. 9 = ↑→)'],
@@ -500,9 +509,7 @@ export class TasUI {
         [[[zh ? '小键盘 回车' : 'Num Enter']], zh ? '采纳当前帧 AI 建议' : 'Apply current AI suggestion'],
       ], 'full'],
     ];
-    const renderShortcutKeys = (spec) => spec
-      .map(chord => chord.map(k => `<kbd class="kbd-key">${escHtml(k)}</kbd>`).join('<span class="kbd-plus" aria-hidden="true">+</span>'))
-      .join('<span class="kbd-sep" aria-hidden="true">/</span>');
+    this._shortcutGroups = shortcuts;
     const undoIcon = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.2 4.2 2.2 7.2l3 3M2.8 7.2h6.8a3.4 3.4 0 1 1 0 6.8H7.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const redoIcon = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10.8 4.2 13.8 7.2l-3 3M13.2 7.2H6.4a3.4 3.4 0 1 0 0 6.8h2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const assistIcon = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.6" fill="var(--surface)" stroke="currentColor" stroke-width="1.35"/><circle cx="10.8" cy="8" r="1.6" fill="var(--surface)" stroke="currentColor" stroke-width="1.35"/><circle cx="6.8" cy="11.5" r="1.6" fill="var(--surface)" stroke="currentColor" stroke-width="1.35"/></svg>';
@@ -874,13 +881,8 @@ export class TasUI {
       <dialog id="tas-help-dialog" class="tas-dialog tas-help-dialog" aria-labelledby="tas-help-title">
         <div class="tas-help-heading"><h2 id="tas-help-title">${zh ? '快捷键' : 'Keyboard shortcuts'}</h2>
           <form method="dialog"><button type="submit" aria-label="${zh ? '关闭快捷键' : 'Close shortcuts'}" autofocus>×</button></form></div>
-        <div class="tas-help-sections">${shortcuts.map(([title, rows, span]) => `<section${span === 'full' ? ' class="tas-help-section-full"' : ''}><h3>${title}</h3>
-          <dl>${rows.map(([keys, action]) => `<div><dt>${renderShortcutKeys(keys)}</dt><dd>${action}</dd></div>`).join('')}</dl></section>`).join('')}</div>
-        <p>${zh ? '组合键全部松开后写入本帧；点击 AI 动作格可接管编辑，「交还 AI」可恢复自动生成，双方标题均可折叠。' : 'Release all action keys to commit a chord. Edit an AI action to take over that frame, or return it to the generator. Collapse either side using its heading.'}</p>
-        <section class="tas-help-section-full tas-help-keys" aria-label="${zh ? '自定义按键' : 'Custom keys'}">
-          <h3>${zh ? '自定义按键' : 'Custom keys'}</h3>
-          <div id="tas-keys-host" class="tas-keys-host"></div>
-        </section>
+        <div id="tas-help-sections" class="tas-help-sections">${this.shortcutListHtml()}</div>
+        <p>${zh ? '组合键全部松开后写入本帧；点击 AI 动作格可接管编辑，「交还 AI」可恢复自动生成，双方标题均可折叠。标有「改」的按键可直接点击改键。' : 'Release all action keys to commit a chord. Edit an AI action to take over that frame, or return it to the generator. Collapse either side using its heading. Keys marked 改 can be rebound in place.'}</p>
       </dialog>`;
     this.$('tas-speed').value = String(this.speed);
     mountPickers(this.configRoot);
@@ -2075,6 +2077,8 @@ export class TasUI {
     bindPopovers(this.panelRoot);
     bindPopovers(this.toolsRoot);
     bindPopovers(this.configRoot);
+    // The theme and palette buttons live in the top bar, outside the panel.
+    bindPopovers(this.utilityRoot);
     bindPopovers(this.$('tas-global'));
     bindPopovers(this.$('tas-ammo'));
     this.panelRoot.querySelectorAll('[data-move-combo]').forEach(button => button.addEventListener('click', () => {
@@ -2343,85 +2347,99 @@ export class TasUI {
     return this.keymap ??= new TasKeymap();
   }
 
-  /** Rebuild the custom-key editor inside whatever host the shortcuts dialog
-   *  offers. The editor lives in that dialog rather than on the deck, so there
-   *  is exactly one place to look for "what key does what". */
-  refreshKeySettings() {
-    const host = this._keySettingsHost;
-    if (!host) return;
+  /** Stop listening for a rebind keystroke. The editor itself needs no Teardown:
+   *  it lives inside the shared shortcuts list (see shortcutListHtml). */
+  unmountKeySettings() {
+    this.cancelKeyCapture();
+  }
+
+  /** Localized key label, so the shortcuts dialog never shows "Num Add". */
+  keyLabel(code) {
+    return codeLabel(code, this.language);
+  }
+
+  /** The shortcuts list. Rows tied to a rebindable action render their keys as
+   *  editable chips in place, so there is one list rather than a read-only table
+   *  plus a second, duplicate editor. */
+  shortcutListHtml() {
+    const groups = this._shortcutGroups ?? [];
     const zh = this.language === 'zh';
     const keymap = this.hotkeys();
+    const renderStatic = (spec) => spec
+      .map(chord => chord.map(k => `<kbd class="kbd-key">${escHtml(k)}</kbd>`).join('<span class="kbd-plus" aria-hidden="true">+</span>'))
+      .join('<span class="kbd-sep" aria-hidden="true">/</span>');
+    const renderEditable = (actionId, rowMods = null) => {
+      const action = keyAction(actionId);
+      const codes = keymap.codesFor(actionId);
+      const custom = keymap.isCustom(actionId);
+      const capture = this._keymapRebinding === actionId;
+      const mod = rowMods ?? (action?.requiresShift ? 'Shift' : null);
+      const chips = codes.map(code => `<span class="tas-key-chip${custom ? ' is-custom' : ''}">${
+        mod ? `<em class="kbd-key kbd-mod">${escHtml(mod)}</em><span class="kbd-plus" aria-hidden="true">+</span>` : ''
+      }${escHtml(this.keyLabel(code))}<button type="button" data-key-remove="${escHtml(actionId)}" data-key-code="${escHtml(code)}" aria-label="${
+        escHtml(zh ? `移除 ${this.keyLabel(code)}` : `Remove ${this.keyLabel(code)}`)}"${codes.length <= 1 ? ' disabled' : ''}>×</button></span>`).join('');
+      return `<span class="tas-key-chips">${chips}<button type="button" class="tas-key-add" data-key-add="${escHtml(actionId)}"${
+        capture ? ' disabled' : ''} aria-label="${escHtml(zh ? '添加按键' : 'Add a key')}">${
+        capture ? escHtml(zh ? '请按键…' : 'Press…') : '＋'}</button>${
+        custom ? `<button type="button" class="tas-key-revert" data-key-revert="${escHtml(actionId)}" aria-label="${
+          escHtml(zh ? '恢复默认按键' : 'Restore default key')}">↺</button>` : ''}</span>`;
+    };
+    const sections = groups.map(([title, rows, span]) => {
+      const body = rows.map(([keys, description, actionId, rowMods]) => {
+        const cell = actionId ? renderEditable(actionId, rowMods) : renderStatic(keys);
+        const tag = actionId ? `<em class="tas-help-editable">${zh ? '改' : 'edit'}</em>` : '';
+        return `<div${actionId ? ' class="tas-help-row-editable"' : ''}><dt>${cell}</dt><dd>${description}${tag}</dd></div>`;
+      }).join('');
+      return `<section${span === 'full' ? ' class="tas-help-section-full"' : ''}><h3>${title}</h3><dl>${body}</dl></section>`;
+    });
     const conflicts = keymap.conflicts();
-    const conflictsHtml = conflicts.length
+    const note = conflicts.length
       ? `<p class="tas-keys-conflicts">${zh ? '以下按键被多个操作共用，按下时只触发排在前面的那个：' : 'These keys answer to more than one action; only the first match runs: '}${
         conflicts.map(([code, ids]) => `${escHtml(this.keyLabel(code))} → ${ids.map(id => escHtml(actionName(keyAction(id), this.language))).join(' / ')}`).join('；')}</p>`
       : '';
-    const rows = [];
-    for (const group of KEY_GROUPS) {
-      const actions = KEY_ACTIONS.filter(action => action.group === group.id);
-      if (!actions.length) continue;
-      rows.push(`<section class="tas-keys-group"><h4>${escHtml(actionName(group, this.language))}</h4><ul class="tas-keys-list">`);
-      for (const action of actions) {
-        const codes = keymap.codesFor(action.id);
-        const custom = keymap.isCustom(action.id);
-        const capture = this._keymapRebinding === action.id;
-        const chips = codes.map(code => `<span class="tas-key-chip${custom ? ' is-custom' : ''}">${
-          escHtml(this.keyLabel(code))}<button type="button" data-key-remove="${escHtml(action.id)}" data-key-code="${escHtml(code)}" aria-label="${
-            escHtml(zh ? `移除 ${this.keyLabel(code)}` : `Remove ${this.keyLabel(code)}`)}"${codes.length <= 1 ? ' disabled' : ''}>×</button></span>`).join('');
-        rows.push(`<li class="tas-keys-row${custom ? ' is-custom' : ''}" data-key-action="${escHtml(action.id)}">
-          <span class="tas-keys-name">${escHtml(actionName(action, this.language))}${
-            action.requiresShift ? '<em class="tas-keys-hint">Shift</em>' : ''}</span>
-          <span class="tas-keys-chips">${chips}<button type="button" class="tas-key-add" data-key-add="${escHtml(action.id)}"${
-            capture ? ' disabled' : ''} aria-label="${escHtml(zh ? `为${actionName(action, this.language)}添加按键` : `Add a key for ${actionName(action, this.language)}`)}">${
-            capture ? escHtml(zh ? '请按键…' : 'Press a key…') : '＋'}</button>${
-            custom ? `<button type="button" class="tas-key-revert" data-key-revert="${escHtml(action.id)}" aria-label="${
-              escHtml(zh ? '恢复该操作的默认按键' : "Restore this action's default key")}">↺</button>` : ''}</span>
-        </li>`);
-      }
-      rows.push('</ul></section>');
-    }
-    host.innerHTML = `${conflictsHtml}
-      <p class="tas-keys-hintline">${zh ? '按「＋」再按一个键即可追加，按 × 移除；每个操作至少保留一个键。' : 'Press ＋ then a key to add one, × to remove one. Every action keeps at least one key.'}</p>
-      <div class="tas-keys-body">${rows.join('')}</div>
+    const anyCustom = keymap.custom?.size > 0;
+    return `${note}${sections.join('')}
       <div class="tas-keys-footer">
-        <button id="tas-keys-reset" type="button"${keymap.custom.size ? '' : ' disabled'}>${zh ? '恢复全部默认' : 'Reset all'}</button>
+        <button id="tas-keys-reset" type="button"${anyCustom ? '' : ' disabled'}>${zh ? '恢复全部默认按键' : 'Reset all keys'}</button>
       </div>`;
+  }
+
+  /** Rebuild the shortcuts list in place after a binding changes. */
+  refreshShortcutList() {
+    const host = this.$?.('tas-help-sections');
+    if (!host) return;
+    host.innerHTML = this.shortcutListHtml();
+    this.bindShortcutListEditing(host);
+  }
+
+  /** Wire the editable chips inside the shortcuts list. */
+  bindShortcutListEditing(host = this.$?.('tas-help-sections')) {
+    if (!host) return;
     host.querySelectorAll('[data-key-add]').forEach(button => {
       button.addEventListener('click', () => this.beginKeyCapture(button.dataset.keyAdd));
     });
     host.querySelectorAll('[data-key-remove]').forEach(button => {
       button.addEventListener('click', () => {
         this.hotkeys().removeCode(button.dataset.keyRemove, button.dataset.keyCode);
-        this.refreshKeySettings();
+        this.afterKeymapChange();
       });
     });
     host.querySelectorAll('[data-key-revert]').forEach(button => {
       button.addEventListener('click', () => {
         this.hotkeys().resetAction(button.dataset.keyRevert);
-        this.refreshKeySettings();
+        this.afterKeymapChange();
       });
     });
     host.querySelector('#tas-keys-reset')?.addEventListener('click', () => {
       this.hotkeys().resetAll();
-      this.refreshKeySettings();
+      this.afterKeymapChange();
       this.refresh();
     });
   }
 
-  /** Mount the key editor into a host node (the shortcuts dialog section). */
-  mountKeySettings(host) {
-    this._keySettingsHost = host ?? null;
-    this.refreshKeySettings();
-  }
-
-  unmountKeySettings() {
-    this.cancelKeyCapture();
-    this._keySettingsHost = null;
-  }
-
-  /** Localized key label, so the shortcuts dialog never shows "Num Add". */
-  keyLabel(code) {
-    return codeLabel(code, this.language);
+  afterKeymapChange() {
+    this.refreshShortcutList();
+    this.refresh();
   }
 
   /** Listen for exactly one keystroke and bind it to `actionId`. */
@@ -2430,13 +2448,13 @@ export class TasUI {
     const keymap = this.hotkeys();
     const zh = this.language === 'zh';
     this._keymapRebinding = actionId;
-    this.refreshKeySettings();
+    this.refreshShortcutList();
     const onKeyDown = (event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.code === 'Escape' || event.key === 'Escape') {
         this.cancelKeyCapture();
-        this.refreshKeySettings();
+        this.refreshShortcutList();
         return;
       }
       if (!isBindableCode(event.code)) {
@@ -2454,7 +2472,7 @@ export class TasUI {
       }
       this.status('');
       this.cancelKeyCapture();
-      this.refreshKeySettings();
+      this.refreshShortcutList();
       this.refresh();
     };
     this._keymapCaptureHandler = onKeyDown;
@@ -5120,23 +5138,37 @@ export class TasUI {
 
   afterAssistChange() {
     const wasRendered = this._assistRendered;
+    const surface = this.panelRoot?.querySelector?.('.tas-deck-surface') ?? null;
+    const beforeHeight = surface?.getBoundingClientRect?.().height ?? null;
     this._assistRendered = !!this.assist?.render;
     this.refresh();
-    // Turning the readout on or off rewrites a dozen little nodes in one frame.
-    // Dipping the panel's opacity across that frame turns a hard cut into a
-    // cross-fade, without needing every individual writer to animate.
-    if (wasRendered !== undefined && wasRendered !== this._assistRendered) this.animateAssistReadout();
+    // Switching the readout off clears a dozen nodes and shrinks the card in the
+    // same frame, which used to snap the whole timeline upward. Animate the
+    // card's own height across that change and fade the readout with it, so the
+    // edges move and the text dissolves instead of cutting.
+    const flipping = wasRendered !== undefined && wasRendered !== this._assistRendered;
+    if (flipping) this.animateAssistReadout(beforeHeight, surface);
     this.hooks.renderDirty?.();
     this.hooks.intentWake?.();
   }
 
-  /** Cross-fade the evaluation readout after a visibility flip. */
-  animateAssistReadout() {
+  /** Cross-fade the evaluation readout and glide the deck's height. */
+  animateAssistReadout(beforeHeight = null, surface = null) {
     const deck = this.$?.('tas-tactical-deck');
-    if (!deck?.animate) return;
     if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     if (!this.active) return;
-    deck.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 190, easing: 'ease-out' });
+    const ease = 'cubic-bezier(.22, 1, .36, 1)';
+    if (deck?.animate) deck.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    const host = surface ?? this.panelRoot?.querySelector?.('.tas-deck-surface') ?? null;
+    if (!host?.animate || beforeHeight == null) return;
+    const afterHeight = host.getBoundingClientRect?.().height ?? null;
+    if (afterHeight == null || Math.abs(beforeHeight - afterHeight) < 1) return;
+    const anim = host.animate(
+      [{ height: `${beforeHeight}px`, overflow: 'hidden' }, { height: `${afterHeight}px`, overflow: 'hidden' }],
+      { duration: 220, easing: ease },
+    );
+    const clear = () => { host.style?.removeProperty?.('overflow'); };
+    anim?.finished?.then(clear, clear);
   }
 
   /** Reveal the summary bar instead of snapping it into place. */
@@ -7201,6 +7233,13 @@ export class TasUI {
     this._deleteSlotWidth = width;
     if (typeof slot.animate !== 'function') return;
     if (!animate) return;
+    // Only the *kind* of thing shown matters. Animating every width delta made
+    // the pill twitch each time the restore count changed by one.
+    const kind = slot.children?.[0] && !slot.children[0].hidden ? 'delete'
+      : slot.children?.[1] && !slot.children[1].hidden ? 'ghost' : 'none';
+    const previousKind = this._deleteSlotKind;
+    this._deleteSlotKind = kind;
+    if (previousKind === undefined || previousKind === kind) return;
     if (previous == null || Math.abs(previous - width) < 1) return;
     // Own the width here and let the row handoff skip this node, otherwise the
     // same box would be interpolated twice and the button would lurch.
@@ -7213,12 +7252,8 @@ export class TasUI {
       if (slot.dataset) delete slot.dataset.selfAnimating;
     };
     anim?.finished?.then(done, done);
-    // The child that just became visible rides the same curve instead of
-    // popping into place while the slot is still moving.
-    for (const child of slot.children) {
-      if (child.hidden || typeof child.animate !== 'function') continue;
-      child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 190, easing: 'ease-out' });
-    }
+    // No per-child fade: the slot's own width already carries the change, and
+    // fading the pill on top of that read as a flash.
   }
 
   /** Whether the round-actions row may animate at all right now. */
