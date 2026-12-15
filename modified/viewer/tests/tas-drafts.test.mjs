@@ -87,3 +87,22 @@ test('static-host 404 memoizes server absence and quota eviction prunes actionCa
   assert.equal(fetches, 1, 'list also skips dead disk endpoint once server absence is confirmed');
   assert.ok(listed.some(r => r.id === 'live'), 'live draft is preserved across quota eviction');
 });
+
+test('12-12 DraftRepository tags projectId/controllers, deduplicates rolling undo drafts, and supports delete & clear', async () => {
+  const storage = memoryStorage();
+  const fetcher = async () => ({ ok: false, status: 404, headers: { get: () => 'text/html' } });
+  const repo = new DraftRepository({ id: 'live', storage, fetcher });
+  await repo.save(project(), 'undo', { archive: true, label: 'My Run', projectId: 'proj-1', controllers: ['manual', 't05'] });
+  await repo.save(project(), 'undo', { archive: true, label: 'My Run', projectId: 'proj-1', controllers: ['manual', 't05'] });
+  const afterUndo = await repo.list();
+  assert.equal(afterUndo.length, 1, 'repeated undo backups reuse one rolling slot per project instead of flooding drafts');
+  assert.equal(afterUndo[0].projectId, 'proj-1');
+  assert.deepEqual(afterUndo[0].controllers, ['manual', 't05']);
+
+  const extra = await repo.save(project(), 'import', { archive: true, label: 'Other Run', projectId: 'proj-2' });
+  assert.equal((await repo.list()).length, 2);
+  await repo.delete(extra.id);
+  assert.equal((await repo.list()).length, 1);
+  await repo.clear();
+  assert.equal((await repo.list()).length, 0);
+});

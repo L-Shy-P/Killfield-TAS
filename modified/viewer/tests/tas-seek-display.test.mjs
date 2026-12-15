@@ -63,6 +63,25 @@ test('async seek never paints restored checkpoints or replay intermediates', () 
   assert.deepEqual(v.scores, [3, 2]);
 });
 
+test('12-12 wheel scroll-seek (tasUI.session.busy) never flashes an earlier map during rewind slices', () => {
+  const v = viewer();
+  v.state.paint(0); // Committed on round 3, frame 100.
+  v.state.tasUI.busy = false; // Wheel scroll-seek leaves UI interactive.
+  v.state.tasUI.session = { busy: true }; // Engine is mid-rewind through round 2!
+  v.state.tasPaintDirty = true;
+  v.state.world = { frame: 12, round: 2, shake: 0 };
+  v.state.paint(16);
+  v.state.paint(32);
+  assert.deepEqual(v.draws.map(s => s.round), [3], 'earlier map must never be painted while session.busy is true');
+  assert.deepEqual(v.scores, [3]);
+
+  v.state.tasUI.session.busy = false;
+  v.state.world = { frame: 99, round: 3, shake: 0 };
+  v.state.paint(48);
+  assert.deepEqual(v.draws.map(s => s.round), [3, 3]);
+  assert.deepEqual(v.draws.map(s => s.frame), [100, 99]);
+});
+
 test('a failed import rollback is shown only after the operation finishes', () => {
   const v = viewer();
   v.state.paint(0);

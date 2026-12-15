@@ -800,6 +800,24 @@ test('the review bar fades out before it leaves the layout', async () => {
   ui.showReviewBar(bar);
   assert.equal(bar.hidden, false);
   assert.equal(ui._reviewBarHiding, false);
+
+  // With the CSS grid collapse wrapper present, hiding collapses the track
+  // cleanly before dropping the bar, and showing re-expands it smoothly.
+  const collapse = { dataset: { collapsed: '0' }, get offsetHeight() { return 34; } };
+  ui.active = true;
+  ui.$ = (id) => (id === 'tas-review-collapse' ? collapse : null);
+  ui.assist.render = false;
+  ui.hideReviewBar(bar);
+  assert.equal(collapse.dataset.collapsed, '1', 'grid collapse starts immediately on hide');
+  assert.equal(bar.hidden, false, 'bar stays mounted while collapsing');
+  await new Promise(r => setTimeout(r, 0));
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(bar.hidden, true, 'bar hides only after the collapse finishes');
+
+  ui.assist.render = true;
+  ui.showReviewBar(bar);
+  assert.equal(bar.hidden, false);
+  assert.equal(collapse.dataset.collapsed, '0', 'grid collapse re-expands on show');
 });
 
 test('the shortcuts list is the key editor: one list, no second copy', () => {
@@ -1441,4 +1459,162 @@ test('12-06 Wave 9: history() uses inert seeking freeze instead of flashing cont
   assert.ok(snapshots.some(s => s.busy && s.seeking), 'history freezes via seeking/inert while running');
   assert.ok(snapshots.every(s => !s.busy || s.seeking), 'history never refreshes busy without seeking');
   assert.deepEqual(snapshots.at(-1), { busy: false, seeking: false }, 'final paint restores interactive state cleanly');
+});
+
+test('12-10 deferRefresh history skips per-step refresh/autoSave/intentWake and flushes once after burst', async () => {
+  const { ui, session } = editor([]);
+  session.maps.length = 1;
+  for (let i = 0; i < 4; i++) {
+    session.beginTransaction(`edit-${i}`);
+    session.step([1 << (i % 4), 0]);
+    session.endTransaction();
+  }
+  let refreshes = 0;
+  let saves = 0;
+  let wakes = 0;
+  ui.refresh = () => { refreshes++; };
+  ui.autoSave = () => { saves++; };
+  ui.hooks.intentWake = () => { wakes++; };
+
+  // A direct deferred step performs zero repaints, saves, or intent wakes.
+  await ui.history('undo', { skipBackup: true, deferRefresh: true });
+  assert.equal(session.length, 3);
+  assert.equal(refreshes, 0, 'deferred step skips per-step refresh');
+  assert.equal(saves, 0, 'deferred step skips per-step autoSave');
+  assert.equal(wakes, 0, 'deferred step skips per-step intentWake');
+
+  // Draining a 3-step burst saves once and wakes intent once at the end.
+  ui._historyQueue = ['undo', 'undo', 'undo'];
+  await ui._drainHistoryQueue();
+  assert.equal(session.length, 0);
+  assert.equal(saves, 1, 'burst flushes autoSave exactly once');
+  assert.equal(wakes, 1, 'burst wakes advisory worker exactly once');
+  assert.ok(refreshes >= 1 && refreshes <= 2, `burst repaints minimally (got ${refreshes})`);
+});
+
+test('12-10 Shift+I toggles assist-render independently of intent and honors rebinding', async () => {
+  const { ui } = editor([[1, 0]]);
+  ui.assist = { enabled: true, render: true, mode: 'frame', sources: ['follow', 'follow'], surfaces: { pad: true, timeline: true, canvas: true, score: true } };
+  let toggled = 0;
+  ui.setAssistRender = (next) => { toggled++; ui.assist.render = next; };
+  ui.hotkeys().replaceCode('assist-render', 'KeyI', 'KeyU');
+
+  // Old Shift+I no longer toggles assist-render; new Shift+U does!
+  await ui.onKey(key('I', { code: 'KeyI', shiftKey: true }));
+  assert.equal(toggled, 0, 'old Shift+I is released after rebind');
+  await ui.onKey(key('U', { code: 'KeyU', shiftKey: true }));
+  assert.equal(toggled, 1, 'rebound Shift+U toggles assist-render');
+  assert.equal(ui.assist.render, false);
+});
+
+test('12-10 setSession defaults editSeat to the human player for Play-mode recordings', () => {
+  const ui = Object.create(TasUI.prototype);
+  Object.assign(ui, {
+    active: false,
+    assist: { enabled: false, mode: 'frame', rolloutAnchor: 'first_diff', sources: ['follow', 'follow'] },
+    hooks: {},
+    finishMiddleTimelineScroll() {},
+    stopRecording() {},
+    clearKeyboard() {},
+    syncAssistSourceSelect() {},
+    syncGeneratorPickers() {},
+    afterSeek() {},
+    $: () => ({}),
+  });
+  ui.setSession({ config: { controllers: ['hybrid', 'manual'] }, roles: ['black', 'red'] });
+  assert.equal(ui.editSeat, 1, 'Play recording (Black Hybrid vs Red Player) focuses seat 1 (Red Player)');
+  ui.setSession({ config: { controllers: ['manual', 'hybrid'] }, roles: ['red', 'black'] });
+  assert.equal(ui.editSeat, 0, 'Standard TAS project focuses seat 0 (Red Player)');
+});
+
+test('12-10 applyControllers loads unloaded models in background without blocking the timeline', async () => {
+  const { ui, session } = editor([[1, 0]]);
+  session.config.controllers = ['manual', 'hybrid'];
+  let appliedControllers = null;
+  session.setControllersAtCursor = (next) => { appliedControllers = [...next]; session.config.controllers = [...next]; };
+  let releaseLoad;
+  let loaded = false;
+  ui.$('tas-controller-0').value = 'manual';
+  ui.$('tas-controller-1').value = 't05';
+  ui.hooks.hasUnloadedControllers = (ids) => !loaded && ids.includes('t05');
+  ui.hooks.preloadControllers = () => new Promise(resolve => { releaseLoad = () => { loaded = true; resolve(); }; });
+
+  await ui.applyControllers();
+  assert.equal(ui.busy, false, 'editor stays unlocked while model downloads in background');
+  assert.equal(appliedControllers, null, 'controller switch waits until download completes');
+
+  releaseLoad();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(appliedControllers, ['manual', 't05'], 'controller auto-applies once background download completes');
+  assert.equal(ui.busy, false);
+});
+
+test('12-15 numpad 4 and all numpad keys stay isolated from custom Arrow/Digit bindings, IME Process, sliders and Ctrl+Delete', async () => {
+  const { ui, session } = editor([[1, 0], [2, 0]]);
+  session.maps.length = 1;
+  session.frame = 2; // Tail frame 2 so any accidental step-back would jump to frame 1!
+  ui.keymap = new TasKeymap(null);
+  ui.keymap.setCodes('step-back', ['ArrowLeft', 'Digit4']);
+  ui.keymap.setCodes('step-forward', ['ArrowRight', 'Digit6']);
+  ui.keymap.setCodes('auto-advance', []);
+
+  // 1) Numpad4 with NumLock ON (key='4'): must write left (4) and advance 2 -> 3, NOT step back!
+  await ui.onKey(key('4', { code: 'Numpad4', getModifierState: m => m === 'NumLock' }));
+  await ui.onKeyUp(key('4', { code: 'Numpad4', getModifierState: m => m === 'NumLock' }));
+  assert.deepEqual(session.inputs[2], [4, 0]);
+  assert.equal(session.frame, 3, 'Numpad4 with NumLock ON must advance, never step back');
+
+  // 2) Numpad4 with NumLock OFF (key='ArrowLeft'): must write left (4) and advance 3 -> 4, NOT trigger ArrowLeft step-back!
+  await ui.onKey(key('ArrowLeft', { code: 'Numpad4', getModifierState: () => false }));
+  await ui.onKeyUp(key('ArrowLeft', { code: 'Numpad4', getModifierState: () => false }));
+  assert.deepEqual(session.inputs[3], [4, 0]);
+  assert.equal(session.frame, 4, 'Numpad4 with NumLock OFF must write left, never trigger ArrowLeft step-back');
+
+  // 3) Numpad4 under Chinese IME (key='Process', NumLock ON, no Shift): must still auto-advance 4 -> 5!
+  await ui.onKey(key('Process', { code: 'Numpad4', isComposing: true, getModifierState: m => m === 'NumLock' }));
+  await ui.onKeyUp(key('Process', { code: 'Numpad4', getModifierState: m => m === 'NumLock' }));
+  assert.deepEqual(session.inputs[4], [4, 0]);
+  assert.equal(session.frame, 5, 'Chinese IME Process key must not falsely trigger Shift-hold');
+
+  // 4) Windows Shift+Numpad4 with NumLock ON (shiftKey=false, NumLock=true, key='ArrowLeft'): stays on frame 5!
+  const winShift4 = { code: 'Numpad4', shiftKey: false, getModifierState: m => m === 'NumLock' };
+  await ui.onKey(key('ArrowLeft', winShift4));
+  await ui.onKeyUp(key('ArrowLeft', winShift4));
+  assert.deepEqual(session.inputs[5], [4, 0]);
+  assert.equal(session.frame, 5, 'Windows Shift+Numpad4 edits in place without stepping back or forward');
+
+  // 5) Numpad6 with NumLock OFF (key='ArrowRight'): writes right (8) and advances 5 -> 6, NOT ArrowRight step-forward!
+  await ui.onKey(key('ArrowRight', { code: 'Numpad6', getModifierState: () => false }));
+  await ui.onKeyUp(key('ArrowRight', { code: 'Numpad6', getModifierState: () => false }));
+  assert.deepEqual(session.inputs[5], [8, 0]);
+  assert.equal(session.frame, 6);
+
+  // 6) Actual ArrowLeft still triggers custom step-back (6 -> 5)!
+  await ui.onKey(key('ArrowLeft', { code: 'ArrowLeft' }));
+  await ui.onKeyUp(key('ArrowLeft', { code: 'ArrowLeft' }));
+  assert.equal(session.frame, 5, 'real ArrowLeft still triggers custom step-back');
+
+  // 7) Ctrl+NumpadDecimal with NumLock OFF (key='Delete') must NOT truncate frames!
+  let truncated = 0;
+  ui.truncateFromCurrentFrame = () => { truncated++; return 1; };
+  await ui.onKey(key('Delete', { code: 'NumpadDecimal', ctrlKey: true }));
+  assert.equal(truncated, 0, 'Ctrl+NumpadDecimal must not invoke Ctrl+Delete truncation');
+
+  // 8) Unbound auto-advance (Slash=[]) does not toggle on Slash, while NumpadDivide still steps back (5 -> 4).
+  ui.autoAdvance = true;
+  await ui.onKey(key('/', { code: 'Slash' }));
+  assert.equal(ui.autoAdvance, true, 'unbound Slash must not toggle auto-advance');
+  await ui.onKey(key('/', { code: 'NumpadDivide' }));
+  await ui.onKeyUp(key('/', { code: 'NumpadDivide' }));
+  assert.equal(session.frame, 4, 'NumpadDivide still steps back cleanly');
+
+  // 9) Range slider focused during playback must not swallow Numpad4 (NumLock OFF)!
+  ui.hooks.pause(false);
+  const slider = new Element('input');
+  slider.id = 'tas-round-range';
+  slider.type = 'range';
+  slider.closest = selector => selector === '[data-tas-zone]' ? { dataset: { tasZone: 'timeline' } } : null;
+  await ui.onKey(key('ArrowLeft', { code: 'Numpad4', target: slider, getModifierState: () => false }));
+  await ui.onKeyUp(key('ArrowLeft', { code: 'Numpad4', target: slider, getModifierState: () => false }));
+  assert.deepEqual(session.inputs[4], [4, 0], 'Numpad4 stops playback and writes left even from focused range slider');
 });

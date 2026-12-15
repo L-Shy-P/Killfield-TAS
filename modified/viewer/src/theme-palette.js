@@ -8,11 +8,11 @@
  */
 
 export const PALETTE_GROUPS = Object.freeze([
-  { id: 'base', zh: '界面基础', en: 'Interface base', hint: '背景、卡片、文字与分隔线' },
-  { id: 'accent', zh: '强调与阵营', en: 'Accent & sides', hint: '强调色与红方用色' },
-  { id: 'control', zh: '控件', en: 'Controls', hint: '按钮与输入框底色' },
-  { id: 'arena', zh: '竞技场', en: 'Arena', hint: '地图背景、地面、墙体与子弹' },
-  { id: 'tank', zh: '战车', en: 'Tanks', hint: '双方车体与炮塔颜色' },
+  { id: 'base', zh: '界面基础', en: 'Interface base', hint: '背景、卡片、文字与分隔线', hintEn: 'Background, cards, text & dividers' },
+  { id: 'accent', zh: '强调与阵营', en: 'Accent & sides', hint: '强调色与红方用色', hintEn: 'Accent & red side tones' },
+  { id: 'control', zh: '控件', en: 'Controls', hint: '按钮与输入框底色', hintEn: 'Buttons & input surfaces' },
+  { id: 'arena', zh: '竞技场', en: 'Arena', hint: '地图背景、地面、墙体与子弹', hintEn: 'Surround, ground, walls & bullets' },
+  { id: 'tank', zh: '战车', en: 'Tanks', hint: '双方车体与炮塔颜色', hintEn: 'Red & black hull / turret colours' },
 ]);
 
 /**
@@ -81,6 +81,80 @@ export const PALETTE_DEFAULTS = Object.freeze({
   'page-dark': PAGE_DARK,
   'full-dark': FULL_DARK,
 });
+
+/** Curated one-click presets per theme mode. Each preset only overrides the
+ *  values that differ from its mode's shipped defaults. */
+export const PALETTE_PRESETS = Object.freeze({
+  light: Object.freeze([
+    { id: 'default', zh: '默认纸张', en: 'Paper', values: {} },
+    {
+      id: 'nordic', zh: '清冷石青', en: 'Nordic Slate',
+      values: {
+        paper: '#eef1f5', surface: '#f8fafc', ink: '#161c24', muted: '#64707e',
+        accent: '#2c5d78', controlBg: '#ffffff', controlHover: '#eaf0f6',
+        arenaGround: '#eaedf2', arenaWall: '#384656',
+      },
+    },
+    {
+      id: 'parchment', zh: '暖羊皮纸', en: 'Warm Sepia',
+      values: {
+        paper: '#f4ede0', surface: '#fcf8ef', ink: '#262018', muted: '#7a6f5f',
+        accent: '#3a6255', red: '#b83834', redSoft: '#f6e4e0',
+        controlBg: '#fefbf4', controlHover: '#efe9dc',
+        arenaGround: '#f0e9da', arenaWall: '#4a4339',
+      },
+    },
+  ]),
+  'page-dark': Object.freeze([
+    { id: 'default', zh: '默认石墨', en: 'Graphite', values: {} },
+    {
+      id: 'midnight', zh: '深海午夜', en: 'Midnight',
+      values: {
+        paper: '#0e131b', surface: '#151c27', ink: '#e6edf6', muted: '#8e9db2',
+        accent: '#72b5d8', red: '#e85d68', redSoft: '#3a2029',
+        controlBg: '#1b2432', controlHover: '#243043',
+      },
+    },
+    {
+      id: 'charcoal', zh: '暖炭墨', en: 'Warm Charcoal',
+      values: {
+        paper: '#171514', surface: '#201d1b', ink: '#ece7df', muted: '#9f968b',
+        accent: '#8cbba8', red: '#e06058', redSoft: '#3b2421',
+        controlBg: '#282421', controlHover: '#332e2a',
+      },
+    },
+  ]),
+  'full-dark': Object.freeze([
+    { id: 'default', zh: '默认暗夜', en: 'Obsidian', values: {} },
+    {
+      id: 'midnight', zh: '午夜蓝', en: 'Midnight',
+      values: {
+        paper: '#0c1118', surface: '#131a24', ink: '#e6edf6', muted: '#8d9cb2',
+        accent: '#72b5d8', red: '#e85d68', redSoft: '#3a2029',
+        controlBg: '#192230', controlHover: '#222e40',
+        arenaPage: '#0b1017', arenaGround: '#141b26', arenaWall: '#7c92ad',
+        bullet: '#f0f5fc', outline: '#b7c7dc',
+        tankBlackBody: '#5b6c82', tankBlackTurret: '#96aac4',
+      },
+    },
+    {
+      id: 'contrast', zh: '高对比暗色', en: 'High Contrast',
+      values: {
+        paper: '#0a0b0e', surface: '#12151b', ink: '#f4f5f7', muted: '#9fa6b2',
+        accent: '#7cd0d4', red: '#f2636b', redSoft: '#412026',
+        controlBg: '#191d25', controlHover: '#242934',
+        arenaPage: '#090b0f', arenaGround: '#141821', arenaWall: '#aeb8c6',
+        bullet: '#ffffff', outline: '#dde3ec',
+        tankRedBody: '#c41f2c', tankRedTurret: '#f24350',
+        tankBlackBody: '#737d8e', tankBlackTurret: '#b2bccb',
+      },
+    },
+  ]),
+});
+
+export function palettePresetsFor(mode) {
+  return PALETTE_PRESETS[mode] ?? PALETTE_PRESETS.light;
+}
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -156,4 +230,20 @@ export function canvasPalette(mode, custom = {}) {
 
 export function isCustomised(mode, itemId, custom = {}) {
   return !!custom?.[mode]?.[itemId];
+}
+
+/** True when a mode's active overrides match the given preset exactly. */
+export function matchesPreset(mode, preset, custom = {}) {
+  if (!preset) return false;
+  const defaults = PALETTE_DEFAULTS[mode] ?? PALETTE_DEFAULTS.light;
+  const expected = {};
+  for (const [id, raw] of Object.entries(preset.values ?? {})) {
+    const clean = sanitizeColour(raw);
+    if (clean && clean !== defaults[id]) expected[id] = clean;
+  }
+  const actual = custom?.[mode] ?? {};
+  const expectedKeys = Object.keys(expected);
+  const actualKeys = Object.keys(actual);
+  if (expectedKeys.length !== actualKeys.length) return false;
+  return expectedKeys.every(id => actual[id] === expected[id]);
 }

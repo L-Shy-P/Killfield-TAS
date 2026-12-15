@@ -2,7 +2,7 @@
  *  Keeps the main UI thread at 60 FPS while running continuous round observation
  *  and neural-net + WDL evaluation off-thread on a separate CPU core.
  */
-import { R21Instance, r21ActionToMask } from './r21.js?v=tas-release-20261205d';
+import { R21Instance, r21ActionToMask } from './r21.js?v=tas-release-20261210a';
 
 const models = new Map(); // source -> { module, weights, search, matrix, label }
 const modelLoads = new Map(); // source -> Promise
@@ -198,16 +198,56 @@ self.onmessage = (event) => {
     if (ctrl) modelAborts.set(msg.source, ctrl);
     const fetchOpts = ctrl ? { signal: ctrl.signal } : undefined;
     const load = (async () => {
+      self.postMessage({ type: 'model_progress', source: msg.source, stage: 'download', loaded: 0, total: 0 });
       const [wasmRes, binRes] = await Promise.all([fetch(msg.wasmUrl, fetchOpts), fetch(msg.weightsUrl, fetchOpts)]);
       if (!wasmRes.ok || !binRes.ok) {
         throw new Error(`Worker failed to fetch ${msg.source} (wasm=${wasmRes.status}, weights=${binRes.status})`);
       }
-      const [wasmBuf, binBuf] = await Promise.all([wasmRes.arrayBuffer(), binRes.arrayBuffer()]);
+      const totalHeader = Number(binRes.headers?.get?.('content-length') ?? 0);
+      const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : 0;
+      const readWeights = async () => {
+        if (!binRes.body?.getReader) {
+          const buf = await binRes.arrayBuffer();
+          self.postMessage({ type: 'model_progress', source: msg.source, stage: 'download', loaded: buf.byteLength, total: total || buf.byteLength });
+          return new Uint8Array(buf);
+        }
+        const reader = binRes.body.getReader();
+        const chunks = [];
+        let loaded = 0;
+        let lastEmit = 0;
+        if (total > 0) {
+          self.postMessage({ type: 'model_progress', source: msg.source, stage: 'download', loaded: 0, total });
+        }
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value?.byteLength) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (now - lastEmit >= 90) {
+              lastEmit = now;
+              self.postMessage({ type: 'model_progress', source: msg.source, stage: 'download', loaded, total });
+            }
+          }
+        }
+        const out = new Uint8Array(loaded);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        self.postMessage({ type: 'model_progress', source: msg.source, stage: 'download', loaded, total: total || loaded });
+        return out;
+      };
+      const [wasmBuf, weights] = await Promise.all([wasmRes.arrayBuffer(), readWeights()]);
+      if (modelLoads.get(msg.source) !== load) return;
+      self.postMessage({ type: 'model_progress', source: msg.source, stage: 'compile', loaded: weights.byteLength, total: total || weights.byteLength });
       const module = await WebAssembly.compile(wasmBuf);
       if (modelLoads.get(msg.source) !== load) return;
       models.set(msg.source, {
         module,
-        weights: new Uint8Array(binBuf),
+        weights,
         search: msg.search ?? null,
         matrix: !!msg.matrix,
         label: msg.label ?? msg.source,

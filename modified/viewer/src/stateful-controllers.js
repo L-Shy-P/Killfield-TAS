@@ -34,6 +34,42 @@ export class StatefulControllers {
     this.slots[seat] = { controller, instance };
     return instance;
   }
+  /** True when `seat` already holds an active stateful instance of `controller`.
+   *  When `expectedLastFrame` is provided for observer models (which expose
+   *  `lastFrame` / `lastRound`), also verifies that the observer has tracked
+   *  every frame up through `expectedLastFrame` of the current round. */
+  hasSeat(seat, controller, expectedLastFrame = null) {
+    const slot = this.slots[seat];
+    if (!slot || slot.controller !== controller) return false;
+    const inst = slot.instance;
+    if (expectedLastFrame !== null && inst && inst.lastFrame !== undefined) {
+      const buf = this.readRender?.();
+      const round = buf ? buf[9] : inst.lastRound;
+      return inst.lastFrame === expectedLastFrame && inst.lastRound === round;
+    }
+    return true;
+  }
+  captureSeat(seat) {
+    const slot = this.slots[seat];
+    if (!slot) return null;
+    const inst = slot.instance;
+    return {
+      controller: slot.controller,
+      snap: inst.capture ? inst.capture() : null,
+      release: inst.release ? (s) => inst.release(s) : null,
+    };
+  }
+  restoreSeat(seat, entry) {
+    if (!entry) {
+      this.clearSeat(seat);
+      return;
+    }
+    const inst = this.ensure(seat, entry.controller);
+    inst.restore?.(entry.snap);
+  }
+  releaseSeat(entry) {
+    if (entry?.release && entry.snap != null) entry.release(entry.snap);
+  }
   act(seat, controller, obs, mask, dodge) {
     return this.ensure(seat, controller).act(obs, mask, dodge, seat);
   }

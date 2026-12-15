@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
+  PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS, PALETTE_PRESETS,
   sanitizeColour, sanitizePalette, sanitizeAll, resolveColour,
-  cssOverrides, canvasPalette, isCustomised,
+  cssOverrides, canvasPalette, isCustomised, palettePresetsFor, matchesPreset,
 } from '../src/theme-palette.js';
 
 test('every palette item is filed under a real category', () => {
@@ -92,4 +92,25 @@ test('resolve and isCustomised agree per mode', () => {
   assert.equal(resolveColour('light', 'accent', custom), PALETTE_DEFAULTS.light.accent);
   assert.equal(isCustomised('light', 'accent', custom), false);
   assert.equal(resolveColour('light', 'unknown-item', custom), null);
+});
+
+test('every theme mode ships valid presets and matchesPreset identifies active ones', () => {
+  const validItemIds = new Set(PALETTE_ITEMS.map((item) => item.id));
+  for (const mode of PALETTE_MODES) {
+    const presets = palettePresetsFor(mode);
+    assert.ok(presets.length >= 2, `${mode} has curated presets`);
+    assert.ok(PALETTE_PRESETS[mode] === presets);
+    for (const preset of presets) {
+      assert.ok(preset.id && preset.zh && preset.en, `${mode}/${preset.id} is bilingual`);
+      for (const [key, value] of Object.entries(preset.values)) {
+        assert.ok(validItemIds.has(key), `${mode}/${preset.id} uses known key ${key}`);
+        assert.equal(sanitizeColour(value), value.toLowerCase(), `${mode}/${preset.id}/${key} is valid hex`);
+      }
+    }
+    const [first, second] = presets;
+    assert.equal(matchesPreset(mode, first, {}), true, 'default preset matches empty custom overrides');
+    const custom = { [mode]: { ...second.values } };
+    assert.equal(matchesPreset(mode, second, custom), true, 'applying a preset matches it');
+    assert.equal(matchesPreset(mode, first, custom), false, 'and no longer matches default');
+  }
 });

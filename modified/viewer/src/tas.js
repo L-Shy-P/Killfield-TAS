@@ -120,6 +120,7 @@ export class TasSession {
     this.compatibleEngines = options.compatibleEngines ?? [options.compatibleEngine];
     this.frameControllers = options.frameControllers;
     this.recordedActionsAt = options.recordedActionsAt;
+    this.beforeRunFrame = options.beforeRunFrame;
     this.maxInputMask = options.allowOverrides ? TAS_GENERATOR_INPUT_MASK : TAS_ACTION_MASK;
     this.allowStrengths = !!options.allowStrengths || !!this.config.ranked;
     requireControllerFingerprints(this.config, this.identity);
@@ -139,6 +140,7 @@ export class TasSession {
     this._rewindCache = new Map();
     this._rewindBudget = 16;
     this.warmCheckpointFrame = null;
+    this.pinnedMapStart = null;
     this.slots = new Map();
     this.busy = false;
     this.disposed = false;
@@ -176,6 +178,7 @@ export class TasSession {
       frame: this.frame,
       inputs: this.inputs.slice(),
       warm: this.warmCheckpointFrame,
+      pinnedMapStart: this.pinnedMapStart,
       checkpoints: savedCheckpoints,
       held,
       deferred: new Set(),
@@ -186,6 +189,9 @@ export class TasSession {
     this.inputs = this.inputs.slice(0, keepThrough);
     if (this.warmCheckpointFrame !== null && this.warmCheckpointFrame > keepThrough) {
       this.warmCheckpointFrame = null;
+    }
+    if (this.pinnedMapStart !== null && this.pinnedMapStart > keepThrough) {
+      this.pinnedMapStart = null;
     }
     if (this.frame > keepThrough) {
       let nearest = 0;
@@ -217,6 +223,7 @@ export class TasSession {
     this.frame = stage.frame;
     this.inputs = stage.inputs;
     this.warmCheckpointFrame = stage.warm;
+    this.pinnedMapStart = stage.pinnedMapStart;
     this.checkpoints = stage.checkpoints;
   }
 
@@ -228,7 +235,7 @@ export class TasSession {
   _checkpoint(bookmark = false) {
     const frame = this.frame;
     if (frame === 0 || (bookmark ? !this.bookmarkBudget :
-      frame % this.checkpointInterval !== 0 && frame !== this.warmCheckpointFrame)) return;
+      frame % this.checkpointInterval !== 0 && frame !== this.warmCheckpointFrame && frame !== this.pinnedMapStart)) return;
     const existing = this.checkpoints.get(frame);
     if (existing && !bookmark) return;
     const entry = existing ?? { snapshot: this.adapter.capture(), bookmark: false };
@@ -251,7 +258,7 @@ export class TasSession {
     while (Math.floor(frontier / stride) > this.archiveBudget) stride *= 2;
     let removable;
     for (const [candidate, saved] of this.checkpoints) {
-      if (candidate === 0 || candidate === this.warmCheckpointFrame || saved.bookmark) continue;
+      if (candidate === 0 || candidate === this.warmCheckpointFrame || candidate === this.pinnedMapStart || saved.bookmark) continue;
       removable ??= candidate;
       if (candidate % stride !== 0) { removable = candidate; break; }
     }
@@ -268,7 +275,22 @@ export class TasSession {
     try { this._checkpoint(); }
     catch (error) { this.warmCheckpointFrame = previous; throw error; }
     const old = this.checkpoints.get(previous);
-    if (old && !old.bookmark && previous % this.checkpointInterval !== 0) {
+    if (old && !old.bookmark && previous !== this.pinnedMapStart && previous % this.checkpointInterval !== 0) {
+      this._releaseSnapshot(old.snapshot);
+      this.checkpoints.delete(previous);
+    }
+  }
+
+  /** Pin the start frame of the currently edited map so upward scrolling
+   *  within this map never needs to rewind into an earlier map. */
+  pinMapStart(frame = this.frame) {
+    if (frame <= 0 || frame !== this.frame || frame === this.pinnedMapStart) return;
+    const previous = this.pinnedMapStart;
+    this.pinnedMapStart = frame;
+    try { this._checkpoint(); }
+    catch (error) { this.pinnedMapStart = previous; throw error; }
+    const old = previous != null ? this.checkpoints.get(previous) : null;
+    if (old && !old.bookmark && previous !== this.warmCheckpointFrame && previous % this.checkpointInterval !== 0) {
       this._releaseSnapshot(old.snapshot);
       this.checkpoints.delete(previous);
     }
@@ -307,10 +329,12 @@ export class TasSession {
       }
     }
     if (this.warmCheckpointFrame > after) this.warmCheckpointFrame = null;
+    if (this.pinnedMapStart !== null && this.pinnedMapStart > after) this.pinnedMapStart = null;
   }
 
   _runFrame(input, silent, background = false, recordedActions = undefined) {
     const controllers = this.frameControllers?.(this.frame);
+    if (controllers) this.beforeRunFrame?.(this.frame, controllers, { background });
     const options = recordedActions === undefined
       ? { silent, background, controllers }
       : { silent, background, controllers, recordedActions };
@@ -403,10 +427,13 @@ export class TasSession {
     return this.frame;
   }
 
-  async _drainSeek(target, { onProgress, signal } = {}) {
+  async _drainSeek(target, { onProgress, signal, cacheRewind = false } = {}) {
     throwIfSeekCancelled(signal);
     let batchStart = performance.now();
-    for (const frame of this._seekFrames(target)) {
+    // Run intermediate rewind/replay ticks in background mode so yielding
+    // across a 12ms slice never triggers presentation redraws of an earlier map.
+    const background = typeof this.adapter.syncPresentation === 'function';
+    for (const frame of this._seekFrames(target, { background, cacheRewind })) {
       if (performance.now() - batchStart >= 12) {
         onProgress?.(frame, target);
         throwIfSeekCancelled(signal);
@@ -415,6 +442,7 @@ export class TasSession {
         batchStart = performance.now();
       }
     }
+    if (background) this.adapter.syncPresentation();
     onProgress?.(this.frame, target);
     throwIfSeekCancelled(signal);
     return this.frame;
@@ -534,11 +562,14 @@ export class TasSession {
     const old = {
       config: this.config, frame: this.frame, inputs: this.inputs,
       checkpoints: this.checkpoints, slots: this.slots,
+      warm: this.warmCheckpointFrame, pinnedMapStart: this.pinnedMapStart,
       rollback: this.adapter.capture(),
     };
     this.config = data.config;
     this.inputs = data.inputs;
     this.frame = 0;
+    this.warmCheckpointFrame = null;
+    this.pinnedMapStart = null;
     this.checkpoints = new Map();
     this.slots = new Map();
     try {
@@ -562,6 +593,8 @@ export class TasSession {
     this.config = old.config;
     this.inputs = old.inputs;
     this.frame = old.frame;
+    this.warmCheckpointFrame = old.warm ?? null;
+    this.pinnedMapStart = old.pinnedMapStart ?? null;
     this.checkpoints = old.checkpoints;
     this.slots = old.slots;
     try {

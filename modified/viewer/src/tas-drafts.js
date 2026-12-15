@@ -4,6 +4,7 @@
  */
 const KEY = 'killfield-tas-drafts-v2';
 const READ_TIMEOUT_MS = 4000;
+const MAX_LOCAL_ARCHIVES = 30;
 const clone = value => JSON.parse(JSON.stringify(value));
 const metadata = record => Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'project' && key !== 'actionCache'));
 
@@ -97,12 +98,27 @@ export class DraftRepository {
     }
   }
 
+  _pruneLocalArchives(catalog, keepId) {
+    const archives = Object.entries(catalog)
+      .filter(([id, entry]) => id !== keepId && id !== this.liveId && entry?.archive)
+      .sort((a, b) => (b[1]?.updatedAt ?? '').localeCompare(a[1]?.updatedAt ?? ''));
+    if (archives.length <= MAX_LOCAL_ARCHIVES) return;
+    for (const [oldId] of archives.slice(MAX_LOCAL_ARCHIVES)) delete catalog[oldId];
+  }
+
   /** Capture immediately; waiting for an earlier disk write cannot race edits. */
-  save(project, reason, { archive = true, label = 'TAS project', actionCache = null } = {}) {
+  save(project, reason, { archive = true, label = 'TAS project', projectId = '', controllers = null, actionCache = null } = {}) {
     const captured = clone(project);
     const capturedCache = actionCache ? clone(actionCache) : null;
+    const cleanProjectId = typeof projectId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ? projectId : '';
+    const cleanControllers = Array.isArray(controllers) && controllers.length === 2
+      ? controllers.map(c => String(c).slice(0, 64))
+      : (Array.isArray(captured.config?.controllers) && captured.config.controllers.length === 2
+        ? captured.config.controllers.map(c => String(c).slice(0, 64)) : null);
     const payload = {
       project: captured, reason, archive, label, id: this.liveId,
+      ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
+      ...(cleanControllers ? { controllers: cleanControllers } : {}),
       ...(capturedCache ? { actionCache: capturedCache } : {}),
     };
     const work = async () => {
@@ -117,16 +133,23 @@ export class DraftRepository {
         console.warn('TAS disk draft unavailable; trying browser storage', serverError);
         try {
           if (!this.storage) throw new Error('Browser storage is unavailable');
-          const id = archive ? globalThis.crypto.randomUUID().replaceAll('-', '') : this.liveId;
+          const id = archive
+            ? ((reason === 'undo' || reason === 'redo')
+              ? `history-${cleanProjectId || 'session'}`
+              : globalThis.crypto.randomUUID().replaceAll('-', ''))
+            : this.liveId;
           const maps = captured.maps ?? [];
           const record = {
             id, label, reason, archive, updatedAt: new Date().toISOString(), project: captured,
+            ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
+            ...(cleanControllers ? { controllers: cleanControllers } : {}),
             ...(capturedCache ? { actionCache: capturedCache } : {}),
             mapCount: maps.length || 1,
             frameCount: maps.length ? maps.reduce((n, map) => n + (map.inputs?.length ?? 0), 0) : captured.inputs?.length ?? 0,
           };
           const catalog = this._localRecords();
           catalog[id] = record;
+          if (archive) this._pruneLocalArchives(catalog, id);
           this._writeLocalCatalog(catalog, id);
           this._status({ mode: 'browser', updatedAt: record.updatedAt, error: serverError.message });
           return metadata(record);
@@ -174,12 +197,62 @@ export class DraftRepository {
     }
   }
 
-  saveBeforeUnload(project, sender = globalThis.navigator?.sendBeacon?.bind(globalThis.navigator), { actionCache = null } = {}) {
+  async delete(id) {
+    if (typeof id !== 'string' || !id) throw new Error('Invalid draft ID');
+    try {
+      if (this.storage) {
+        const catalog = this._localRecords();
+        if (id in catalog) {
+          delete catalog[id];
+          this.storage.setItem(KEY, JSON.stringify(catalog));
+        }
+      }
+    } catch (error) { console.warn('Could not delete browser draft', error); }
+    if (!this._serverUnavailable) {
+      try {
+        await this._request(`/api/tas/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (error) {
+        if (!String(error?.message).includes('404') && !String(error?.message).includes('unavailable')) {
+          console.warn('Could not delete disk draft', error);
+        }
+      }
+    }
+    return { id, deleted: true };
+  }
+
+  async clear() {
+    let deleted = 0;
+    try {
+      if (this.storage) {
+        const catalog = this._localRecords();
+        deleted += Object.keys(catalog).length;
+        this.storage.setItem(KEY, JSON.stringify({}));
+      }
+    } catch (error) { console.warn('Could not clear browser drafts', error); }
+    if (!this._serverUnavailable) {
+      try {
+        const res = await this._request('/api/tas/drafts', { method: 'DELETE' });
+        deleted = Math.max(deleted, res?.deleted ?? 0);
+      } catch (error) {
+        console.warn('Could not clear disk drafts', error);
+      }
+    }
+    return { deleted };
+  }
+
+  saveBeforeUnload(project, sender = globalThis.navigator?.sendBeacon?.bind(globalThis.navigator), { actionCache = null, label = 'TAS project', projectId = '', controllers = null } = {}) {
     const captured = clone(project);
     const capturedCache = actionCache ? clone(actionCache) : null;
+    const cleanProjectId = typeof projectId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ? projectId : '';
+    const cleanControllers = Array.isArray(controllers) && controllers.length === 2
+      ? controllers.map(c => String(c).slice(0, 64))
+      : (Array.isArray(captured.config?.controllers) && captured.config.controllers.length === 2
+        ? captured.config.controllers.map(c => String(c).slice(0, 64)) : null);
     const id = globalThis.crypto.randomUUID().replaceAll('-', '');
     const payload = {
-      id, archive: true, label: 'TAS project', reason: '关闭页面前 / Before close', project: captured,
+      id, archive: true, label, reason: '关闭页面前 / Before close', project: captured,
+      ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
+      ...(cleanControllers ? { controllers: cleanControllers } : {}),
       ...(capturedCache ? { actionCache: capturedCache } : {}),
     };
     // A unique archive prevents a slower in-flight autosave overwriting it.
@@ -188,6 +261,7 @@ export class DraftRepository {
         const catalog = this._localRecords();
         catalog[id] = { ...payload, updatedAt: new Date().toISOString(), mapCount: captured.maps?.length || 1,
           frameCount: captured.maps?.reduce((n, map) => n + (map.inputs?.length ?? 0), 0) ?? captured.inputs?.length ?? 0 };
+        this._pruneLocalArchives(catalog, id);
         this._writeLocalCatalog(catalog, id);
       }
     } catch (error) { console.error('TAS close-time browser draft failed', error); }

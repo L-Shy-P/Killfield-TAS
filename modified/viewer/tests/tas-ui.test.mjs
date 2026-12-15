@@ -85,7 +85,7 @@ test('draft rows show the project label and save reason without repeating an ide
     assert.match(list.children[0].textContent, /TAS project · 新建工程前/);
     assert.match(list.children[1].textContent, /TAS project · 自动保存/);
     assert.equal(list.children[2].textContent.match(/同名/g).length, 1);
-    assert.match(ui.words.slotNote, /槽位随工程导出/);
+    assert.match(ui.words.slotNote, /槽位随工程下载/);
     ui.language = 'en';
     assert.match(ui.words.slotNote, /included in project exports/);
   } finally {

@@ -91,7 +91,7 @@ test('editing the recorded tail stays on it, and editing the pending row advance
   } finally {close();}
 });
 
-test('on-screen keys carry their visible selections through Next and period until keyboard editing or navigation', async () => {
+test('12-12 mouse 9-way clicks respect auto-step + Shift hold, fire toggles cleanly, and Next never leaks or erases phantom keys', async () => {
   const { ui, project, close } = fixture({ roundLength: 8 });
   try {
     const nodes = new Map();
@@ -99,54 +99,165 @@ test('on-screen keys carry their visible selections through Next and period unti
       if (!nodes.has(id)) nodes.set(id, new EventTarget());
       return nodes.get(id);
     };
-    const keypad = [1, 8, 16].map(bit => {
-      const button = new EventTarget();
-      button.dataset = { padBit: String(bit) };
-      return button;
-    });
+    const moveUp = Object.assign(new EventTarget(), { dataset: { moveCombo: '1' } }); // moveIndex 1 => mask 2 (↓)
+    const moveRight = Object.assign(new EventTarget(), { dataset: { moveCombo: '2' } }); // moveIndex 2 => mask 4 (←)
+    const fireOn = Object.assign(new EventTarget(), { dataset: { fireChoice: '1' } });
+    const fireOff = Object.assign(new EventTarget(), { dataset: { fireChoice: '0' } });
     const timeline = Object.assign(new EventTarget(), { focus() {} });
     ui.panelRoot = {
       querySelector: () => timeline,
-      querySelectorAll: selector => selector === '[data-pad-bit]' ? keypad : [],
+      querySelectorAll: selector => {
+        if (selector === '[data-move-combo]') return [moveUp, moveRight];
+        if (selector === '[data-fire-choice]') return [fireOn, fireOff];
+        return [];
+      },
     };
     ui.toolsRoot = { querySelectorAll: () => [] };
     ui.bind();
-    const click = button => button.dispatchEvent(new Event('click'));
-    const [forward, right, fire] = keypad;
-    ui.autoAdvance = true;
-    click(forward);
-    assert.equal(project.frame, 0, 'mouse editing must leave the cursor on the selected row');
-    assert.deepEqual(ui.frameInput(), [1, 0], 'the selected pad key stays lit');
-    click(right); click(fire); click(right);
-    assert.deepEqual(ui.frameInput(), [17, 0]);
-    click(ui.$('tas-next'));
-    assert.equal(project.frame, 1);
-    assert.deepEqual(project.inputs, [[17, 0]]);
-    assert.deepEqual(ui.frameInput(), [17, 0]);
+    const click = (button, shiftKey = false) => {
+      const ev = new Event('click');
+      ev.shiftKey = shiftKey;
+      button.dispatchEvent(ev);
+    };
 
-    click(right);
-    await ui.onKey({ key: '.', code: 'Period', target: timeline, preventDefault() {}, stopImmediatePropagation() {} });
+    // 1) Auto-step ON: Fire stays in place so user can combine Fire + Move, then 9-way Move writes combined mask and auto-steps to clean empty Frame 1!
+    ui.autoAdvance = true;
+    click(fireOn);
+    assert.equal(project.frame, 0, 'clicking Fire stays on frame 0 so direction can be added');
+    assert.deepEqual(project.inputs[0], [16, 0]);
+    click(moveUp);
+    const upMask = project.inputs[0][0] & 15;
+    assert.ok(upMask > 0, '9-way Move wrote a non-zero movement mask');
+    assert.equal(project.frame, 1, 'clicking 9-way Move auto-steps to frame 1 when auto-step is ON');
+    assert.deepEqual(project.inputs[0], [16 | upMask, 0], 'combined Fire + Move cleanly on frame 0');
+    assert.deepEqual(ui.frameInput(), [0, 0], 'frame 1 starts completely clean with no phantom key leak from frame 0');
+
+    // 2) Shift-click on 9-way Move edits in place without advancing; clicking Next advances cleanly to empty Frame 2 without phantom carry-over.
+    click(moveRight, true);
+    const rightMask = project.inputs[1][0] & 15;
+    assert.ok(rightMask > 0);
+    assert.equal(project.frame, 1, 'Shift+click on 9-way Move edits in place');
+    assert.deepEqual(project.inputs[1], [rightMask, 0]);
+    click(ui.$('tas-next'));
     assert.equal(project.frame, 2);
-    assert.deepEqual(project.inputs, [[17, 0], [25, 0]]);
+    assert.deepEqual(project.inputs[1], [rightMask, 0], 'Next preserves frame 1');
+    assert.deepEqual(ui.frameInput(), [0, 0], 'frame 2 never shows phantom keys from frame 1');
+
+    // 3) Clicking Next again on empty pending frame 2 writes idle [0, 0] (what you see is what you get).
     click(ui.$('tas-next'));
     assert.equal(project.frame, 3);
-    assert.deepEqual(project.inputs.at(-1), [25, 0]);
-    const action = { key: 'ArrowDown', code: 'ArrowDown', target: timeline, preventDefault() {}, stopImmediatePropagation() {} };
-    await ui.onKey(action);
-    assert.deepEqual(ui.frameInput(), [2, 0], 'physical editing starts a fresh combination');
-    await ui.onKeyUp(action);
+    assert.deepEqual(project.inputs[2], [0, 0]);
+
+    // 4) Auto-step OFF: 9-way Move edits in place cleanly without leaking to future frames.
+    ui.autoAdvance = false;
+    click(moveUp);
+    assert.equal(project.frame, 3);
+    assert.deepEqual(project.inputs[3], [upMask, 0]);
+    click(ui.$('tas-next'));
     assert.equal(project.frame, 4);
-    assert.deepEqual(project.inputs.at(-1), [2, 0]);
     assert.deepEqual(ui.frameInput(), [0, 0]);
 
+    // 5) Seeking back and editing an earlier frame preserves later inputs.
     await ui.seek(0);
-    click(fire);
+    click(fireOff);
     assert.equal(project.frame, 0);
-    assert.deepEqual(project.inputs, [[1, 0], [25, 0], [25, 0], [2, 0]], 'editing an earlier frame preserves later inputs');
+    assert.deepEqual(project.inputs, [[upMask, 0], [rightMask, 0], [0, 0], [upMask, 0]], 'editing an earlier frame preserves later inputs');
     click(ui.$('tas-next'));
-    assert.deepEqual(ui.frameInput(), [25, 0], 'existing rows show their recorded inputs');
+    assert.deepEqual(ui.frameInput(), [rightMask, 0], 'existing rows show their recorded inputs');
     await ui.seek(project.length);
-    assert.deepEqual(ui.frameInput(), [0, 0], 'seeking never resurrects the old mouse selection');
+    assert.deepEqual(ui.frameInput(), [0, 0], 'seeking never resurrects old mouse selections');
+  } finally { close(); }
+});
+
+test('12-12 frame-0 delete, ghost clear/restore, and TasProject.deleteMap stay consistent and undoable', async () => {
+  const { ui, project, close } = fixture({ roundLength: 4 });
+  try {
+    // Advance past map 0 (4 frames -> map 1) and map 1 (4 frames -> map 2)
+    for (let i = 0; i < 8; i++) project.step([1, 0]);
+    assert.equal(project.maps.length, 3);
+    assert.equal(project.activeMapIndex, 2);
+    assert.equal(project._core.pinnedMapStart, 8, 'entering map 2 pins its start checkpoint');
+
+    // Delete empty trailing map 2 -> export drops map 2 cleanly
+    await project.deleteMap(2);
+    assert.equal(project.maps.length, 2);
+    assert.equal(project.activeMapIndex, 1);
+    assert.equal(project.exportProject().maps.length, 2);
+
+    // Undo restores map 2
+    await project.undo();
+    assert.equal(project.maps.length, 3);
+    assert.equal(project.activeMapIndex, 2);
+
+    // Truncate map 1 and following maps -> only map 0 remains
+    await project.deleteMap(1, { truncateFollowing: true });
+    assert.equal(project.maps.length, 1);
+    assert.equal(project.activeMapIndex, 0);
+    assert.equal(project.exportProject().maps.length, 1);
+
+    // Frame-0 delete + cancel-safe delete-slot state transitions
+    await project.seekAsync(0);
+    let animCancelled = 0;
+    const finishers = [];
+    const slot = {
+      offsetWidth: 48,
+      dataset: {},
+      children: [],
+      animate() {
+        let resolve;
+        const finished = new Promise(r => { resolve = r; });
+        finishers.push(resolve);
+        return {
+          cancel() { animCancelled++; resolve(); },
+          finished,
+        };
+      },
+    };
+    const trimBtn = { hidden: false, disabled: false, dataset: {} };
+    const ghostRestore = { disabled: false, textContent: '' };
+    const ghostClear = { disabled: false };
+    const ghostControls = { hidden: true };
+    const quickBtn = { disabled: false, dataset: {}, textContent: '' };
+    slot.children = [trimBtn, ghostControls];
+    const origGet = ui.$.bind(ui);
+    ui.$ = id => ({
+      'tas-quick-advance': quickBtn,
+      'tas-delete-slot': slot,
+      'tas-trim-after': trimBtn,
+      'tas-ghost-controls': ghostControls,
+      'tas-ghost-restore': ghostRestore,
+      'tas-ghost-clear': ghostClear,
+    })[id] ?? origGet(id);
+    ui.active = true;
+
+    ui.refreshQuickAdvance(false);
+    assert.equal(trimBtn.hidden, false);
+    assert.equal(trimBtn.disabled, false);
+
+    // Delete at frame 0 -> swaps to ghost bar
+    assert.equal(ui.truncateFromCurrentFrame(), 4);
+    assert.equal(project.frame, 0);
+    assert.equal(project.length, 0);
+    assert.equal(project.ghostCount, 4);
+    ui.refreshQuickAdvance(false);
+    assert.equal(trimBtn.hidden, true);
+    assert.equal(ghostControls.hidden, false);
+
+    // Clear ghosts -> starts collapse animation; immediately re-recording + seeking to 0 cancels collapse cleanly!
+    assert.equal(ui.clearGhostFrames(), true);
+    slot.offsetWidth = 108;
+    ui.refreshQuickAdvance(false); // starts collapsingToNone animation
+    project.step([1, 0]);
+    await project.seekAsync(0);
+    slot.offsetWidth = 48;
+    ui.refreshQuickAdvance(false);
+    assert.ok(animCancelled >= 1, 'in-flight collapse animation is cancelled cleanly when Delete reappears');
+    assert.equal(trimBtn.hidden, false, 'Delete button is visible again at frame 0');
+    assert.equal(trimBtn.disabled, false, 'Delete button is enabled again at frame 0');
+    finishers.forEach(fn => fn());
+    await Promise.resolve();
+    assert.equal(slot.dataset.selfAnimating, undefined, 'slot selfAnimating clears cleanly after transition');
+    assert.equal(ui.truncateFromCurrentFrame(), 1, 'Delete button still truncates from frame 0 cleanly');
   } finally { close(); }
 });
 

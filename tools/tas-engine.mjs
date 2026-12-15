@@ -631,6 +631,7 @@ export class HeadlessTasRuntime {
     const resolvePolicy = (id) => this.policies.get(id) ?? policyForController(this.policies, id);
     const statefulRuntime = new StatefulControllers(resolvePolicy, readBuf, () => ({ seed: matchSeed }));
     const intentStatefulRuntime = new StatefulControllers(resolvePolicy, readBuf, () => ({ seed: matchSeed }));
+    const primeStatefulRuntime = new StatefulControllers(resolvePolicy, readBuf, () => ({ seed: matchSeed }));
 
     const policyAction = (seat, controller, opp, fableRt, statefulRt) => {
       if (isStatefulController(controller)) {
@@ -661,8 +662,8 @@ export class HeadlessTasRuntime {
     const updateGenerators = (prev, next) => {
       if (prev[0] === next[0] && prev[1] === next[1]) return null;
       const changed = [prev[0] !== next[0], prev[1] !== next[1]];
-      if (changed[0]) { fableRuntime.clearSeat(0); statefulRuntime.clearSeat(0); }
-      if (changed[1]) { fableRuntime.clearSeat(1); statefulRuntime.clearSeat(1); }
+      if (changed[0]) { fableRuntime.clearSeat(0); if (!statefulRuntime.hasSeat(0, next[0])) statefulRuntime.clearSeat(0); }
+      if (changed[1]) { fableRuntime.clearSeat(1); if (!statefulRuntime.hasSeat(1, next[1])) statefulRuntime.clearSeat(1); }
       for (let seat = 0; seat < 2; seat++) {
         const c = next[seat];
         const oppLaika = next[1 - seat] === 'laika';
@@ -795,6 +796,32 @@ export class HeadlessTasRuntime {
         intentStatefulRuntime.clearSeat(seat);
         if (intentFableRuntime) intentFableRuntime.brains[seat] = null;
       },
+      hasStatefulSeat(seat, controller, expectedLastFrame = null) {
+        return statefulRuntime.hasSeat(seat, controller, expectedLastFrame);
+      },
+      resetPrimeSeat(seat) {
+        if (seat === undefined) primeStatefulRuntime.reset();
+        else primeStatefulRuntime.clearSeat(seat);
+      },
+      observePrimeSeat(seat, controller) {
+        if (isObserverController(controller) && primeStatefulRuntime.observeOnly(seat, controller, 0)) return;
+        if (!seatCanAct(seat)) return;
+        const obs = readHybridObs(seat);
+        primeStatefulRuntime.act(seat, controller, obs.buf, obs.mask, obs.dodge);
+      },
+      applyPrimeAction(seat, mask) {
+        if (mask === 255 || mask == null) return;
+        primeStatefulRuntime.applied(seat, r21MaskToAction(mask));
+      },
+      capturePrimeSeat(seat) {
+        return primeStatefulRuntime.captureSeat(seat);
+      },
+      installStatefulSeat(seat, saved) {
+        statefulRuntime.restoreSeat(seat, saved);
+      },
+      releaseStatefulSeat(saved) {
+        statefulRuntime.releaseSeat(saved);
+      },
       reset(config) {
         matchSeed = mapSeedForRound(config, 0);
         if (handle !== null) wasm.kf_free(handle);
@@ -805,6 +832,7 @@ export class HeadlessTasRuntime {
         hybridSeats = res.policySeats;
         fableRuntime.reset();
         statefulRuntime.reset(seatController);
+        primeStatefulRuntime.reset();
         adapter.resetAdvisorySeat();
         const buf = readBuf();
         currentRound = buf[9];

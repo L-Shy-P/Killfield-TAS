@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -77,9 +78,12 @@ def _write_record(target: Path, record: dict, label: str):
 
 
 class DraftStore:
-    def __init__(self, directory: Path):
+    MAX_ARCHIVED_DRAFTS = 30
+
+    def __init__(self, directory: Path, max_archives: int | None = None):
         self.directory = directory.resolve()
         self.lock = threading.Lock()
+        self.max_archives = self.MAX_ARCHIVED_DRAFTS if max_archives is None else max_archives
 
     def _path(self, identifier: str) -> Path:
         if not isinstance(identifier, str) or not ID.fullmatch(identifier):
@@ -104,26 +108,78 @@ class DraftStore:
                     result.append({"id": path.stem, "error": str(error), "label": "Unreadable draft"})
         return sorted(result, key=lambda row: row.get("updatedAt", ""), reverse=True)
 
+    def _prune_archives_locked(self, keep_id: str | None = None):
+        if self.max_archives <= 0:
+            return
+        archives = []
+        for path in self.directory.glob("*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if record.get("archive") is True:
+                archives.append((record.get("updatedAt", ""), path.stem, path))
+        if len(archives) <= self.max_archives:
+            return
+        archives.sort(key=lambda item: item[0], reverse=True)
+        for _ts, stem, path in archives[self.max_archives:]:
+            if stem != keep_id:
+                path.unlink(missing_ok=True)
+
     def save(self, payload: dict) -> dict:
         project = payload.get("project")
         counts = _project_counts(project)
         archive = payload.get("archive", True)
         if not isinstance(archive, bool):
             raise ValueError("archive must be boolean")
-        identifier = uuid.uuid4().hex if archive else payload.get("id", "")
+        raw_project_id = payload.get("projectId")
+        project_id = raw_project_id if isinstance(raw_project_id, str) and ID.fullmatch(raw_project_id) else ""
+        reason = str(payload.get("reason", "autosave"))[:200]
+        if archive and reason in ("undo", "redo"):
+            identifier = f"history-{project_id or 'session'}"
+        else:
+            identifier = uuid.uuid4().hex if archive else payload.get("id", "")
         target = self._path(identifier)
         record = {
             "id": identifier, "label": str(payload.get("label", "TAS project"))[:200],
-            "reason": str(payload.get("reason", "autosave"))[:200],
+            "reason": reason,
             "archive": archive, "updatedAt": datetime.now(timezone.utc).isoformat(),
             **counts,
             "project": project,
         }
+        if project_id:
+            record["projectId"] = project_id
+        raw_controllers = payload.get("controllers")
+        if isinstance(raw_controllers, list) and len(raw_controllers) == 2 and all(isinstance(c, str) for c in raw_controllers):
+            record["controllers"] = [c[:64] for c in raw_controllers]
         if isinstance(payload.get("actionCache"), dict):
             record["actionCache"] = payload["actionCache"]
         with self.lock:
             _write_record(target, record, "Draft")
+            if archive:
+                self._prune_archives_locked(keep_id=identifier)
         return _metadata(record)
+
+    def delete(self, identifier: str) -> dict:
+        with self.lock:
+            target = self._path(identifier)
+            if not target.is_file():
+                raise FileNotFoundError(identifier)
+            target.unlink()
+        return {"id": identifier, "deleted": True}
+
+    def clear(self, keep_id: str | None = None) -> dict:
+        deleted = 0
+        with self.lock:
+            for path in list(self.directory.glob("*.json")):
+                if keep_id and path.stem == keep_id:
+                    continue
+                try:
+                    path.unlink()
+                    deleted += 1
+                except OSError:
+                    continue
+        return {"deleted": deleted}
 
 
 class ProjectConflict(ValueError):
@@ -154,11 +210,31 @@ class ProjectStore:
             raise ValueError("Invalid TAS project file")
         relative = path.relative_to(self.directory)
         folder = "" if relative.parent == Path(".") else relative.parent.as_posix()
-        return {**raw, "path": str(path), "mode": "disk", "location": str(self.directory), "folder": folder}
+        source = raw.get("source")
+        if source not in ("tas", "match"):
+            source = "match" if relative.parts and relative.parts[0] == "match-history" else "tas"
+        record = {
+            **raw,
+            "source": source,
+            "favorite": bool(raw.get("favorite", False)),
+            "archived": bool(raw.get("archived", False)),
+            "path": str(path),
+            "mode": "disk",
+            "location": str(self.directory),
+            "folder": folder,
+        }
+        return record
+
+    def _iter_project_files(self):
+        for path in sorted(self.directory.rglob("*.json")):
+            rel_parts = path.relative_to(self.directory).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            yield path
 
     def _rebuild(self) -> dict[str, Path]:
         index = {}
-        for path in self.directory.rglob("*.json"):
+        for path in self._iter_project_files():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -201,7 +277,7 @@ class ProjectStore:
         records = []
         index = {}
         with self.lock:
-            for path in sorted(self.directory.rglob("*.json")):
+            for path in self._iter_project_files():
                 try:
                     raw = json.loads(path.read_text(encoding="utf-8"))
                     if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not isinstance(raw.get("revision"), str):
@@ -234,16 +310,36 @@ class ProjectStore:
                 current = None
             if (current and current["revision"] != expected) or (current is None and expected is not None):
                 raise ProjectConflict("Project changed since it was opened")
+            raw_source = payload.get("source")
+            if raw_source in ("tas", "match"):
+                source = raw_source
+            elif current and current.get("source") in ("tas", "match"):
+                source = current["source"]
+            else:
+                source = "tas"
             if current_path is None:
-                folder = self.directory / datetime.now().strftime("%Y-%m-%d")
+                date_name = datetime.now().strftime("%Y-%m-%d")
+                folder = (self.directory / "match-history" / date_name) if source == "match" else (self.directory / date_name)
             else:
                 folder = current_path.parent
             folder.mkdir(parents=True, exist_ok=True)
             target = self._target(folder, name, current_path)
+            favorite = payload["favorite"] if isinstance(payload.get("favorite"), bool) else bool(current.get("favorite", False) if current else False)
+            archived = payload["archived"] if isinstance(payload.get("archived"), bool) else bool(current.get("archived", False) if current else False)
             record = {
                 "id": identifier, "title": name, "revision": uuid.uuid4().hex,
-                "updatedAt": datetime.now(timezone.utc).isoformat(), **counts, "project": project,
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+                "source": source,
+                "favorite": favorite, "archived": archived,
+                **counts, "project": project,
             }
+            raw_match_meta = payload.get("matchMeta")
+            if isinstance(raw_match_meta, dict):
+                encoded_meta = json.dumps(raw_match_meta, ensure_ascii=False)
+                if len(encoded_meta) <= 4096:
+                    record["matchMeta"] = raw_match_meta
+            elif current and isinstance(current.get("matchMeta"), dict):
+                record["matchMeta"] = current["matchMeta"]
             if isinstance(payload.get("actionCache"), dict):
                 record["actionCache"] = payload["actionCache"]
             _write_record(target, record, "Project")
@@ -252,6 +348,47 @@ class ProjectStore:
             if self.index is not None:
                 self.index[identifier] = target
             result = self._record(target)
+        return {**_metadata(result), "path": str(target), "mode": "disk", "location": str(self.directory), "folder": result["folder"]}
+
+    def update_meta(self, identifier: str, payload: dict) -> dict:
+        self._identifier(identifier)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected an object")
+        new_title = payload.get("title")
+        if new_title is not None:
+            if not isinstance(new_title, str) or not 0 < len(new_title.strip()) <= 120:
+                raise ValueError("Expected a project name of 1–120 characters")
+            new_title = new_title.strip()
+        new_favorite = payload.get("favorite")
+        if new_favorite is not None and not isinstance(new_favorite, bool):
+            raise ValueError("favorite must be boolean")
+        new_archived = payload.get("archived")
+        if new_archived is not None and not isinstance(new_archived, bool):
+            raise ValueError("archived must be boolean")
+        with self.lock:
+            current_path = self._find(identifier)
+            raw = json.loads(current_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or raw.get("id") != identifier:
+                raise ValueError("Invalid TAS project file")
+            title = new_title if new_title is not None else raw.get("title", "Killfield TAS")
+            favorite = new_favorite if new_favorite is not None else bool(raw.get("favorite", False))
+            archived = new_archived if new_archived is not None else bool(raw.get("archived", False))
+            record = {
+                **raw,
+                "title": title,
+                "favorite": favorite,
+                "archived": archived,
+                "revision": uuid.uuid4().hex,
+            }
+            if new_title is not None:
+                record["updatedAt"] = datetime.now(timezone.utc).isoformat()
+            target = self._target(current_path.parent, title, current_path)
+            _write_record(target, record, "Project")
+            if target != current_path:
+                current_path.unlink(missing_ok=True)
+            if self.index is not None:
+                self.index[identifier] = target
+            result = self._record(target, record)
         return {**_metadata(result), "path": str(target), "mode": "disk", "location": str(self.directory), "folder": result["folder"]}
 
     def delete(self, identifier: str) -> dict:
@@ -269,7 +406,69 @@ class ProjectStore:
                     parent.rmdir()
                 except OSError:
                     pass
+                grandparent = parent.parent
+                if grandparent != self.directory and grandparent.name == "match-history":
+                    try:
+                        grandparent.rmdir()
+                    except OSError:
+                        pass
         return {"id": identifier, "deleted": True}
+
+    def cleanup_history(
+        self,
+        *,
+        max_count: int = 0,
+        max_days: int = 0,
+        keep_ids: set[str] | None = None,
+    ) -> dict:
+        """Prune unstarred, non-archived match-history files by count and/or age."""
+        keep = {item for item in (keep_ids or set()) if isinstance(item, str)}
+        max_count = max(0, int(max_count or 0))
+        max_days = max(0, int(max_days or 0))
+        if max_count <= 0 and max_days <= 0:
+            return {"deleted": 0, "deletedIds": []}
+        cutoff = time.time() - max_days * 86400 if max_days > 0 else None
+        deleted_ids: list[str] = []
+        with self.lock:
+            candidates = []
+            for path in self._iter_project_files():
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    rec = self._record(path, raw)
+                except (OSError, ValueError):
+                    continue
+                if rec.get("source") != "match":
+                    continue
+                if rec.get("favorite") or rec.get("archived") or rec["id"] in keep:
+                    continue
+                updated_str = rec.get("updatedAt") or ""
+                try:
+                    ts = datetime.fromisoformat(updated_str.replace("Z", "+00:00")).timestamp() if updated_str else path.stat().st_mtime
+                except ValueError:
+                    ts = path.stat().st_mtime
+                candidates.append((ts, rec["id"], path))
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            to_delete = []
+            for idx, (ts, ident, path) in enumerate(candidates):
+                over_count = max_count > 0 and idx >= max_count
+                over_age = cutoff is not None and ts < cutoff
+                if over_count or over_age:
+                    to_delete.append((ident, path))
+            for ident, path in to_delete:
+                try:
+                    path.unlink(missing_ok=True)
+                    deleted_ids.append(ident)
+                    if self.index is not None:
+                        self.index.pop(ident, None)
+                    parent = path.parent
+                    if parent != self.directory and DATE_FOLDER.fullmatch(parent.name):
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            pass
+                except OSError:
+                    continue
+        return {"deleted": len(deleted_ids), "deletedIds": deleted_ids}
 
     def reveal(self, identifier: str | None = None) -> dict:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -293,6 +492,226 @@ class ProjectStore:
         else:
             subprocess.Popen(["xdg-open", str(target.parent if is_file else target)])
         return {"ok": True, "path": str(target)}
+
+    def copy_file(self, *, identifier: str | None = None, title: str | None = None, project: dict | None = None) -> dict:
+        if project is not None:
+            _project_counts(project)
+            export_title = title.strip() if isinstance(title, str) and title.strip() else "Killfield TAS"
+            export_project = project
+        elif identifier:
+            record = self.read(identifier)
+            export_title = (title.strip() if isinstance(title, str) and title.strip() else record.get("title")) or "Killfield TAS"
+            export_project = record.get("project")
+            _project_counts(export_project)
+        else:
+            raise ValueError("Expected project data or project id")
+
+        staging_dir = self.directory / ".clipboard"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        # Keep the staging folder tidy without clobbering the file we are about to place on the clipboard.
+        stem = _project_stem(export_title)
+        target = staging_dir / f"{stem}.json"
+        _write_record(target, export_project, "Clipboard project")
+        try:
+            existing = sorted(staging_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale in existing[12:]:
+                if stale != target:
+                    stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        copied = _copy_file_to_os_clipboard(target)
+        if not copied:
+            return {"ok": False, "unsupported": True, "filename": target.name, "path": str(target)}
+        return {"ok": True, "filename": target.name, "path": str(target)}
+
+    def paste_file(self) -> dict:
+        found = _read_json_file_from_os_clipboard()
+        if not found:
+            return {"ok": False}
+        return {"ok": True, **found}
+
+
+def _run_hidden_powershell(script: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+        capture_output=True,
+        env=env,
+        creationflags=creationflags,
+        timeout=8,
+        check=False,
+    )
+
+
+def _copy_file_to_os_clipboard(file_path: Path) -> bool:
+    """Place a single file path onto the OS clipboard as a native file object (CF_HDROP on Windows)."""
+    resolved = str(file_path.resolve())
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            CF_HDROP = 15
+            GHND = 0x0042  # GMEM_MOVEABLE | GMEM_ZEROINIT
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            kernel32.GlobalAlloc.restype = ctypes.c_void_p
+            kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalLock.restype = ctypes.c_void_p
+            kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalUnlock.restype = wintypes.BOOL
+            kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalFree.restype = ctypes.c_void_p
+
+            user32.OpenClipboard.argtypes = [wintypes.HWND]
+            user32.OpenClipboard.restype = wintypes.BOOL
+            user32.EmptyClipboard.argtypes = []
+            user32.EmptyClipboard.restype = wintypes.BOOL
+            user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+            user32.SetClipboardData.restype = ctypes.c_void_p
+            user32.CloseClipboard.argtypes = []
+            user32.CloseClipboard.restype = wintypes.BOOL
+
+            # DROPFILES struct (20 bytes): DWORD pFiles, LONG pt.x, LONG pt.y, BOOL fNC, BOOL fWide
+            payload = struct.pack("<IiiII", 20, 0, 0, 0, 1) + (resolved + "\0\0").encode("utf-16le")
+            h_mem = kernel32.GlobalAlloc(GHND, len(payload))
+            if not h_mem:
+                raise OSError("GlobalAlloc failed while copying file to clipboard")
+            ptr = kernel32.GlobalLock(h_mem)
+            if not ptr:
+                kernel32.GlobalFree(h_mem)
+                raise OSError("GlobalLock failed while copying file to clipboard")
+            try:
+                ctypes.memmove(ptr, payload, len(payload))
+            finally:
+                kernel32.GlobalUnlock(h_mem)
+
+            opened = False
+            for _ in range(8):
+                if user32.OpenClipboard(None):
+                    opened = True
+                    break
+                time.sleep(0.015)
+            if not opened:
+                kernel32.GlobalFree(h_mem)
+                raise OSError("Could not open Windows clipboard")
+            try:
+                user32.EmptyClipboard()
+                if not user32.SetClipboardData(CF_HDROP, h_mem):
+                    kernel32.GlobalFree(h_mem)
+                    raise OSError("SetClipboardData(CF_HDROP) failed")
+                return True
+            finally:
+                user32.CloseClipboard()
+        except (ImportError, OSError):
+            # Portable embeddable Python or restricted hosts may fail _ctypes; fall back to hidden STA PowerShell.
+            script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$c = New-Object System.Collections.Specialized.StringCollection; "
+                "[void]$c.Add($env:KF_CLIP_FILE); "
+                "[System.Windows.Forms.Clipboard]::SetFileDropList($c)"
+            )
+            try:
+                res = _run_hidden_powershell(script, {"KF_CLIP_FILE": resolved})
+                return res.returncode == 0
+            except OSError:
+                return False
+    if sys.platform == "darwin":
+        escaped = resolved.replace("\\", "\\\\").replace('"', '\\"')
+        result = subprocess.run(
+            ["osascript", "-e", f'set the clipboard to POSIX file "{escaped}"'],
+            check=False, capture_output=True,
+        )
+        return result.returncode == 0
+    return False
+
+
+def _read_json_file_from_os_clipboard() -> dict | None:
+    """Read the first .json file currently placed on the Windows clipboard (CF_HDROP)."""
+    if sys.platform != "win32":
+        return None
+    chosen: Path | None = None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        CF_HDROP = 15
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+
+        shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+        shell32.DragQueryFileW.restype = wintypes.UINT
+
+        if not user32.IsClipboardFormatAvailable(CF_HDROP):
+            return None
+        opened = False
+        for _ in range(6):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.015)
+        if not opened:
+            return None
+        try:
+            h_drop = user32.GetClipboardData(CF_HDROP)
+            if not h_drop:
+                return None
+            count = shell32.DragQueryFileW(h_drop, 0xFFFFFFFF, None, 0)
+            for idx in range(min(count, 16)):
+                length = shell32.DragQueryFileW(h_drop, idx, None, 0)
+                if length <= 0 or length > 4096:
+                    continue
+                buf = ctypes.create_unicode_buffer(length + 1)
+                shell32.DragQueryFileW(h_drop, idx, buf, length + 1)
+                candidate = Path(buf.value)
+                if candidate.is_file() and candidate.suffix.lower() == ".json":
+                    chosen = candidate
+                    break
+        finally:
+            user32.CloseClipboard()
+    except (ImportError, OSError):
+        script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) { "
+            "  foreach ($f in [System.Windows.Forms.Clipboard]::GetFileDropList()) { [Console]::Out.WriteLine($f) } "
+            "}"
+        )
+        try:
+            res = _run_hidden_powershell(script)
+        except OSError:
+            return None
+        if res.returncode != 0 or not res.stdout:
+            return None
+        for line in res.stdout.decode("utf-8", errors="replace").splitlines():
+            trimmed = line.strip()
+            if not trimmed:
+                continue
+            candidate = Path(trimmed)
+            if candidate.is_file() and candidate.suffix.lower() == ".json":
+                chosen = candidate
+                break
+    if chosen is None:
+        return None
+    if chosen.stat().st_size > MAX_BYTES:
+        raise ValueError("Clipboard project file exceeds 32 MiB")
+    text = chosen.read_text(encoding="utf-8")
+    return {"filename": chosen.name, "title": chosen.stem, "text": text}
 
 
 def _read_u32_leb(data: bytes, pos: int) -> tuple[int, int]:
@@ -1185,6 +1604,16 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                 except OSError as error:
                     self._json(500, {"error": str(error)})
                 return
+            if path == f"{PROJECTS_API}/paste-file":
+                if not self._allow_local():
+                    return
+                try:
+                    self._json(200, projects.paste_file())
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if path == PROJECTS_API or path.startswith(f"{PROJECTS_API}/"):
                 if not self._allow_local():
                     return
@@ -1289,6 +1718,52 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                     self.close_connection = True
                     self._json(500, {"error": str(error)})
                 return
+            if path == f"{PROJECTS_API}/cleanup-history":
+                if not self._allow_local():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    payload = {}
+                    if length > 0:
+                        if length > 8192 or self.headers.get_content_type() != "application/json":
+                            raise ValueError("Expected small JSON payload")
+                        payload = json.loads(self.rfile.read(length))
+                        if not isinstance(payload, dict):
+                            raise ValueError("Expected an object")
+                    keep_raw = payload.get("keepIds")
+                    keep_ids = set(keep_raw) if isinstance(keep_raw, list) else set()
+                    self._json(200, projects.cleanup_history(
+                        max_count=int(payload.get("maxCount") or 0),
+                        max_days=int(payload.get("maxDays") or 0),
+                        keep_ids=keep_ids,
+                    ))
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
+            if path == f"{PROJECTS_API}/copy-file":
+                if not self._allow_local():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_BYTES or self.headers.get_content_type() != "application/json":
+                        raise ValueError("Expected JSON payload, at most 32 MiB")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("Expected an object")
+                    self._json(200, projects.copy_file(
+                        identifier=payload.get("id"),
+                        title=payload.get("title"),
+                        project=payload.get("project"),
+                    ))
+                except FileNotFoundError:
+                    self._json(404, {"error": "Project not found"})
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if path == f"{PROJECTS_API}/reveal":
                 if not self._allow_local():
                     return
@@ -1327,8 +1802,50 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
             except OSError as error:
                 self._json(500 if path == PROJECTS_API else 400, {"error": str(error)})
 
+        def do_PATCH(self):
+            path = urlparse(self.path).path
+            if not path.startswith(f"{PROJECTS_API}/"):
+                self._json(404, {"error": "Unknown endpoint"})
+                return
+            if not self._allow_local():
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
+                    raise ValueError("Expected small JSON metadata patch")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected an object")
+                self._json(200, projects.update_meta(path.removeprefix(f"{PROJECTS_API}/"), payload))
+            except FileNotFoundError:
+                self._json(404, {"error": "Project not found"})
+            except ValueError as error:
+                self._json(400, {"error": str(error)})
+            except OSError as error:
+                self._json(500, {"error": str(error)})
+
         def do_DELETE(self):
             path = urlparse(self.path).path
+            if path == "/api/tas/drafts":
+                if not self._allow_local():
+                    return
+                try:
+                    self._json(200, store.clear())
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
+            if path.startswith("/api/tas/drafts/"):
+                if not self._allow_local():
+                    return
+                try:
+                    self._json(200, store.delete(path.removeprefix("/api/tas/drafts/")))
+                except FileNotFoundError:
+                    self._json(404, {"error": "Draft not found"})
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if path.startswith(f"{MODELS_API}/"):
                 if not self._allow_local():
                     return

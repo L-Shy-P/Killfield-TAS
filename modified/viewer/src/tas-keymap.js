@@ -80,12 +80,35 @@ export function codeLabel(code, language = 'en') {
   return code;
 }
 
-/** A code the keymap may take. Modifiers and bare modifier keys are refused so
- *  a binding can never swallow Ctrl/Meta combinations or lock a modifier on. */
+/** Built-in all-in-one numpad keys (9-grid directions, / * - . and Enter).
+ *  NumpadAdd (+) stays user-editable as part of `fire`, and Numpad0 stays free. */
+export const RESERVED_NUMPAD_CODES = Object.freeze(new Set([
+  'Numpad1', 'Numpad2', 'Numpad3',
+  'Numpad4', 'Numpad5', 'Numpad6',
+  'Numpad7', 'Numpad8', 'Numpad9',
+  'NumpadDivide', 'NumpadMultiply', 'NumpadSubtract', 'NumpadDecimal', 'NumpadEnter',
+]));
+
+export function isReservedNumpadCode(code) {
+  return typeof code === 'string' && RESERVED_NUMPAD_CODES.has(code);
+}
+
+const PHYSICAL_CODE_RE = /^(?:Key[A-Z]|Digit[0-9]|Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal|Comma|ParenLeft|ParenRight|Backspace)|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-9]|2[0-4])|Space|Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|ShiftLeft|ShiftRight|ControlLeft|ControlRight|AltLeft|AltRight|MetaLeft|MetaRight|CapsLock|NumLock|ScrollLock|ContextMenu|PrintScreen|Pause)$/;
+
+/** True when `code` is a real W3C physical KeyboardEvent.code rather than a
+ *  synthetic character string (such as `'w'` or `'<'` in legacy tests). */
+export function isPhysicalCode(code) {
+  return typeof code === 'string' && PHYSICAL_CODE_RE.test(code);
+}
+
+/** A code the keymap may take. Modifiers, bare system keys, and fixed numpad
+ *  all-in-one keys are refused so bindings never hijack numpad controls or
+ *  lock modifiers on. */
 export function isBindableCode(code) {
   if (!code || typeof code !== 'string') return false;
   if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight',
-    'MetaLeft', 'MetaRight', 'CapsLock', 'Tab', 'Escape', 'ContextMenu'].includes(code)) return false;
+    'MetaLeft', 'MetaRight', 'CapsLock', 'NumLock', 'ScrollLock', 'Tab', 'Escape', 'ContextMenu'].includes(code)) return false;
+  if (RESERVED_NUMPAD_CODES.has(code)) return false;
   return true;
 }
 
@@ -110,7 +133,7 @@ export class TasKeymap {
           for (const [id, codes] of Object.entries(parsed)) {
             if (!BY_ID.has(id) || !Array.isArray(codes)) continue;
             const clean = [...new Set(codes.filter(isBindableCode))];
-            if (clean.length) this.custom.set(id, clean);
+            if (clean.length || codes.length === 0) this.custom.set(id, clean);
           }
         }
       } catch { /* ignore a corrupt preference */ }
@@ -134,32 +157,34 @@ export class TasKeymap {
     return () => this.listeners.delete(listener);
   }
 
-  /** Codes currently bound to an action, defaults included. */
+  /** Codes currently bound to an action, defaults included (may be empty if unbound). */
   codesFor(id) {
-    const custom = this.custom.get(id);
-    if (custom) return custom;
+    if (this.custom.has(id)) return this.custom.get(id);
     return BY_ID.get(id)?.codes ?? [];
   }
 
-  /** `KeyboardEvent.key` spellings that should also trigger the action. The
-   *  defaults stay available even after a rebind so punctuation typed through an
-   *  IME keeps working; a custom code is also accepted by its `key` form. */
+  /** `KeyboardEvent.key` spellings that should also trigger the action. An
+   *  explicitly unbound action (`[]`) never fires via legacy fallbacks. */
   legacyKeysFor(id) {
     const action = BY_ID.get(id);
-    const legacy = new Set(action?.legacy ?? []);
-    if (!this.custom.has(id)) for (const code of action?.codes ?? []) legacy.add(keyForCode(code));
-    else for (const code of this.custom.get(id) ?? []) legacy.add(keyForCode(code));
+    const codes = this.codesFor(id);
+    if (!codes.length) return new Set();
+    const keepLegacy = !!(action?.legacy?.length && action.codes.some(c => codes.includes(c)));
+    const legacy = new Set(keepLegacy ? action.legacy : []);
+    for (const code of codes) legacy.add(keyForCode(code));
     legacy.delete('');
     return legacy;
   }
 
   isCustom(id) { return this.custom.has(id); }
 
-  /** Replace one action's bindings. An empty list is refused. */
+  /** Replace one action's bindings. An explicit empty array `[]` unbinds the
+   *  action completely; a non-empty list of only unbindable keys is refused. */
   setCodes(id, codes) {
     if (!BY_ID.has(id)) return { ok: false, reason: 'unknown-action' };
-    const clean = [...new Set((codes ?? []).filter(isBindableCode))];
-    if (!clean.length) return { ok: false, reason: 'empty' };
+    const raw = Array.isArray(codes) ? codes : [];
+    const clean = [...new Set(raw.filter(isBindableCode))];
+    if (raw.length > 0 && !clean.length) return { ok: false, reason: 'unbindable' };
     const defaults = BY_ID.get(id).codes;
     if (clean.length === defaults.length && clean.every((code, index) => code === defaults[index])) {
       this.custom.delete(id);
@@ -177,10 +202,60 @@ export class TasKeymap {
     return this.setCodes(id, [...codes, code]);
   }
 
+  /** Replace one bound key in place (1-click rebind). Pressing the same key is
+   *  accepted as a clean no-op; colliding with another key on the same action
+   *  is reported as 'duplicate'. */
+  replaceCode(id, oldCode, newCode) {
+    if (!BY_ID.has(id)) return { ok: false, reason: 'unknown-action' };
+    if (!isBindableCode(newCode)) return { ok: false, reason: 'unbindable' };
+    const codes = this.codesFor(id);
+    const index = codes.indexOf(oldCode);
+    if (index < 0) return this.addCode(id, newCode);
+    if (oldCode === newCode) return { ok: true, unchanged: true };
+    if (codes.includes(newCode)) return { ok: false, reason: 'duplicate' };
+    const next = codes.slice();
+    next[index] = newCode;
+    return this.setCodes(id, next);
+  }
+
   removeCode(id, code) {
-    const codes = this.codesFor(id).filter(entry => entry !== code);
-    if (!codes.length) return { ok: false, reason: 'last' };
+    const current = this.codesFor(id);
+    if (!current.includes(code)) return { ok: false, reason: 'missing' };
+    const codes = current.filter(entry => entry !== code);
     return this.setCodes(id, codes);
+  }
+
+  /** True when `code` or fallback `key` matches a specific action (including
+   *  Shift-qualified actions like `assist-render`). When a real physical `code`
+   *  is supplied, only physical codes are matched so Numpad4 (`ArrowLeft`/`4`)
+   *  never bleeds into bindings on ArrowLeft or Digit4. */
+  matchesAction(id, code, key) {
+    if (!BY_ID.has(id)) return false;
+    if (isPhysicalCode(code)) return this.codesFor(id).includes(code);
+    if (code && this.codesFor(id).includes(code)) return true;
+    const normalized = normalizeKey(key);
+    return !!normalized && this.legacyKeysFor(id).has(normalized);
+  }
+
+  /** True when `code` is claimed by more than one non-Shift action. */
+  isCodeConflicting(actionId, code) {
+    const action = BY_ID.get(actionId);
+    if (!action || action.requiresShift) return false;
+    let count = 0;
+    for (const entry of KEY_ACTIONS) {
+      if (entry.requiresShift) continue;
+      if (this.codesFor(entry.id).includes(code)) count++;
+      if (count > 1) return true;
+    }
+    return false;
+  }
+
+  /** Format an action's active key labels for tooltips and button hints. */
+  formatActionKeys(id, language = 'en', { separator = ' / ' } = {}) {
+    const action = BY_ID.get(id);
+    if (!action) return '';
+    const prefix = action.requiresShift ? 'Shift+' : '';
+    return this.codesFor(id).map(code => `${prefix}${codeLabel(code, language)}`).join(separator);
   }
 
   resetAction(id) {
@@ -235,13 +310,18 @@ export class TasKeymap {
     const normalized = normalizeKey(key);
     if (!normalized) return null;
     for (const action of KEY_ACTIONS) {
+      if (action.requiresShift) continue;
       if (this.legacyKeysFor(action.id).has(normalized)) return action.id;
     }
     return null;
   }
 
-  /** Combined lookup: physical code first, then the `key` spelling. */
+  /** Combined lookup: real physical codes resolve strictly by `code` (never
+   *  falling back to `key`, which would conflate Numpad4 with ArrowLeft/Digit4
+   *  or NumpadDivide with Slash). Synthetic events without a physical code
+   *  still fall back to `actionForKey(key)`. */
   resolve(code, key) {
+    if (isPhysicalCode(code)) return this.actionForCode(code);
     return this.actionForCode(code) ?? this.actionForKey(key);
   }
 

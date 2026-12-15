@@ -328,3 +328,209 @@ test('Watch evaluation releases a frozen reset without fabricating a score', asy
     engine.kf_free(handle);
   }
 });
+
+test('mid-round switch from manual to stateful observer (T0.5/T1.0) primes full map prefix and matches Operation Assist bit-for-bit', async () => {
+  const seed = 42;
+  const makeAdapter = async () => {
+    const engine = (await WebAssembly.instantiate(engineModule, {})).exports;
+    let game = null;
+    let seatControllers = ['manual', 'laika'];
+    const readBuf = () => new Float32Array(engine.memory.buffer, engine.kf_render_ptr(game), engine.kf_render_len(game));
+    const createT05 = (rb, ctx) => new R21Controller(t05Module, t05Weights, rb, {
+      seat: ctx.seat ?? 0, seed: ctx.seed ?? 0, argmax: true, label: 'T0.5', search: T05_SEARCH, deterministicClock: true,
+    });
+    const liveBots = new StatefulControllers(() => ({ create: createT05 }), readBuf, () => ({ seed }));
+    const primeBots = new StatefulControllers(() => ({ create: createT05 }), readBuf, () => ({ seed }));
+    const advisory = new StatefulControllers(() => ({ create: createT05 }), readBuf, () => ({ seed }));
+    const adapter = {
+      roundEnded: () => readBuf()[14] > 0.5,
+      frameActions: () => engine.kf_tas_actions(game),
+      frameSyncMask: () => liveBots.lastSyncMask(),
+      readRender: () => readBuf().slice(),
+      reset(cfg) {
+        if (game !== null) engine.kf_free(game);
+        seatControllers = cfg.controllers.slice();
+        const laikaMask = seatControllers.reduce((b, c, s) => b | (c === 'laika' ? (1 << s) : 0), 0);
+        game = engine.kf_new(cfg.seed, laikaMask);
+        liveBots.reset(seatControllers);
+        primeBots.reset();
+        advisory.reset();
+      },
+      capture: () => ({
+        engine: engine.kf_snapshot(game),
+        controllers: seatControllers.slice(),
+        bots: liveBots.capture(),
+      }),
+      restore(snap) {
+        assert.equal(engine.kf_restore(game, snap.engine), 1);
+        seatControllers = snap.controllers.slice();
+        liveBots.restore(snap.bots);
+      },
+      release(snap) {
+        engine.kf_snapshot_free(snap.engine);
+        liveBots.release(snap.bots);
+      },
+      hasStatefulSeat: (seat, ctrl, expectedLastFrame = null) => liveBots.hasSeat(seat, ctrl, expectedLastFrame),
+      resetPrimeSeat: (seat) => { if (seat === undefined) primeBots.reset(); else primeBots.clearSeat(seat); },
+      observePrimeSeat: (seat, ctrl) => { primeBots.observeOnly(seat, ctrl, 0); },
+      applyPrimeAction: (seat, mask) => { if (mask !== 255 && mask != null) primeBots.applied(seat, r21MaskToAction(mask)); },
+      capturePrimeSeat: (seat) => primeBots.captureSeat(seat),
+      installStatefulSeat: (seat, saved) => liveBots.restoreSeat(seat, saved),
+      releaseStatefulSeat: (saved) => liveBots.releaseSeat(saved),
+      step(inputs, options) {
+        const next = options?.controllers ?? seatControllers;
+        for (let s = 0; s < 2; s++) {
+          if (next[s] !== seatControllers[s]) {
+            if (!liveBots.hasSeat(s, next[s])) liveBots.clearSeat(s);
+            engine.kf_tas_set_generator(game, s, next[s] === 'laika' ? 1 : 0, 1);
+          }
+        }
+        seatControllers = next.slice();
+        const obsSeats = [];
+        for (let s = 0; s < 2; s++) {
+          if (seatControllers[s] === 'manual') {
+            const m = inputs[s] & 31;
+            engine.kf_set_input(game, s, m & 1 ? 1 : 0, m & 2 ? 1 : 0, m & 4 ? 1 : 0, m & 8 ? 1 : 0, m & 16 ? 1 : 0, 0);
+          } else if (seatControllers[s] === 't05') {
+            const rec = options?.recordedActions;
+            const recMask = rec != null ? ((rec >>> (8 * s)) & 255) : 255;
+            const syncTr = rec != null ? ((rec & (1 << (16 + s))) ? 1 : ((rec & (1 << (18 + s))) ? 2 : 0)) : 0;
+            if (recMask !== 255 && liveBots.observeOnly(s, 't05', syncTr)) {
+              const a = r21MaskToAction(recMask);
+              engine.kf_set_hybrid_action(game, s, a);
+              liveBots.applied(s, a);
+            } else {
+              const a = liveBots.act(s, 't05', null, null, null);
+              engine.kf_set_hybrid_action(game, s, a);
+            }
+            obsSeats.push(s);
+          }
+        }
+        const flags = engine.kf_step(game);
+        const packed = engine.kf_tas_actions(game);
+        for (const s of obsSeats) {
+          const m = (packed >>> (8 * s)) & 255;
+          if (m !== 255) liveBots.applied(s, r21MaskToAction(m));
+        }
+        return flags;
+      },
+      evaluateAdvisoryPolicy: (seat, source) => readBuf()[14] > 0.5 ? null : r21ActionToMask(advisory.act(seat, source, null, null, null)),
+      observeAdvisoryPolicy: (seat, source) => readBuf()[14] > 0.5 ? null : (advisory.observeOnly(seat, source) ? undefined : r21ActionToMask(advisory.act(seat, source, null, null, null))),
+      applyAdvisoryAction: (seat, mask) => { if (mask !== 255) advisory.applied(seat, r21MaskToAction(mask)); },
+      captureAdvisorySeat: (seat) => advisory.captureSeat(seat),
+      restoreAdvisorySeat: (seat, saved) => advisory.restoreSeat(seat, saved),
+      releaseAdvisorySeat: (_seat, saved) => advisory.releaseSeat(saved),
+      resetAdvisorySeat: (seat) => { if (seat === undefined) advisory.reset(); else advisory.clearSeat(seat); },
+      disposeAll() {
+        liveBots.reset();
+        primeBots.reset();
+        advisory.reset();
+        if (game !== null) { engine.kf_free(game); game = null; }
+      },
+      getDesyncs: () => liveBots.slots[0]?.instance?.instance?.wasm?.kf_desyncs?.() ?? 0,
+    };
+    return adapter;
+  };
+
+  // Reference engine walking continuously from frame 0 with T0.5 observing every player frame,
+  // then taking over seamlessly at frame 14 -> 22, yielding to player on 22..24, and retaking at 25..29!
+  const refEng = (await WebAssembly.instantiate(engineModule, {})).exports;
+  const refGame = refEng.kf_new(seed, 2);
+  const refBuf = () => new Float32Array(refEng.memory.buffer, refEng.kf_render_ptr(refGame), refEng.kf_render_len(refGame));
+  const refBot = new R21Controller(t05Module, t05Weights, refBuf, {
+    seat: 0, seed, argmax: true, label: 'T0.5', search: T05_SEARCH, deterministicClock: true,
+  });
+
+  const adapter = await makeAdapter();
+  const coldAdapter = await makeAdapter();
+  const project = new TasProject(adapter, { seed, controllers: ['manual', 'laika'] }, { engine: 'e', hybrid: 'h', t05: 't05' });
+  const coldImport = new TasProject(coldAdapter, { seed, controllers: ['manual', 'laika'] }, { engine: 'e', hybrid: 'h', t05: 't05' });
+  try {
+    // Phase 1 (frames 0..13): manual player drives & fires bullets so mid-flight projectiles exist at switch time!
+    const prefixMoves = [9, 9, 9, 9, 9, 17, 17, 18, 18, 17, 18, 1, 5, 5];
+    for (let f = 0; f < prefixMoves.length; f++) {
+      refBot.observeOnly(0, 0);
+      const m = prefixMoves[f];
+      refEng.kf_set_input(refGame, 0, m & 1 ? 1 : 0, m & 2 ? 1 : 0, m & 4 ? 1 : 0, m & 8 ? 1 : 0, m & 16 ? 1 : 0, 0);
+      refEng.kf_step(refGame);
+      const act = refEng.kf_tas_actions(refGame) & 255;
+      if (act !== 255) refBot.applied(r21MaskToAction(act));
+      project.step([m, 0]);
+    }
+
+    // Phase 2 (frame 14): switch seat 0 mid-round from manual -> t05!
+    project.setControllersAtCursor(['t05', 'laika']);
+    const refAct14 = r21ActionToMask(refBot.act(null, null, null, 0));
+    const preview14 = project.frameActions(14, { preview: true }) & 255;
+    assert.equal(preview14, refAct14, 'preview on the switch frame matches continuous observer bit-for-bit');
+
+    // Step frames 14..21 under T0.5 control
+    const refMasks = [];
+    const liveMasks = [];
+    for (let f = 14; f < 22; f++) {
+      const aRef = refBot.act(null, null, null, 0);
+      refMasks.push(r21ActionToMask(aRef));
+      refEng.kf_set_hybrid_action(refGame, 0, aRef);
+      refEng.kf_step(refGame);
+      const execRef = refEng.kf_tas_actions(refGame) & 255;
+      if (execRef !== 255) refBot.applied(r21MaskToAction(execRef));
+
+      project.step([0, 0]);
+      liveMasks.push(project.maps[0].actions[f] & 255);
+    }
+    assert.deepEqual(liveMasks, refMasks, 'mid-round switched T0.5 matches continuous frame-0 observer on every frame');
+    assert.equal(adapter.getDesyncs(), 0, 'primed mid-round T0.5 has zero WASM observer desyncs');
+
+    // Phase 3 (frames 22..24 back to manual, then 25..28 back to t05): re-priming after returning to AI also stays exact!
+    project.setControllersAtCursor(['manual', 'laika']);
+    for (const m of [4, 20, 1]) {
+      refBot.observeOnly(0, 0);
+      refEng.kf_set_input(refGame, 0, m & 1 ? 1 : 0, m & 2 ? 1 : 0, m & 4 ? 1 : 0, m & 8 ? 1 : 0, m & 16 ? 1 : 0, 0);
+      refEng.kf_step(refGame);
+      const act = refEng.kf_tas_actions(refGame) & 255;
+      if (act !== 255) refBot.applied(r21MaskToAction(act));
+      project.step([m, 0]);
+    }
+    project.setControllersAtCursor(['t05', 'laika']);
+    const refMasks2 = [];
+    const liveMasks2 = [];
+    for (let f = 25; f < 29; f++) {
+      const aRef = refBot.act(null, null, null, 0);
+      refMasks2.push(r21ActionToMask(aRef));
+      refEng.kf_set_hybrid_action(refGame, 0, aRef);
+      refEng.kf_step(refGame);
+      const execRef = refEng.kf_tas_actions(refGame) & 255;
+      if (execRef !== 255) refBot.applied(r21MaskToAction(execRef));
+
+      project.step([0, 0]);
+      liveMasks2.push(project.maps[0].actions[f] & 255);
+    }
+    assert.deepEqual(liveMasks2, refMasks2, 'returning manual -> T0.5 a second time also matches continuous observer bit-for-bit');
+
+    // Phase 4: verify Operation Assist on the exact same frames agrees 100% with the acting T0.5!
+    project.setIntentSource(0, 't05');
+    project.setIntentSource(1, 'off');
+    project.setIntentEnabled(true);
+    for (let i = 0; i < 80 && project.hasIntentWork(false); i++) project.updateIntents({ budgetMs: 60 });
+    for (let f = 14; f < 22; f++) {
+      assert.equal(project.intentAt(f, 0)?.mask, liveMasks[f - 14], `frame ${f} Operation Assist === acting T0.5`);
+    }
+    for (let f = 25; f < 29; f++) {
+      assert.equal(project.intentAt(f, 0)?.mask, liveMasks2[f - 25], `frame ${f} Operation Assist === acting T0.5`);
+    }
+
+    // Phase 5: cold export -> import (zero action cache, simulates reopening project & video render!) must match bit-for-bit!
+    const expectedRender = Array.from(refBuf());
+    assert.deepEqual(Array.from(adapter.readRender()), expectedRender, 'live render buffer matches continuous reference bit-for-bit');
+    const exported = project.exportProject();
+    await coldImport.importProjectAsync(exported);
+    assert.deepEqual(Array.from(coldAdapter.readRender()), expectedRender, 'cold-imported project / video replay matches bit-for-bit');
+  } finally {
+    project.dispose();
+    coldImport.dispose();
+    adapter.disposeAll();
+    coldAdapter.disposeAll();
+    refBot.close();
+    refEng.kf_free(refGame);
+  }
+});

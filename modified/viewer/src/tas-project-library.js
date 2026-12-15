@@ -220,7 +220,8 @@ export class ProjectLibrary {
       const records = new Map();
       for (const rows of [browser, disk]) {
         for (const row of rows.value || []) {
-          records.set(row.id, row);
+          const source = row.source === 'match' ? 'match' : 'tas';
+          records.set(row.id, { ...row, source, favorite: !!row.favorite, archived: !!row.archived });
           this.locations.set(row.id, row.mode);
         }
       }
@@ -269,7 +270,7 @@ export class ProjectLibrary {
     }
   }
 
-  async _saveBrowser({id, title, project, revision, actionCache}, counts) {
+  async _saveBrowser({ id, title, project, revision, actionCache, favorite, archived, source, matchMeta }, counts) {
     const db = await this._database();
     const transaction = db.transaction(['metadata', 'projects'], 'readwrite');
     const done = transactionDone(transaction);
@@ -277,9 +278,17 @@ export class ProjectLibrary {
     try {
       const current = await requestResult(metadata.get(id));
       if ((current?.revision ?? null) !== revision) throw new Error('Project changed since it was opened');
+      const resolvedSource = source === 'match' || source === 'tas'
+        ? source
+        : (current?.source === 'match' ? 'match' : 'tas');
+      const resolvedMatchMeta = matchMeta !== undefined ? matchMeta : current?.matchMeta;
       const record = {
         id, title, ...counts, mode: 'browser', updatedAt: new Date().toISOString(),
-        revision: globalThis.crypto.randomUUID(), path: this.browserLocation, folder: localFolder(),
+        source: resolvedSource,
+        ...(resolvedMatchMeta ? { matchMeta: resolvedMatchMeta } : {}),
+        favorite: typeof favorite === 'boolean' ? favorite : !!current?.favorite,
+        archived: typeof archived === 'boolean' ? archived : !!current?.archived,
+        revision: globalThis.crypto.randomUUID(), path: this.browserLocation, folder: current?.folder || localFolder(),
       };
       metadata.put(record);
       const stored = actionCache ? { __kfProjectWrap: 1, project, actionCache } : project;
@@ -293,11 +302,72 @@ export class ProjectLibrary {
     }
   }
 
-  async save({ id, title, project, actionCache = null }) {
+  async _updateMetaBrowser(id, patch) {
+    const db = await this._database();
+    const transaction = db.transaction(['metadata'], 'readwrite');
+    const done = transactionDone(transaction);
+    const metadata = transaction.objectStore('metadata');
+    try {
+      const current = await requestResult(metadata.get(id));
+      if (!current) throw new Error('Project not found');
+      const record = {
+        ...current,
+        ...(patch.title !== undefined ? { title: patch.title, updatedAt: new Date().toISOString() } : {}),
+        ...(typeof patch.favorite === 'boolean' ? { favorite: patch.favorite } : {}),
+        ...(typeof patch.archived === 'boolean' ? { archived: patch.archived } : {}),
+        revision: globalThis.crypto.randomUUID(),
+      };
+      metadata.put(record);
+      await done;
+      return record;
+    } catch (error) {
+      try { transaction.abort(); } catch {}
+      await done.catch(() => {});
+      throw error;
+    }
+  }
+
+  async updateMeta(id, patch = {}) {
+    try {
+      if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error('Invalid project ID');
+      const clean = {};
+      if (patch.title !== undefined) {
+        const name = typeof patch.title === 'string' ? patch.title.trim() : '';
+        if (!name || [...name].length > 120) throw new Error('Expected a project name of 1–120 characters');
+        clean.title = name;
+      }
+      if (patch.favorite !== undefined) clean.favorite = !!patch.favorite;
+      if (patch.archived !== undefined) clean.archived = !!patch.archived;
+      const work = async () => {
+        const mode = this.locations.get(id) || (this.diskLocation ? 'disk' : null);
+        if (mode !== 'browser') {
+          try {
+            const updated = await this._request(`${API}/${encodeURIComponent(id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(clean),
+            });
+            return this._track(updated);
+          } catch (error) {
+            if (mode === 'disk' || (!(error instanceof ProjectServerUnavailable) && error.status !== 404)) throw error;
+          }
+        }
+        return this._track(await this._updateMetaBrowser(id, clean));
+      };
+      this.pending = this.pending.catch(() => {}).then(work);
+      return await this.pending;
+    } catch (error) {
+      this._status('error', {}, error.message);
+      throw error;
+    }
+  }
+
+  async save({ id, title, project, actionCache = null, source = null, matchMeta = null }) {
     try {
       const counts = countsFor(project);
       const captured = structuredClone(project);
       const capturedCache = actionCache ? structuredClone(actionCache) : null;
+      const capturedMeta = matchMeta ? structuredClone(matchMeta) : null;
       const name = typeof title === 'string' ? title.trim() : '';
       if (!name || [...name].length > 120) throw new Error('Expected a project name of 1–120 characters');
       if (id === undefined) id = globalThis.crypto.randomUUID();
@@ -306,6 +376,8 @@ export class ProjectLibrary {
         const payload = {
           id, title: name, project: captured, revision: this.revisions.get(id) ?? null,
           ...(capturedCache ? { actionCache: capturedCache } : {}),
+          ...(source === 'match' || source === 'tas' ? { source } : {}),
+          ...(capturedMeta ? { matchMeta: capturedMeta } : {}),
         };
         let mode = this.locations.get(id) || (this.diskLocation ? 'disk' : null);
         if (!mode) {
@@ -376,6 +448,68 @@ export class ProjectLibrary {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(id ? { id } : {}),
     });
+  }
+
+  async copyFile({ id = null, title = '', project = null } = {}) {
+    const body = {};
+    if (id) body.id = id;
+    if (title) body.title = title;
+    if (project) body.project = project;
+    return this._request(`${API}/copy-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async pasteFile() {
+    return this._request(`${API}/paste-file`);
+  }
+
+  async cleanupHistory({ maxCount = 0, maxDays = 0, keepIds = [] } = {}) {
+    const keep = new Set(Array.isArray(keepIds) ? keepIds : []);
+    const deletedIds = [];
+    if (!this._serverUnavailable && this.fetcher) {
+      try {
+        const res = await this._request(`${API}/cleanup-history`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ maxCount, maxDays, keepIds: [...keep] }),
+        });
+        for (const id of res?.deletedIds ?? []) {
+          deletedIds.push(id);
+          this.locations.delete(id);
+          this.revisions.delete(id);
+        }
+      } catch (error) {
+        if (!(error instanceof ProjectServerUnavailable)) throw error;
+      }
+    }
+    if (this.indexedDB && (maxCount > 0 || maxDays > 0)) {
+      try {
+        const rows = await this._readBrowser('metadata', tx => requestResult(tx.objectStore('metadata').getAll()));
+        const cutoff = maxDays > 0 ? Date.now() - maxDays * 86400_000 : null;
+        const candidates = (rows || [])
+          .filter(row => row.source === 'match' && !row.favorite && !row.archived && !keep.has(row.id))
+          .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+        const prune = candidates.filter((row, idx) =>
+          (maxCount > 0 && idx >= maxCount) || (cutoff !== null && (Date.parse(row.updatedAt) || 0) < cutoff));
+        if (prune.length) {
+          const db = await this._database();
+          const tx = db.transaction(['metadata', 'projects'], 'readwrite');
+          const done = transactionDone(tx);
+          for (const row of prune) {
+            tx.objectStore('metadata').delete(row.id);
+            tx.objectStore('projects').delete(row.id);
+            deletedIds.push(row.id);
+            this.locations.delete(row.id);
+            this.revisions.delete(row.id);
+          }
+          await done;
+        }
+      } catch {}
+    }
+    return { deleted: deletedIds.length, deletedIds };
   }
 
   saveBeforeUnload({ id, title, project, actionCache = null }, sender = globalThis.navigator?.sendBeacon?.bind(globalThis.navigator)) {

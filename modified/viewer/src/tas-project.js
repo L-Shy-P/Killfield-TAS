@@ -2,7 +2,7 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261208a';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261215b';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=tas-release-20261208a';
 
@@ -200,7 +200,14 @@ export class TasProject {
       const local = frame - this._starts[index];
       const raw = item.actions[local] ?? (item._cachedActions && local < item._cachedActions.length ? item._cachedActions[local] : undefined);
       return applySyncMask(raw, item._syncMasks?.get(local) ?? 0);
+    }, beforeRunFrame: (absFrame, controllers) => {
+      const current = this.activeMapIndex;
+      const index = this._starts[current] <= absFrame && absFrame < (this._starts[current + 1] ?? Infinity)
+        ? current : this._starts.findLastIndex(start => start <= absFrame);
+      if (index >= 0) this._ensureStatefulPrimed(index, absFrame - this._starts[index], controllers);
     } };
+    this._primeCache = new Map();
+    this._primingSeats = new Set();
     this.identity = copy(identity);
     this._core = new TasSession(adapter, config, identity, this.options);
     this.maps = [map(0)];
@@ -299,6 +306,121 @@ export class TasProject {
     });
   }
 
+  _clearPrimeCache(fromMapIndex = 0, fromLocalFrame = -1) {
+    if (!this._primeCache?.size) return;
+    if (fromMapIndex <= 0 && fromLocalFrame < 0) {
+      for (const entry of this._primeCache.values()) {
+        try { this.adapter.releaseStatefulSeat?.(entry.snap); } catch {}
+      }
+      this._primeCache.clear();
+      return;
+    }
+    const dropMapIds = new Set();
+    for (let i = fromMapIndex + 1; i < this.maps.length; i++) dropMapIds.add(this.maps[i].id);
+    const boundaryId = this.maps[fromMapIndex]?.id;
+    for (const [key, entry] of this._primeCache) {
+      if (dropMapIds.has(entry.mapId) || (entry.mapId === boundaryId && entry.frame > fromLocalFrame)) {
+        try { this.adapter.releaseStatefulSeat?.(entry.snap); } catch {}
+        this._primeCache.delete(key);
+      }
+    }
+  }
+
+  /** Warm any stateful AI (T1.0 / T0.8r2 / T0.5 / R2.1 / Prism 2 / Neon) switched
+   *  into mid-round (`localFrame > 0`) by feeding the exact map prefix `0..localFrame-1`
+   *  and actual executed actions, matching continuous Operation Assist bit-for-bit. */
+  _ensureStatefulPrimed(mapIndex, localFrame, controllers) {
+    if (localFrame <= 0 || !controllers || !this.adapter.hasStatefulSeat || !this.adapter.observePrimeSeat) return;
+    const item = this.maps[mapIndex];
+    const mapStart = this._starts[mapIndex];
+    if (!item || mapStart === undefined) return;
+    const needed = [];
+    for (let seat = 0; seat < 2; seat++) {
+      const controller = controllers[seat];
+      if (!isStatefulController(controller)) continue;
+      if (this._primingSeats.has(seat)) continue;
+      if (this.adapter.hasStatefulSeat(seat, controller, localFrame - 1)) continue;
+      const cacheKey = `${item.id}:${seat}:${controller}:${localFrame}`;
+      const cached = this._primeCache.get(cacheKey);
+      if (cached) {
+        this.adapter.installStatefulSeat(seat, cached.snap);
+        continue;
+      }
+      needed.push({ seat, controller, cacheKey });
+    }
+    if (!needed.length) return;
+
+    const savedWorld = this.adapter.capture();
+    for (const { seat } of needed) {
+      this._primingSeats.add(seat);
+      this.adapter.resetPrimeSeat(seat);
+    }
+    const built = [];
+    try {
+      const directStart = this._core._snapshotAt?.(mapStart) ?? this._core.checkpoints.get(mapStart)?.snapshot;
+      if (directStart) {
+        this.adapter.restore(directStart, { background: true });
+      } else {
+        const nearest = this._core._seekStart(mapStart);
+        this.adapter.restore(this._core._snapshotAt(nearest), { background: true });
+        for (let abs = nearest; abs < mapStart; abs++) {
+          const inp = this._core.inputs[abs] ?? [0, 0];
+          const ctrl = this.options.frameControllers(abs);
+          const hint = this.options.recordedActionsAt(abs);
+          const opts = hint === undefined
+            ? { silent: true, background: true, controllers: ctrl }
+            : { silent: true, background: true, controllers: ctrl, recordedActions: hint };
+          this.adapter.step([...inp], opts);
+        }
+      }
+      for (let f = 0; f < localFrame; f++) {
+        for (const { seat, controller } of needed) {
+          this.adapter.observePrimeSeat(seat, controller);
+        }
+        const absF = mapStart + f;
+        const ctrlF = this.controllersAt(f, mapIndex);
+        if (f > 0) this._ensureStatefulPrimed(mapIndex, f, ctrlF);
+        const inpF = this._core.inputs[absF] ?? item.inputs[f] ?? [0, 0];
+        const hintF = this.options.recordedActionsAt(absF);
+        const opts = hintF === undefined
+          ? { silent: true, background: true, controllers: ctrlF }
+          : { silent: true, background: true, controllers: ctrlF, recordedActions: hintF };
+        this.adapter.step([...inpF], opts);
+        const packed = this.adapter.frameActions?.() ?? (hintF ?? 0xffff);
+        for (const { seat } of needed) {
+          const mask = (packed >>> (8 * seat)) & 255;
+          this.adapter.applyPrimeAction?.(seat, mask);
+        }
+      }
+      for (const entry of needed) {
+        const snap = this.adapter.capturePrimeSeat(entry.seat);
+        if (snap) built.push({ ...entry, snap });
+      }
+    } finally {
+      for (const { seat } of needed) {
+        this.adapter.resetPrimeSeat(seat);
+        this._primingSeats.delete(seat);
+      }
+      try { this.adapter.restore(savedWorld, { background: true }); }
+      finally { this.adapter.release(savedWorld); }
+    }
+    for (const { seat, cacheKey, snap } of built) {
+      const prev = this._primeCache.get(cacheKey);
+      if (prev) {
+        try { this.adapter.releaseStatefulSeat?.(prev.snap); } catch {}
+      }
+      this._primeCache.set(cacheKey, { mapId: item.id, frame: localFrame, snap });
+      // Bound cache size so repeated edits never accumulate native Neon snapshots.
+      while (this._primeCache.size > 16) {
+        const oldestKey = this._primeCache.keys().next().value;
+        const oldest = this._primeCache.get(oldestKey);
+        this._primeCache.delete(oldestKey);
+        try { this.adapter.releaseStatefulSeat?.(oldest?.snap); } catch {}
+      }
+      this.adapter.installStatefulSeat(seat, snap);
+    }
+  }
+
   frameActions(frame, { preview = false } = {}) {
     const item = this.maps[this.activeMapIndex];
     const cached = item.actions[frame]
@@ -307,7 +429,9 @@ export class TasProject {
     if (this.actionPreview?.item === item && this.actionPreview.frame === frame) return this.actionPreview.actions;
     const snapshot = this.adapter.capture();
     try {
-      const flags = this.adapter.step([...this._replayInput()], { silent: true, background: true, controllers: this.controllersAt() });
+      const controllers = this.controllersAt();
+      this._ensureStatefulPrimed(this.activeMapIndex, frame, controllers);
+      const flags = this.adapter.step([...this._replayInput()], { silent: true, background: true, controllers });
       const actions = flags & 1 ? 0xffff : this.adapter.frameActions();
       const syncMask = this.adapter.frameSyncMask?.() ?? 0;
       this.actionPreview = { item, frame, actions, syncMask };
@@ -332,7 +456,9 @@ export class TasProject {
     input[seat] &= ~TAS_OVERRIDE_BIT & ~TAS_RANKED_EDIT_BIT;
     const saved = this.adapter.capture();
     try {
-      const flags = this.adapter.step(input, { silent: true, background: true, controllers: this.controllersAt() });
+      const controllers = this.controllersAt();
+      this._ensureStatefulPrimed(this.activeMapIndex, frame, controllers);
+      const flags = this.adapter.step(input, { silent: true, background: true, controllers });
       const mask = (this.adapter.frameActions() >>> (seat * 8)) & 255;
       return (flags & 1) || mask === 255 ? null : mask;
     } finally {
@@ -1118,6 +1244,7 @@ export class TasProject {
             }
             const stepInput = [...(item.inputs[f] ?? [0, 0])];
             stepInput[seat] = controllersAtF[seat] !== 'manual' ? (entry.mask | TAS_OVERRIDE_BIT) : (entry.mask & 31);
+            this._ensureStatefulPrimed(currentMap, f, controllersAtF);
             const flags = this.adapter.step(stepInput, { silent: true, background: true, controllers: controllersAtF });
             const pose = entry.mask ? this.adapter.intentPose?.(seat) : null;
             const rolloutEntry = { ...entry, ...(pose ? { pose } : {}), rollout: true, rolloutAnchor: r.initialAnchor };
@@ -1241,6 +1368,68 @@ export class TasProject {
   }
 
   exportProject({ withSlots = true } = {}) { this._ready(); return this._data(withSlots); }
+
+  /** Export a self-contained project containing only the chosen map indices (0-based, sorted). */
+  exportProjectSubset(mapIndices, { withSlots = false } = {}) {
+    this._ready();
+    if (!Array.isArray(mapIndices)) return this._data(withSlots);
+    const selected = [...new Set(mapIndices)]
+      .filter(i => Number.isInteger(i) && i >= 0 && i < this.maps.length)
+      .sort((a, b) => a - b);
+    if (!selected.length) throw new Error('至少需要选择一张地图 / Select at least one map');
+    if (selected.length === this.maps.length) return this._data(withSlots);
+
+    const full = this._data(false);
+    const hadMapSeeds = Array.isArray(full.config.mapSeeds);
+    const selectedSeeds = selected.map(i => mapSeed(full.config, i));
+    const baseControllers = this.controllersAt(0, selected[0]);
+    const isPrefix = selected.every((origIdx, k) => origIdx === k);
+    const subsetConfig = copy(full.config);
+    subsetConfig.controllers = [...baseControllers];
+    if (hadMapSeeds && selectedSeeds.every(isTasSeed)) {
+      subsetConfig.seed = selectedSeeds[0];
+      subsetConfig.mapSeeds = selectedSeeds;
+    } else if (!isPrefix) {
+      delete subsetConfig.ranked;
+    }
+    if (!isPrefix) delete subsetConfig.ranked;
+
+    const subsetMaps = selected.map((origIdx, newIdx) => {
+      const src = full.maps[origIdx];
+      const origStart = this.controllersAt(0, origIdx);
+      const nextMap = {
+        ...src,
+        id: `map-${newIdx + 1}`,
+        frame: 0,
+        completed: false,
+        endFrame: null,
+        paddingFrames: 0,
+        inputs: src.inputs.map(v => [...v]),
+      };
+      const tracks = [0, 1].map(seat => {
+        const raw = src.generators?.[seat] ?? [];
+        const later = raw.filter(([at]) => at > 0).map(([at, ctrl]) => [at, ctrl]);
+        const entries = origStart[seat] !== baseControllers[seat]
+          ? [[0, origStart[seat]], ...later]
+          : later;
+        return entries.filter(([, ctrl], idx) => ctrl !== (entries[idx - 1]?.[1] ?? baseControllers[seat]));
+      });
+      if (tracks.some(track => track.length)) nextMap.generators = tracks;
+      else delete nextMap.generators;
+      return nextMap;
+    });
+
+    const data = {
+      format: TAS_FORMAT,
+      fps: TAS_FPS,
+      identity: copy(this.identity),
+      config: subsetConfig,
+      activeMapIndex: 0,
+      maps: subsetMaps,
+    };
+    data.version = projectVersion(data);
+    return data;
+  }
 
   exportActionCache() {
     if (!this.maps?.length) return null;
@@ -1473,6 +1662,7 @@ export class TasProject {
 
   _invalidate(index, localFrame, { keepBoundaryIntent = false, preservedRolloutSeats = null } = {}) {
     this.actionPreview = null;
+    this._clearPrimeCache(index, localFrame);
     this._mapCacheRevision = (this._mapCacheRevision ?? 0) + 1;
     this._mapCacheKeys?.clear();
     this._invalidateIntents(index, localFrame, { keepBoundary: keepBoundaryIntent, preservedRolloutSeats });
@@ -1550,7 +1740,10 @@ export class TasProject {
       this._starts[next] = this._core.frame;
       this.activeMapIndex = next;
       this.maps[next].frame = 0;
-      if (!background) this._core._checkpoint(true);
+      if (!background) {
+        this._core._checkpoint(true);
+        this._core.pinMapStart?.(this._starts[next]);
+      }
     } else current.frame++;
     return flags;
   }
@@ -1724,6 +1917,69 @@ export class TasProject {
     return true;
   }
 
+  canAutoCompleteSettlement() {
+    if (this.disposed || this.busy || this._transaction) return false;
+    const current = this.maps[this.activeMapIndex];
+    if (!current || this.frame < current.inputs.length) return false;
+    if (this.roundEnded) {
+      return current.markers.end === null || this.frame < current.markers.end;
+    }
+    const dead = this.adapter.deadSeats?.() ?? [];
+    if (dead.length >= 2) return true;
+    if (dead.length === 1) {
+      const bullets = this.adapter.bulletCount?.();
+      return typeof bullets === 'number' && bullets <= 0;
+    }
+    return false;
+  }
+
+  /**
+   * Automatically generate neutral settlement frames from a no-agency post-kill
+   * or frozen state up to the final frame of the current round (right before
+   * NewRound), executing every real physics tick identically and remaining
+   * atomically undoable via Ctrl+Z.
+   */
+  autoCompleteSettlement() {
+    this._ready();
+    if (!this.canAutoCompleteSettlement()) return 0;
+    return this._syncEdit('auto settlement', () => {
+      const index = this.activeMapIndex;
+      const current = this.maps[index];
+      let added = 0;
+      // Phase 1: post-kill with zero bullets (or both dead) -> walk real neutral
+      // frames through the residual window until RoundEnd (frozen).
+      while (!this.roundEnded && this.activeMapIndex === index && added < 220) {
+        this._writeInput(index, this.frame, [0, 0]);
+        this._advance([0, 0], true, false);
+        added++;
+      }
+      // Phase 2: frozen settlement pause -> walk padding frames up to markers.end
+      // (stopping right before NewRound so no unwanted empty next map is created).
+      let guard = 0;
+      while (this.roundEnded && this.activeMapIndex === index && guard++ < 220) {
+        if (current.markers.end === null) {
+          const tail = this.adapter.roundTail?.();
+          if (tail > 0) current.markers.end = this.frame + tail - 1;
+          else {
+            const snapshot = this.adapter.capture();
+            let flags = 0;
+            try { flags = this.adapter.step([0, 0], { silent: true }); }
+            finally {
+              try { this.adapter.restore(snapshot); }
+              finally { this.adapter.release(snapshot); }
+            }
+            if (flags & 1) current.markers.end = this.frame;
+          }
+        }
+        if (current.markers.end !== null && this.frame >= current.markers.end) break;
+        if (this.frame - this.length >= this.maxPaddingFrames) break;
+        this._advance([0, 0], true, true);
+        added++;
+      }
+      return added;
+    });
+  }
+
   async advanceToNextMap() {
     this._ready();
     if (!this.roundEnded || this.activeMapIndex !== this.maps.length - 1)
@@ -1834,9 +2090,22 @@ export class TasProject {
           if (i !== this.activeMapIndex) item.frame = Math.min(old.maps[i]?.frame ?? 0, lastLocalFrame(item, this._recordedTail(i)));
         });
       } else {
-        const replayed = absolute - this._core._seekStart(absolute);
-        await this._core.seekAsync(absolute, options);
+        const mapStart = this._starts[index] ?? 0;
+        const seekStart = this._core._seekStart(absolute);
+        const replayed = absolute - seekStart;
+        // If this map's start checkpoint was evicted and our rewind starts
+        // before it, pause at mapStart along the exact same forward replay pass
+        // to pin it — every subsequent upward scroll stays strictly inside this map.
+        if (index > 0 && mapStart > 0 && seekStart <= mapStart && mapStart <= absolute &&
+            !this._core.checkpoints.has(mapStart)) {
+          await this._core.seekAsync(mapStart, { signal });
+          throwIfSeekCancelled(signal);
+          this._core.pinMapStart?.(mapStart);
+        }
+        const cacheRewind = absolute < oldFrame && (oldFrame - absolute) <= 48;
+        await this._core.seekAsync(absolute, { ...options, cacheRewind });
         throwIfSeekCancelled(signal);
+        if (index > 0 && absolute === mapStart) this._core.pinMapStart?.(mapStart);
         // A small change to the global slider may still rewind to a distant
         // checkpoint. Preserve such destinations based on replay work too.
         if (Math.abs(absolute - oldFrame) >= this._core.checkpointInterval * 2 ||
@@ -2006,6 +2275,7 @@ export class TasProject {
     };
     const rollback = this.adapter.capture();
     const state = { prefixStage: null, intentCut: null };
+    this._clearPrimeCache();
     this.busy = true;
     try {
       await fn(state);
@@ -2022,6 +2292,7 @@ export class TasProject {
         this._ghosts?.clear();
       }
     } catch (error) {
+      this._clearPrimeCache();
       if (this._core !== old.core) this._core.dispose();
       else if (state.prefixStage) this._core._rollbackPrefixStage(state.prefixStage);
       this._core = old.core;
@@ -2156,6 +2427,88 @@ export class TasProject {
     return this.reconfigure({ ...this.config, mapSeeds }, options);
   }
 
+  /** Delete one map (or a map and every map after it). Undoable via Ctrl+Z. */
+  async deleteMap(mapIndex = this.activeMapIndex, options = {}) {
+    this._ready();
+    if (!Number.isInteger(mapIndex) || mapIndex < 0 || mapIndex >= this.maps.length) {
+      throw new Error('Map out of range');
+    }
+    const truncateFollowing = !!options.truncateFollowing;
+    const removeCount = truncateFollowing ? (this.maps.length - mapIndex) : 1;
+    if (this.maps.length - removeCount < 1) {
+      throw new Error('Cannot delete the only map / 至少需要保留一张地图');
+    }
+    const label = truncateFollowing ? 'delete maps from here' : 'delete map';
+    return this._asyncEdit(label, async () => {
+      const actionCache = options?.actionCache ?? this.exportActionCache();
+      const data = this._data();
+      const hadMapSeeds = Array.isArray(data.config.mapSeeds);
+      const resolvedSeeds = hadMapSeeds ? data.maps.map((_, i) => mapSeed(data.config, i)) : null;
+      const startControllers = data.maps.map((_, i) => this.controllersAt(0, i));
+      const removedIds = data.maps.slice(mapIndex, mapIndex + removeCount).map(m => m.id);
+      const deletingTrailing = mapIndex + removeCount === data.maps.length;
+      data.maps.splice(mapIndex, removeCount);
+      if (resolvedSeeds) {
+        resolvedSeeds.splice(mapIndex, removeCount);
+        if (resolvedSeeds.length && resolvedSeeds.every(isTasSeed)) {
+          data.config.seed = resolvedSeeds[0];
+          data.config.mapSeeds = resolvedSeeds;
+        }
+      }
+      startControllers.splice(mapIndex, removeCount);
+      if (startControllers.length) {
+        const baseControllers = data.config.controllers;
+        data.maps.forEach((item, idx) => {
+          const origStart = startControllers[idx];
+          const tracks = [0, 1].map(seat => {
+            const raw = item.generators?.[seat] ?? [];
+            const later = raw.filter(([at]) => at > 0).map(([at, ctrl]) => [at, ctrl]);
+            const entries = origStart[seat] !== baseControllers[seat]
+              ? [[0, origStart[seat]], ...later]
+              : later;
+            return entries.filter(([, ctrl], k) => ctrl !== (entries[k - 1]?.[1] ?? baseControllers[seat]));
+          });
+          if (tracks.some(track => track.length)) item.generators = tracks;
+          else delete item.generators;
+        });
+      }
+      if (this.activeMapIndex >= mapIndex + removeCount) {
+        data.activeMapIndex = this.activeMapIndex - removeCount;
+      } else if (this.activeMapIndex >= mapIndex) {
+        data.activeMapIndex = Math.max(0, mapIndex - 1);
+      } else {
+        data.activeMapIndex = this.activeMapIndex;
+      }
+      if (deletingTrailing) {
+        const tail = data.maps[data.maps.length - 1];
+        const prevEnd = tail.endFrame;
+        tail.completed = false;
+        tail.endFrame = null;
+        if (prevEnd !== null) {
+          tail.frame = Math.min(tail.frame, Math.max(0, prevEnd - 1));
+        }
+        tail.paddingFrames = Math.max(0, tail.frame - tail.inputs.length);
+      } else {
+        for (let i = Math.max(0, mapIndex - 1); i < data.maps.length; i++) {
+          const item = data.maps[i];
+          const prevEnd = item.endFrame;
+          item.completed = false;
+          item.endFrame = null;
+          if (i === data.maps.length - 1 && prevEnd !== null) {
+            item.frame = Math.min(item.frame, Math.max(0, prevEnd - 1));
+          }
+          item.paddingFrames = Math.max(0, item.frame - item.inputs.length);
+        }
+      }
+      data.version = projectVersion(data);
+      await this._applyData(data, { ...options, actionCache });
+      if (this._ghosts) {
+        for (const id of removedIds) this._ghosts.delete(id);
+      }
+      return { removedCount: removeCount, activeMapIndex: this.activeMapIndex };
+    });
+  }
+
   async newProject(config, options) {
     return this._asyncEdit('new project', async () => {
       const data = this._data();
@@ -2242,5 +2595,5 @@ export class TasProject {
     return true;
   }
 
-  dispose() { this._ready(); this.resetIntents(); this._ghosts?.clear(); this._core.dispose(); this._slots.clear(); this._slotCaches.clear(); this.disposed = true; }
+  dispose() { this._ready(); this._clearPrimeCache(); this.resetIntents(); this._ghosts?.clear(); this._core.dispose(); this._slots.clear(); this._slotCaches.clear(); this.disposed = true; }
 }

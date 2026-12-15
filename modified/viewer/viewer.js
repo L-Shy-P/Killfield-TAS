@@ -25,11 +25,19 @@
  */
 
 import * as C from "./src/constants.js?v=t10-ux7-20261130";
-import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261205h";
-import { Keyboard, TouchControls } from "./src/input.js?v=t10-ux7-20261130";
+import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261214c";
+import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261215a";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
 import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
+import {
+  PLAY_PACE_OPTIONS, PLAY_PACE_STORAGE_KEY, PLAY_FAST_SETTLE_STORAGE_KEY,
+  PLAY_FAST_AFTER_DEATH_STORAGE_KEY, OPENING_DELAY_FIXED_STORAGE_KEY, DEFAULT_PLAY_PACE,
+  normalisePlayPace, isStepPlayPace, isSlowPlayPace, supportsPlaySettleOption, formatPlayPaceLabel,
+  playStepDurationMs, playCatchupCapMs, isSafeSettlementState, effectivePlayStepMs,
+  openingDelayFramesForPace, openingDelayWallSeconds,
+  formatPlayMaskGlyphs, PlayStepInput,
+} from "./src/play-pace.js?v=tas-release-20261214c";
 import { HybridPolicy } from "./src/hybrid.js?v=t05-perf-20261128";
 import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
@@ -42,15 +50,16 @@ import {
 import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
 import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261208a";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261208a";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261215b";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261208a";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261208a";
-import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261205h";
-import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261205h";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261215b";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261215b";
+import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261212a";
+import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261214c";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261208a";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261208a";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261215b";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261215b";
+import { TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isReservedNumpadCode } from "./src/tas-keymap.js?v=tas-release-20261215a";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
@@ -59,8 +68,9 @@ import { createTasVideoEncoder } from "./src/tas-video.js?v=tas-av-20261124";
 import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261205";
 import {
   PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
+  palettePresetsFor, matchesPreset,
   sanitizeColour, sanitizeAll, resolveColour, cssOverrides, canvasPalette, isCustomised,
-} from "./src/theme-palette.js?v=tas-release-20261208a";
+} from "./src/theme-palette.js?v=tas-release-20261210a";
 
 const STEP_MS = 1000 / C.FPS; // 40 ms
 const MAX_CATCHUP_MS = 250;
@@ -151,13 +161,23 @@ const watchRightLabel = document.getElementById("watch-right-label");
 const controllerSelects = [0, 1].map((i) => document.getElementById(`controller-${i}`));
 const playOpponentSelect = document.getElementById("play-opponent");
 const playOpponentLabel = document.getElementById("play-opponent-label");
+const playSpeedSelect = document.getElementById("play-speed");
+const playSpeedLabel = document.getElementById("play-speed-label");
+const playSpeedField = document.getElementById("play-speed-field");
+const playFastSettleButton = document.getElementById("play-fast-settle");
+const playFastAfterDeathButton = document.getElementById("play-fast-after-death");
+const playStepHud = document.getElementById("play-step-hud");
+const playStepBadge = document.getElementById("play-step-badge");
+const playStepKeys = document.getElementById("play-step-keys");
 const reactionDelaySelect = document.getElementById("reaction-delay");
 const reactionDelayLabel = document.getElementById("reaction-delay-label");
 const reactionDelayField = document.getElementById("reaction-delay-field");
+const openingDelayGroup = document.getElementById("opening-delay-group");
 const openingDelayInput = document.getElementById("opening-delay");
 const openingDelayLabel = document.getElementById("opening-delay-label");
 const openingDelayValue = document.getElementById("opening-delay-value");
 const openingDelayField = document.getElementById("opening-delay-field");
+const openingDelayFixedButton = document.getElementById("opening-delay-fixed");
 const watchButton = document.getElementById("mode-watch");
 const playButton = document.getElementById("mode-play");
 const tasButton = document.getElementById("mode-tas");
@@ -166,13 +186,16 @@ const pauseButton = document.getElementById("pause");
 const soundButton = document.getElementById("sound");
 const fullscreenButton = document.getElementById("fullscreen");
 const langToggle = document.getElementById("lang-toggle");
+const matchHistoryToggle = document.getElementById("match-history-toggle");
+const matchHistoryDot = document.getElementById("match-history-dot");
+const matchHistoryLabel = document.getElementById("match-history-label");
+const matchHistoryDrawer = document.getElementById("match-history-drawer");
+const historyReplayBar = document.getElementById("history-replay-bar");
 const recordButton = document.getElementById("match-record");
-const autoRecordField = document.getElementById("auto-record-field");
-const autoRecordInput = document.getElementById("auto-record");
-const autoRecordLabel = document.getElementById("auto-record-label");
 const recordLabel = document.getElementById("record-label");
 const recordNotice = document.getElementById("record-notice");
 const recordNoticeText = document.getElementById("record-notice-text");
+const recordNoticeClose = document.getElementById("record-notice-close");
 const recordNoticeOpen = document.getElementById("record-notice-open");
 const recordNoticeDelete = document.getElementById("record-notice-delete");
 const touchControlsRoot = document.getElementById("touch-controls");
@@ -227,6 +250,11 @@ function applyThemePalette() {
   if (theme.bullet) THEME.bullet = theme.bullet;
   if (theme.outline) THEME.outline = theme.outline;
   tankPalette = tanks;
+  const root = document.documentElement;
+  if (root?.style && THEME.page) root.style.setProperty("--arena-page-bg", THEME.page);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  const paper = resolveColour(themeMode, "paper", paletteCustom);
+  if (metaTheme && paper) metaTheme.content = paper;
   // The arena is painted from these constants, so a theme change has to ask for
   // a repaint. The hook is installed by the paint loop to avoid touching a
   // `let` that does not exist yet during boot.
@@ -246,6 +274,11 @@ function applyPaletteVars() {
   for (const [name, value] of Object.entries(cssOverrides(themeMode, paletteCustom))) {
     root.style.setProperty(name, value);
   }
+  const paletteBtn = document.getElementById("palette-open");
+  if (paletteBtn) {
+    const hasCustom = Object.keys(paletteCustom[themeMode] ?? {}).length > 0;
+    paletteBtn.dataset.customized = hasCustom ? "1" : "0";
+  }
 }
 
 /** Theme-aware tank colour for on-screen drawing. Video export keeps the
@@ -258,6 +291,46 @@ function themedRoleColor(role) {
     base: colours.base ?? fallback.base,
     turret: colours.turret ?? fallback.turret,
   };
+}
+
+function syncThemeToggleLabels() {
+  const zh = lang === "zh";
+  const copy = {
+    light: {
+      label: zh ? "浅色" : "Light",
+      body: zh ? "经典浅纸配色界面" : "Classic warm-paper light interface",
+    },
+    "page-dark": {
+      label: zh ? "页面深色" : "Page dark",
+      body: zh ? "界面转为深色，地图与战车保持浅色渲染，不影响手感" : "Dark interface with a light arena so driving feel stays unchanged",
+    },
+    "full-dark": {
+      label: zh ? "全屏深色" : "Full dark",
+      body: zh ? "界面与竞技场一起转深色，黑方战车会自动提亮以保持可辨" : "Dark interface and dark arena; black tank is lightened for clarity",
+    },
+  };
+  for (const button of document.querySelectorAll("[data-theme-mode]")) {
+    const meta = copy[button.dataset.themeMode];
+    if (!meta) continue;
+    button.setAttribute("aria-label", meta.label);
+    button.dataset.tipHead = meta.label;
+    button.dataset.tipBody = meta.body;
+  }
+  const paletteBtn = document.getElementById("palette-open");
+  if (paletteBtn) {
+    const label = zh ? "自定义配色" : "Custom palette";
+    paletteBtn.setAttribute("aria-label", label);
+    paletteBtn.dataset.tipHead = label;
+    paletteBtn.dataset.tipBody = zh
+      ? "按分类调整界面、竞技场与战车颜色，内置多套预设；每个主题各存一套"
+      : "Tune interface, arena & tank colours with curated presets; saved per theme";
+  }
+  if (modelLoadPill) {
+    modelLoadPill.dataset.tipHead = zh ? "模型后台加载中" : "Loading models in background";
+    modelLoadPill.dataset.tipBody = zh
+      ? "点击打开模型库查看详细进度；期间可继续编辑时间线或先使用其他模型"
+      : "Click to open Model Library for detailed progress; keep editing the timeline meanwhile";
+  }
 }
 
 function syncThemeButtons() {
@@ -275,9 +348,11 @@ function applyThemeMode(next, { animate = true } = {}) {
   const commit = () => {
     themeMode = mode;
     try { localStorage.setItem(THEME_STORAGE_KEY, mode); } catch { /* optional */ }
-    syncThemeButtons();
+    const rootEl = document.documentElement;
+    if (rootEl) rootEl.dataset.theme = mode;
     applyPaletteVars();
     applyThemePalette();
+    syncThemeButtons();
   };
   const root = document.documentElement;
   const reduced = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -297,8 +372,9 @@ function applyThemeMode(next, { animate = true } = {}) {
 }
 
 /* ---------------------------------------------------------------------------
-   Palette editor. Colours are grouped by what they actually affect so the list
-   reads as "what am I changing", not as a dump of CSS variables.
+   Palette editor. Colours are grouped by what they actually affect, with
+   in-dialog theme switching, curated presets, live mini-preview, editable hex
+   inputs, and in-place row updates (never destroying open native pickers!).
    --------------------------------------------------------------------------- */
 let paletteDialog = null;
 
@@ -310,7 +386,7 @@ function savePaletteCustom() {
   } catch { /* optional */ }
 }
 
-function setPaletteItem(itemId, colour) {
+function setPaletteItem(itemId, colour, { fromHex = false } = {}) {
   const clean = sanitizeColour(colour);
   const mode = themeMode;
   const items = { ...(paletteCustom[mode] ?? {}) };
@@ -321,7 +397,26 @@ function setPaletteItem(itemId, colour) {
   savePaletteCustom();
   applyPaletteVars();
   applyThemePalette();
-  syncPaletteDialog();
+  updatePaletteRowInPlace(itemId, { skipHex: fromHex });
+  updatePaletteChrome();
+}
+
+function applyPalettePreset(presetId) {
+  const preset = palettePresetsFor(themeMode).find((p) => p.id === presetId);
+  if (!preset) return;
+  const defaults = PALETTE_DEFAULTS[themeMode] ?? PALETTE_DEFAULTS.light;
+  const next = {};
+  for (const [id, raw] of Object.entries(preset.values ?? {})) {
+    const clean = sanitizeColour(raw);
+    if (clean && clean !== defaults[id]) next[id] = clean;
+  }
+  if (Object.keys(next).length) paletteCustom[themeMode] = next;
+  else delete paletteCustom[themeMode];
+  savePaletteCustom();
+  applyPaletteVars();
+  applyThemePalette();
+  refreshAllPaletteRows();
+  updatePaletteChrome();
 }
 
 function resetPaletteMode() {
@@ -329,32 +424,99 @@ function resetPaletteMode() {
   savePaletteCustom();
   applyPaletteVars();
   applyThemePalette();
-  syncPaletteDialog();
+  refreshAllPaletteRows();
+  updatePaletteChrome();
 }
 
 function buildPaletteDialog() {
   if (paletteDialog) return paletteDialog;
   const dialog = document.createElement("dialog");
+  dialog.id = "palette-dialog";
   dialog.className = "tas-dialog palette-dialog";
   dialog.innerHTML = `
-    <div class="tas-help-heading">
-      <h2 id="palette-title">配色</h2>
-      <form method="dialog"><button type="submit" aria-label="关闭配色">×</button></form>
+    <div class="palette-heading tas-help-heading">
+      <div class="palette-heading-left">
+        <h2 id="palette-title">配色</h2>
+        <div class="palette-mode-switch" id="palette-mode-switch" role="group" aria-label="Theme mode">
+          <button type="button" data-palette-mode="light" aria-pressed="false"></button>
+          <button type="button" data-palette-mode="page-dark" aria-pressed="false"></button>
+          <button type="button" data-palette-mode="full-dark" aria-pressed="false"></button>
+        </div>
+      </div>
+      <form method="dialog"><button type="submit" id="palette-close" aria-label="关闭配色">×</button></form>
     </div>
-    <p class="palette-note" id="palette-note"></p>
+    <div class="palette-top-strip">
+      <div class="palette-presets-col">
+        <p class="palette-note" id="palette-note"></p>
+        <div class="palette-presets" id="palette-presets" role="group"></div>
+      </div>
+      <div class="palette-preview" id="palette-preview" aria-hidden="true">
+        <div class="palette-preview-arena" data-prev="arenaPage">
+          <div class="palette-preview-ground" data-prev="arenaGround">
+            <span class="palette-preview-wall w1" data-prev="arenaWall"></span>
+            <span class="palette-preview-wall w2" data-prev="arenaWall"></span>
+            <span class="palette-preview-tank red" data-prev="tankRed"><i data-prev="tankRedTurret"></i></span>
+            <span class="palette-preview-tank black" data-prev="tankBlack"><i data-prev="tankBlackTurret"></i></span>
+            <span class="palette-preview-bullet" data-prev="bullet"></span>
+          </div>
+        </div>
+        <div class="palette-preview-ui" data-prev="surface">
+          <span class="palette-preview-bar" data-prev="ink"></span>
+          <span class="palette-preview-sub" data-prev="muted"></span>
+          <div class="palette-preview-pills">
+            <span class="palette-preview-pill" data-prev="accent"></span>
+            <span class="palette-preview-pill" data-prev="red"></span>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="palette-body" id="palette-body"></div>
     <div class="palette-footer">
-      <button type="button" id="palette-reset-mode"></button>
+      <div class="palette-footer-left">
+        <button type="button" id="palette-reset-mode"></button>
+        <span class="palette-custom-count" id="palette-custom-count"></span>
+      </div>
       <button type="button" id="palette-done" class="tas-dialog-confirm"></button>
     </div>`;
   document.body.append(dialog);
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
   dialog.querySelector("#palette-done").addEventListener("click", () => dialog.close());
   dialog.querySelector("#palette-reset-mode").addEventListener("click", () => resetPaletteMode());
+  dialog.querySelector("#palette-mode-switch").addEventListener("click", (event) => {
+    const btn = event.target.closest?.("[data-palette-mode]");
+    if (!btn || btn.dataset.paletteMode === themeMode) return;
+    applyThemeMode(btn.dataset.paletteMode, { animate: false });
+  });
+  dialog.querySelector("#palette-presets").addEventListener("click", (event) => {
+    const btn = event.target.closest?.("[data-palette-preset]");
+    if (!btn) return;
+    applyPalettePreset(btn.dataset.palettePreset);
+  });
   dialog.querySelector("#palette-body").addEventListener("input", (event) => {
-    const input = event.target.closest?.("[data-palette-item]");
-    if (!input) return;
-    setPaletteItem(input.dataset.paletteItem, input.value);
+    const colorInput = event.target.closest?.("[data-palette-item]");
+    if (colorInput) {
+      setPaletteItem(colorInput.dataset.paletteItem, colorInput.value);
+      return;
+    }
+    const hexInput = event.target.closest?.("[data-palette-hex]");
+    if (hexInput) {
+      const clean = sanitizeColour(hexInput.value);
+      hexInput.classList.toggle("is-invalid", !clean);
+      if (clean) setPaletteItem(hexInput.dataset.paletteHex, clean, { fromHex: true });
+    }
+  });
+  dialog.querySelector("#palette-body").addEventListener("change", (event) => {
+    const hexInput = event.target.closest?.("[data-palette-hex]");
+    if (!hexInput) return;
+    const itemId = hexInput.dataset.paletteHex;
+    const clean = sanitizeColour(hexInput.value);
+    hexInput.classList.remove("is-invalid");
+    if (clean) {
+      setPaletteItem(itemId, clean);
+    } else {
+      const current = resolveColour(themeMode, itemId, paletteCustom) ?? "#000000";
+      hexInput.value = current.toUpperCase();
+    }
   });
   dialog.querySelector("#palette-body").addEventListener("click", (event) => {
     const reset = event.target.closest?.("[data-palette-reset]");
@@ -365,46 +527,159 @@ function buildPaletteDialog() {
   return dialog;
 }
 
-/** Repaint the palette dialog from the current mode and overrides. */
-function syncPaletteDialog() {
-  if (!paletteDialog?.open) return;
+function updatePaletteRowInPlace(itemId, { skipHex = false, force = false } = {}) {
+  if (!paletteDialog || (!paletteDialog.open && !force)) return;
+  const row = paletteDialog.querySelector(`.palette-row[data-row-id="${itemId}"]`);
+  if (!row) return;
+  const value = resolveColour(themeMode, itemId, paletteCustom) ?? "#000000";
+  const custom = isCustomised(themeMode, itemId, paletteCustom);
+  row.classList.toggle("is-custom", custom);
+  const picker = row.querySelector("[data-palette-item]");
+  if (picker && picker.value.toLowerCase() !== value.toLowerCase()) picker.value = value;
+  const hex = row.querySelector("[data-palette-hex]");
+  if (hex && !skipHex) {
+    hex.value = value.toUpperCase();
+    hex.classList.remove("is-invalid");
+  }
+  const reset = row.querySelector("[data-palette-reset]");
+  if (reset) reset.disabled = !custom;
+}
+
+function refreshAllPaletteRows({ force = false } = {}) {
+  if (!paletteDialog || (!paletteDialog.open && !force)) return;
+  for (const item of PALETTE_ITEMS) updatePaletteRowInPlace(item.id, { force });
+}
+
+function updatePalettePreview({ force = false } = {}) {
+  if (!paletteDialog || (!paletteDialog.open && !force)) return;
+  const preview = paletteDialog.querySelector("#palette-preview");
+  if (!preview) return;
+  const col = (id) => resolveColour(themeMode, id, paletteCustom) ?? "#000000";
+  preview.style.background = col("paper");
+  const set = (sel, prop, val) => {
+    const el = preview.querySelector(`[data-prev="${sel}"]`);
+    if (el) el.style[prop] = val;
+  };
+  set("arenaPage", "background", col("arenaPage"));
+  set("arenaGround", "background", col("arenaGround"));
+  for (const w of preview.querySelectorAll('[data-prev="arenaWall"]')) w.style.background = col("arenaWall");
+  const redTank = preview.querySelector('[data-prev="tankRed"]');
+  if (redTank) { redTank.style.background = col("tankRedBody"); redTank.style.borderColor = col("outline"); }
+  set("tankRedTurret", "background", col("tankRedTurret"));
+  const blackTank = preview.querySelector('[data-prev="tankBlack"]');
+  if (blackTank) { blackTank.style.background = col("tankBlackBody"); blackTank.style.borderColor = col("outline"); }
+  set("tankBlackTurret", "background", col("tankBlackTurret"));
+  set("bullet", "background", col("bullet"));
+  const ui = preview.querySelector('[data-prev="surface"]');
+  if (ui) { ui.style.background = col("surface"); ui.style.borderColor = col("line"); }
+  set("ink", "background", col("ink"));
+  set("muted", "background", col("muted"));
+  set("accent", "background", col("accent"));
+  set("red", "background", col("red"));
+}
+
+function updatePaletteChrome({ force = false } = {}) {
+  if (!paletteDialog || (!paletteDialog.open && !force)) return;
   const dialog = paletteDialog;
   const zh = lang === "zh";
-  const modeLabel = { light: zh ? "浅色" : "Light", "page-dark": zh ? "页面深色" : "Page dark", "full-dark": zh ? "全屏深色" : "Full dark" }[themeMode];
-  dialog.querySelector("#palette-title").textContent = zh ? `配色 · ${modeLabel}` : `Palette · ${modeLabel}`;
-  dialog.querySelector("#palette-note").textContent = zh
-    ? "每个主题各存一套配色，这里编辑的是当前主题。界面色立即生效；竞技场与战车色会重绘画面。"
-    : "Each theme keeps its own palette and you are editing the current one. Interface colours apply instantly; arena and tank colours repaint the game.";
-  dialog.querySelector("#palette-reset-mode").textContent = zh ? `恢复${modeLabel}默认` : `Reset ${modeLabel}`;
-  dialog.querySelector("#palette-done").textContent = zh ? "完成" : "Done";
-
-  const body = dialog.querySelector("#palette-body");
-  const rows = [];
-  for (const group of PALETTE_GROUPS) {
-    const items = PALETTE_ITEMS.filter(item => item.group === group.id);
-    if (!items.length) continue;
-    rows.push(`<section class="palette-group"><h3>${group.zh && zh ? group.zh : group.en}<em>${group.hint ?? ""}</em></h3><div class="palette-rows">`);
-    for (const item of items) {
-      const value = resolveColour(themeMode, item.id, paletteCustom) ?? "#000000";
-      const custom = isCustomised(themeMode, item.id, paletteCustom);
-      rows.push(`<label class="palette-row${custom ? " is-custom" : ""}">
-        <input type="color" value="${value}" data-palette-item="${item.id}" aria-label="${item.zh && zh ? item.zh : item.en}">
-        <span class="palette-name">${item.zh && zh ? item.zh : item.en}</span>
-        <code class="palette-hex">${value.toUpperCase()}</code>
-        <button type="button" class="palette-reset" data-palette-reset="${item.id}"${custom ? "" : " disabled"} aria-label="${zh ? "恢复默认" : "Reset"}">↺</button>
-      </label>`);
-    }
-    rows.push("</div></section>");
+  const modeNames = {
+    light: zh ? "浅色" : "Light",
+    "page-dark": zh ? "页面深色" : "Page dark",
+    "full-dark": zh ? "全屏深色" : "Full dark",
+  };
+  const modeLabel = modeNames[themeMode];
+  dialog.querySelector("#palette-title").textContent = zh ? "配色" : "Palette";
+  dialog.querySelector("#palette-close")?.setAttribute("aria-label", zh ? "关闭配色" : "Close palette");
+  for (const btn of dialog.querySelectorAll("[data-palette-mode]")) {
+    const m = btn.dataset.paletteMode;
+    btn.textContent = modeNames[m];
+    btn.setAttribute("aria-pressed", String(m === themeMode));
   }
-  body.innerHTML = rows.join("");
+  const presets = palettePresetsFor(themeMode);
+  const presetHost = dialog.querySelector("#palette-presets");
+  const presetSig = `${themeMode}/${lang}`;
+  if (presetHost.dataset.sig !== presetSig) {
+    presetHost.dataset.sig = presetSig;
+    const defaults = PALETTE_DEFAULTS[themeMode] ?? PALETTE_DEFAULTS.light;
+    presetHost.innerHTML = presets.map((preset) => {
+      const merged = { ...defaults, ...preset.values };
+      const label = zh ? preset.zh : preset.en;
+      return `<button type="button" class="palette-preset-btn" data-palette-preset="${preset.id}" aria-pressed="false">` +
+        `<span class="palette-preset-dots" aria-hidden="true">` +
+        `<i style="background:${merged.paper}"></i><i style="background:${merged.accent}"></i><i style="background:${merged.arenaGround}"></i>` +
+        `</span><span>${label}</span></button>`;
+    }).join("");
+  }
+  for (const btn of presetHost.querySelectorAll("[data-palette-preset]")) {
+    const preset = presets.find((p) => p.id === btn.dataset.palettePreset);
+    btn.setAttribute("aria-pressed", String(matchesPreset(themeMode, preset, paletteCustom)));
+  }
+  const customCount = Object.keys(paletteCustom[themeMode] ?? {}).length;
+  const resetBtn = dialog.querySelector("#palette-reset-mode");
+  resetBtn.textContent = zh ? `恢复${modeLabel}默认` : `Reset ${modeLabel}`;
+  resetBtn.disabled = customCount === 0;
+  const countEl = dialog.querySelector("#palette-custom-count");
+  if (countEl) {
+    countEl.textContent = customCount
+      ? (zh ? `已自定义 ${customCount} 项` : `${customCount} custom`)
+      : (zh ? "当前为默认配色" : "Default palette");
+  }
+  dialog.querySelector("#palette-done").textContent = zh ? "完成" : "Done";
+  updatePalettePreview({ force });
+}
+
+/** Repaint the palette dialog from the current mode and overrides.
+ *  Rebuilds the card grid only when theme mode or language changes; live drags
+ *  update individual rows in place so open native colour pickers stay intact. */
+function syncPaletteDialog({ force = false } = {}) {
+  if (!paletteDialog || (!paletteDialog.open && !force)) return;
+  const dialog = paletteDialog;
+  const zh = lang === "zh";
+  dialog.querySelector("#palette-note").textContent = zh
+    ? "每个主题各存一套配色，拖动色块或输入十六进制即时预览生效。"
+    : "Each theme keeps its own palette. Pick a preset, drag swatches, or type hex codes for live preview.";
+  const body = dialog.querySelector("#palette-body");
+  const sig = `${themeMode}/${lang}`;
+  if (body.dataset.paletteSig !== sig) {
+    body.dataset.paletteSig = sig;
+    const rows = [];
+    for (const group of PALETTE_GROUPS) {
+      const items = PALETTE_ITEMS.filter(item => item.group === group.id);
+      if (!items.length) continue;
+      const groupTitle = zh ? group.zh : group.en;
+      const groupHint = zh ? (group.hint ?? "") : (group.hintEn ?? "");
+      rows.push(`<section class="palette-group"><h3>${groupTitle}<em>${groupHint}</em></h3><div class="palette-rows">`);
+      for (const item of items) {
+        const value = resolveColour(themeMode, item.id, paletteCustom) ?? "#000000";
+        const custom = isCustomised(themeMode, item.id, paletteCustom);
+        const label = zh ? item.zh : item.en;
+        rows.push(`<div class="palette-row${custom ? " is-custom" : ""}" data-row-id="${item.id}">
+          <label class="palette-swatch-wrap"><input type="color" value="${value}" data-palette-item="${item.id}" aria-label="${label}"></label>
+          <span class="palette-name">${label}</span>
+          <input type="text" class="palette-hex-input" value="${value.toUpperCase()}" data-palette-hex="${item.id}" maxlength="7" spellcheck="false" autocomplete="off" aria-label="${label} hex">
+          <button type="button" class="palette-reset" data-palette-reset="${item.id}"${custom ? "" : " disabled"} aria-label="${zh ? "恢复默认" : "Reset"}" data-tip-head="${zh ? "恢复单项默认" : "Reset colour"}" data-tip-body="${zh ? `将「${label}」还原为主题默认色` : `Restore default for ${label}`}">↺</button>
+        </div>`);
+      }
+      rows.push("</div></section>");
+    }
+    body.innerHTML = rows.join("");
+  } else {
+    refreshAllPaletteRows({ force });
+  }
+  updatePaletteChrome({ force });
+}
+
+function prewarmPaletteDialog() {
+  buildPaletteDialog();
+  syncPaletteDialog({ force: true });
 }
 
 function openPaletteDialog() {
+  tasUI?.hideEvalPopover?.(true);
   const dialog = buildPaletteDialog();
-  // Show it first: syncPaletteDialog only paints an open dialog, so filling it
-  // before showModal() left the panel blank.
+  // Populate BEFORE showModal so the first painted frame already holds all swatches with zero lag.
+  syncPaletteDialog({ force: true });
   if (!dialog.open) dialog.showModal();
-  syncPaletteDialog();
 }
 
 let themeFallbackTimer = 0;
@@ -528,7 +803,8 @@ function formatModelProgress(info) {
   };
 }
 
-const keyboard = new Keyboard();
+const sharedKeymap = new TasKeymap();
+const keyboard = new Keyboard(window, () => performance.now(), { keymap: sharedKeymap });
 const touchControls = new TouchControls(touchControlsRoot, touchVisibilityButton);
 const sounds = new SoundEffects();
 let keyboardFirePressed = false;
@@ -565,6 +841,100 @@ try {
 } catch {
   // Keep the default when browser storage is unavailable.
 }
+let playPace = DEFAULT_PLAY_PACE;
+try {
+  playPace = normalisePlayPace(localStorage.getItem(PLAY_PACE_STORAGE_KEY));
+} catch {
+  // Keep 25 FPS (1x) when browser storage is unavailable.
+}
+let playFastSettle = false;
+try {
+  playFastSettle = localStorage.getItem(PLAY_FAST_SETTLE_STORAGE_KEY) === "1";
+} catch {
+  playFastSettle = false;
+}
+let playFastAfterDeath = false;
+try {
+  playFastAfterDeath = localStorage.getItem(PLAY_FAST_AFTER_DEATH_STORAGE_KEY) === "1";
+} catch {
+  playFastAfterDeath = false;
+}
+let openingDelayFixed = false;
+try {
+  openingDelayFixed = localStorage.getItem(OPENING_DELAY_FIXED_STORAGE_KEY) === "1";
+} catch {
+  openingDelayFixed = false;
+}
+
+function isPlayStepMode() {
+  return mode === "play" && isStepPlayPace(playPace);
+}
+
+function isPlayHumanDead(buf = null) {
+  if (mode !== "play" || handle === null) return false;
+  const b = buf ?? renderBuffer();
+  const humanSeat = MODES.play.humanTank;
+  if (humanSeat === null) return false;
+  return deadTasSeats(b).includes(humanSeat);
+}
+
+function isPlayInSafeSettlement(buf = null, { forStepMode = false } = {}) {
+  if (mode !== "play" || handle === null) return false;
+  const b = buf ?? renderBuffer();
+  const dead = deadTasSeats(b);
+  const humanSeat = MODES.play.humanTank;
+  return isSafeSettlementState({
+    frozen: frozen || b[14] > 0.5,
+    deadCount: dead.length,
+    bulletCount: b[7] | 0,
+    humanDead: humanSeat !== null && dead.includes(humanSeat),
+    allowHumanDeadWithBullets: forStepMode,
+  });
+}
+
+function isPlayStepAutoAdvancing() {
+  if (!isPlayStepMode() || handle === null || matchNeedsModelReload || playStepInput.active) return false;
+  const buf = renderBuffer();
+  if (playFastAfterDeath && isPlayHumanDead(buf)) return true;
+  if (playFastSettle && isPlayInSafeSettlement(buf, { forStepMode: true })) return true;
+  return false;
+}
+
+function isPlayStepAutoSettling() {
+  return isPlayStepAutoAdvancing();
+}
+
+function isPlaySlowFastAfterDeath() {
+  return mode === "play" && playFastAfterDeath && isSlowPlayPace(playPace)
+    && handle !== null && !paused && isPlayHumanDead();
+}
+
+function isPlaySlowFastSettling() {
+  return mode === "play" && playFastSettle && isSlowPlayPace(playPace)
+    && handle !== null && !paused && isPlayInSafeSettlement(null, { forStepMode: false });
+}
+
+function currentPlayStepMs() {
+  if (mode !== "play") return STEP_MS;
+  if (isPlayStepMode()) return STEP_MS;
+  const slow = isSlowPlayPace(playPace) && handle !== null;
+  const buf = slow && (playFastSettle || playFastAfterDeath) ? renderBuffer() : null;
+  const inSettlement = slow && playFastSettle && isPlayInSafeSettlement(buf, { forStepMode: false });
+  const humanDead = slow && playFastAfterDeath && isPlayHumanDead(buf);
+  return effectivePlayStepMs(playPace, {
+    fastSettle: playFastSettle,
+    inSettlement,
+    fastAfterDeath: playFastAfterDeath,
+    humanDead,
+    baseStepMs: STEP_MS,
+  }) ?? STEP_MS;
+}
+
+const playStepInput = new PlayStepInput({
+  keymap: sharedKeymap,
+  onCommit: (mask, meta) => commitPlayStepFrame(mask, meta),
+  onPreviewChange: () => syncPlayStepHud(),
+});
 
 function normaliseOpeningDelay(raw) {
   if (raw === null || raw === "") return DEFAULT_OPENING_DELAY_SECONDS;
@@ -580,7 +950,17 @@ function normaliseReactionDelay(raw) {
 }
 
 function openingDelayFrameCount() {
-  return Math.round(openingDelaySeconds * C.FPS);
+  return openingDelayFramesForPace(openingDelaySeconds, playPace, {
+    fixedDuration: openingDelayFixed,
+    baseFps: C.FPS,
+  });
+}
+
+function recomputeOpeningDelayIfRoundStart() {
+  if (mode !== "play" || handle === null || roundFrames !== 0) return;
+  killfieldDelayFrames = openingDelayApplies() ? openingDelayFrameCount() : 0;
+  const playsAsEngineAgent = playOpponentSelect.value === "killfield" || isV7Controller(playOpponentSelect.value);
+  if (playsAsEngineAgent) wasm.kf_set_mpc_enabled(handle, 0, killfieldDelayFrames === 0 ? 1 : 0);
 }
 
 // ------------------------------------------------------------- renderer
@@ -929,8 +1309,16 @@ function drawAssistGhosts(ctx, buf, ox, oy, _worldW, _worldH, ghosts) {
       spriteScale: buf[candidate + 5],
     });
   }
-  const tankOutlineGreen = "#1f8a58";
-  const haloColor = "rgba(255, 255, 255, 0.78)";
+  const darkArena = (() => {
+    const hex = sanitizeColour(THEME.ground);
+    if (!hex) return themeMode === "full-dark";
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
+  })();
+  const tankOutlineGreen = darkArena ? "#44c98a" : "#1f8a58";
+  const haloColor = darkArena ? "rgba(12, 14, 18, 0.82)" : "rgba(255, 255, 255, 0.78)";
   ctx.save();
   try {
     for (const ghost of ghosts) {
@@ -942,9 +1330,10 @@ function drawAssistGhosts(ctx, buf, ox, oy, _worldW, _worldH, ghosts) {
       const hullR = Math.max(10, spriteScale * C.TANK_BASE_HEIGHT * 0.5);
       const barrelLen = Math.max(11, spriteScale * -C.TANK_SHAPE_BARREL_TIP_Y);
       const mask = ghost.intent ?? 0;
-      const actionColor = ghost.red === undefined
-        ? (ghost.seat === 0 ? "#c8232e" : "#17191c")
-        : (ghost.red ? "#c8232e" : "#17191c");
+      const isRedGhost = ghost.red === undefined ? ghost.seat === 0 : !!ghost.red;
+      const actionColor = isRedGhost
+        ? (darkArena ? "#ff646e" : "#c8232e")
+        : (darkArena ? "#d4dce8" : "#17191c");
 
       // Always compute the exact 1-step predicted pose directly from the live tank on screen
       // via Rust's wall-aware predictor so diverged continuous-rollout poses never teleport far away.
@@ -1161,14 +1550,179 @@ function syncReactionDelayControl() {
   reactionDelaySelect.setAttribute("aria-label", s.reactionDelayLabel);
 }
 
+function syncPlaySpeedControl() {
+  if (!playSpeedSelect || !playSpeedField) return;
+  const s = t();
+  playSpeedLabel.textContent = s.playSpeedLabel;
+  playSpeedField.dataset.tipHead = s.playSpeedTipHead;
+  playSpeedField.dataset.tipBody = s.playSpeedTipBody;
+  const menu = playSpeedField.querySelector(".controller-menu");
+  if (!playSpeedSelect.options.length) {
+    for (const opt of PLAY_PACE_OPTIONS) {
+      const label = formatPlayPaceLabel(opt.id, lang);
+      const option = document.createElement("option");
+      option.value = opt.id;
+      option.textContent = label;
+      playSpeedSelect.append(option);
+      if (menu) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("role", "option");
+        btn.dataset.value = opt.id;
+        if (opt.mode === "step") btn.dataset.paceKind = "step";
+        btn.setAttribute("aria-selected", String(opt.id === playPace));
+        btn.textContent = label;
+        menu.append(btn);
+      }
+    }
+  } else {
+    playSpeedSelect.querySelectorAll("option").forEach((option, i) => {
+      const opt = PLAY_PACE_OPTIONS[i];
+      if (opt) option.textContent = formatPlayPaceLabel(opt.id, lang);
+    });
+  }
+  playSpeedSelect.value = playPace;
+  playSpeedSelect.setAttribute("aria-label", s.playSpeedLabel);
+  stage.classList.toggle("play-step-mode", isPlayStepMode());
+  syncPlayFastSettleControl();
+  syncPlayStepHud();
+}
+
+function syncPlayFastSettleControl() {
+  const s = t();
+  const visible = mode === "play" && supportsPlaySettleOption(playPace);
+  const stepMode = isStepPlayPace(playPace);
+  if (playFastSettleButton) {
+    playFastSettleButton.hidden = !visible;
+    if (visible) {
+      playFastSettleButton.textContent = stepMode
+        ? s.playAutoSettleLabel(playFastSettle)
+        : s.playFastSettleLabel(playFastSettle);
+      playFastSettleButton.setAttribute("aria-pressed", String(playFastSettle));
+      playFastSettleButton.classList.toggle("active", playFastSettle);
+      playFastSettleButton.dataset.tipHead = stepMode ? s.playAutoSettleTipHead : s.playFastSettleTipHead;
+      playFastSettleButton.dataset.tipBody = stepMode ? s.playAutoSettleTipBody : s.playFastSettleTipBody;
+    }
+  }
+  if (playFastAfterDeathButton) {
+    playFastAfterDeathButton.hidden = !visible;
+    if (visible) {
+      playFastAfterDeathButton.textContent = s.playFastAfterDeathLabel(playFastAfterDeath);
+      playFastAfterDeathButton.setAttribute("aria-pressed", String(playFastAfterDeath));
+      playFastAfterDeathButton.classList.toggle("active", playFastAfterDeath);
+      playFastAfterDeathButton.dataset.tipHead = s.playFastAfterDeathTipHead;
+      playFastAfterDeathButton.dataset.tipBody = s.playFastAfterDeathTipBody;
+    }
+  }
+}
+
+function syncPlayStepHud() {
+  if (!playStepHud || !playStepBadge || !playStepKeys) return;
+  if (mode !== "play" || historyReplay) {
+    playStepHud.hidden = true;
+    delete playStepHud.dataset.mode;
+    delete playStepHud.dataset.armed;
+    delete playStepHud.dataset.settling;
+    return;
+  }
+  const s = t();
+  if (isPlayStepMode()) {
+    playStepHud.hidden = false;
+    playStepHud.dataset.mode = "step";
+    playStepBadge.textContent = s.playStepBadge;
+    const preview = playStepInput.previewMask;
+    if (preview !== null) {
+      playStepHud.dataset.armed = "1";
+      delete playStepHud.dataset.settling;
+      playStepKeys.textContent = s.playStepArmed(formatPlayMaskGlyphs(preview));
+    } else if (isPlayStepAutoAdvancing()) {
+      delete playStepHud.dataset.armed;
+      playStepHud.dataset.settling = "1";
+      const afterDeath = playFastAfterDeath && isPlayHumanDead();
+      playStepKeys.textContent = afterDeath ? s.playStepAfterDeath : s.playStepAutoSettling;
+    } else if (frozen) {
+      delete playStepHud.dataset.armed;
+      delete playStepHud.dataset.settling;
+      playStepKeys.textContent = s.playStepFrozenHint;
+    } else {
+      delete playStepHud.dataset.armed;
+      delete playStepHud.dataset.settling;
+      playStepKeys.textContent = s.playStepIdleHint;
+    }
+    return;
+  }
+  if (playPace !== DEFAULT_PLAY_PACE) {
+    playStepHud.hidden = false;
+    playStepHud.dataset.mode = "timed";
+    delete playStepHud.dataset.armed;
+    const afterDeath = isPlaySlowFastAfterDeath();
+    const fastSettling = !afterDeath && isPlaySlowFastSettling();
+    if (afterDeath || fastSettling) playStepHud.dataset.settling = "1";
+    else delete playStepHud.dataset.settling;
+    playStepBadge.textContent = formatPlayPaceLabel(playPace, lang);
+    playStepKeys.textContent = afterDeath
+      ? s.playFastAfterDeathBadge
+      : (fastSettling ? s.playFastSettleBadge : "");
+    return;
+  }
+  playStepHud.hidden = true;
+  delete playStepHud.dataset.mode;
+  delete playStepHud.dataset.armed;
+  delete playStepHud.dataset.settling;
+}
+
+function commitPlayStepFrame(mask, meta = {}) {
+  if (!isPlayStepMode() || handle === null || historyReplay) return;
+  if (matchNeedsModelReload) {
+    matchNeedsModelReload = false;
+    newGame();
+    return;
+  }
+  if (paused) {
+    paused = false;
+    if (matchRecorder) matchRecorder.resume();
+  }
+  previousRenderState = null;
+  const shouldFastSkip = () => frozen
+    || (playFastAfterDeath && isPlayHumanDead())
+    || (playFastSettle && isPlayInSafeSettlement(null, { forStepMode: true }));
+  if (meta.idleEnter && shouldFastSkip()) {
+    // Round is settled (or auto-advancing after death/settlement): Enter walks cleanly
+    // through remaining frames using exact engine ticks to Frame 0 of the next round.
+    let guard = 0;
+    const startRound = currentRound;
+    while (currentRound === startRound && guard++ < 300 && shouldFastSkip()) {
+      tick({ discreteHumanMask: 0 });
+    }
+  } else {
+    tick({ discreteHumanMask: mask });
+  }
+  accumulator = 0;
+  last = performance.now();
+  draw(renderBuffer(), activeTankColors(), null, 1, null);
+  updateScoreboard();
+  syncPlayStepHud();
+  if (matchRecorder?.limitReached) rolloverMatchRecording();
+  syncRecordClock();
+}
+
 function syncOpeningDelayControl() {
   const s = t();
+  const frames = openingDelayFrameCount();
+  const stepMode = isStepPlayPace(playPace);
   openingDelayLabel.textContent = s.openingDelayLabel;
-  openingDelayValue.textContent = s.openingDelayValue(openingDelaySeconds);
+  openingDelayValue.textContent = s.openingDelayValueWithFrames(openingDelaySeconds, frames, openingDelayFixed, stepMode);
   openingDelayInput.value = String(openingDelaySeconds);
   openingDelayInput.setAttribute(
-    "aria-label", `${s.openingDelayLabel}: ${s.openingDelayValue(openingDelaySeconds)}`,
+    "aria-label", `${s.openingDelayLabel}: ${openingDelayValue.textContent}`,
   );
+  if (openingDelayFixedButton) {
+    openingDelayFixedButton.textContent = s.openingDelayFixedLabel(openingDelayFixed);
+    openingDelayFixedButton.setAttribute("aria-pressed", String(openingDelayFixed));
+    openingDelayFixedButton.classList.toggle("active", openingDelayFixed);
+    openingDelayFixedButton.dataset.tipHead = s.openingDelayFixedTipHead;
+    openingDelayFixedButton.dataset.tipBody = s.openingDelayFixedTipBody;
+  }
 }
 
 function renderHelpKeySpec(term, spec) {
@@ -1203,22 +1757,326 @@ function renderHelpKeySpec(term, spec) {
   });
 }
 
+let helpCaptureState = null; // { actionId, mode: 'replace'|'add', code }
+let helpCaptureHandler = null;
+let helpCapturePointer = null;
+let helpCaptureKeyUp = null;
+let helpJustCancelledAt = 0;
+let helpNotice = null;
+let helpEditMode = false;
+
+function cancelHelpKeyCapture({ keepKeyUpSwallow = false } = {}) {
+  if (helpCaptureHandler) {
+    window.removeEventListener("keydown", helpCaptureHandler, true);
+    helpCaptureHandler = null;
+  }
+  if (helpCapturePointer) {
+    window.removeEventListener("pointerdown", helpCapturePointer, true);
+    helpCapturePointer = null;
+  }
+  if (!keepKeyUpSwallow && helpCaptureKeyUp) {
+    window.removeEventListener("keyup", helpCaptureKeyUp, true);
+    helpCaptureKeyUp = null;
+  }
+  helpCaptureState = null;
+}
+
+function beginHelpKeyCapture(actionId, replaceCode = null) {
+  const prev = helpCaptureState;
+  const sameTarget = !!prev
+    && prev.actionId === actionId
+    && ((replaceCode && prev.mode === "replace" && prev.code === replaceCode)
+      || (!replaceCode && prev.mode === "add"));
+  tasUI?.hideEvalPopover?.(true);
+  helpNotice = null;
+  cancelHelpKeyCapture();
+  if (sameTarget) {
+    renderHelpDialog(t());
+    return;
+  }
+  const zh = lang === "zh";
+  helpCaptureState = replaceCode
+    ? { actionId, mode: "replace", code: replaceCode }
+    : { actionId, mode: "add", code: null };
+  renderHelpDialog(t());
+  let swallowUpCode = null;
+  const onKeyUp = (event) => {
+    if (swallowUpCode && event.code === swallowUpCode) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      swallowUpCode = null;
+      window.removeEventListener("keyup", onKeyUp, true);
+      if (helpCaptureKeyUp === onKeyUp) helpCaptureKeyUp = null;
+    }
+  };
+  const onKeyDown = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat) return;
+    if (event.code === "Escape" || event.key === "Escape") {
+      helpNotice = null;
+      cancelHelpKeyCapture();
+      renderHelpDialog(t());
+      return;
+    }
+    if (!isBindableCode(event.code)) {
+      helpNotice = {
+        error: true,
+        text: isReservedNumpadCode(event.code)
+          ? (zh
+            ? `「${codeLabel(event.code, "zh")}」为小键盘一体化固定按键，不能用于改键（请改用主键盘或方向键）`
+            : `${codeLabel(event.code, "en")} is reserved for the all-in-one numpad controls`)
+          : (zh
+            ? "该键不能用作快捷键（修饰键、Tab 与 Esc 为保留键）"
+            : "That key cannot be bound (modifiers, Tab & Esc are reserved)"),
+      };
+      renderHelpDialog(t());
+      return;
+    }
+    const res = replaceCode
+      ? sharedKeymap.replaceCode(actionId, replaceCode, event.code)
+      : sharedKeymap.addCode(actionId, event.code);
+    if (!res.ok) {
+      helpNotice = {
+        error: true,
+        text: res.reason === "duplicate"
+          ? (zh ? "该键已绑定在此操作上，请换一个按键" : "That key is already bound to this action")
+          : (zh ? "无法绑定该键" : "Could not bind that key"),
+      };
+      renderHelpDialog(t());
+      return;
+    }
+    swallowUpCode = event.code;
+    helpCaptureKeyUp = onKeyUp;
+    window.addEventListener("keyup", onKeyUp, true);
+    helpNotice = null;
+    cancelHelpKeyCapture({ keepKeyUpSwallow: true });
+    renderHelpDialog(t());
+  };
+  const onPointerDown = (event) => {
+    const target = event.target;
+    if (target?.closest?.(".tas-key-cap, .tas-key-empty, .tas-key-add, .tas-key-remove, .tas-key-revert, .tas-keys-cancel-btn, #help-edit-toggle, #help-keys-reset, #help-close")) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    helpJustCancelledAt = performance.now();
+    helpNotice = null;
+    cancelHelpKeyCapture();
+    renderHelpDialog(t());
+  };
+  helpCaptureHandler = onKeyDown;
+  helpCapturePointer = onPointerDown;
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("pointerdown", onPointerDown, true);
+}
+
 function renderHelpDialog(s) {
   if (!helpRows || !helpDialog) return;
+  const zh = lang === "zh";
   const title = document.getElementById("help-title");
   if (title) title.textContent = s.helpTitle;
   const close = document.getElementById("help-close");
   if (close) close.setAttribute("aria-label", s.helpClose);
+  const customCount = sharedKeymap.custom?.size ?? 0;
+  const customPill = document.getElementById("help-custom-pill");
+  if (customPill) {
+    customPill.hidden = customCount === 0;
+    customPill.textContent = zh ? `已自定义 ${customCount} 项` : `${customCount} custom`;
+  }
+  const headerEditBtn = document.getElementById("help-edit-toggle");
+  if (headerEditBtn) {
+    headerEditBtn.setAttribute("aria-pressed", String(helpEditMode));
+    headerEditBtn.textContent = helpEditMode ? (zh ? "完成编辑" : "Done editing") : (zh ? "编辑按键" : "Edit keys");
+  }
+  helpRows.dataset.editMode = helpEditMode ? "1" : "0";
+  helpRows.dataset.capturing = helpCaptureState ? "1" : "0";
   helpRows.replaceChildren();
-  for (const [groupTitle, rows] of s.helpGroups ?? []) {
+
+  // Live capture / legend banner inside Watch/Play shortcuts dialog
+  const banner = document.createElement("div");
+  banner.className = "tas-keys-banner";
+  banner.style.gridColumn = "1 / -1";
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "tas-keys-banner-msg";
+  if (helpNotice?.error) {
+    banner.dataset.state = "error";
+    msgSpan.textContent = helpNotice.text;
+    banner.append(msgSpan);
+  } else if (helpCaptureState) {
+    const act = actionName(keyAction(helpCaptureState.actionId), lang);
+    banner.dataset.state = "capturing";
+    msgSpan.textContent = helpCaptureState.mode === "replace"
+      ? (zh ? `正在替换「${act}」的 ${codeLabel(helpCaptureState.code, lang)} — 请直接按下新按键，或点击空白处 / 取消退出`
+        : `Replacing ${codeLabel(helpCaptureState.code, lang)} on “${act}” — press a new key, click blank space, or Cancel`)
+      : (zh ? `正在为「${act}」绑定按键 — 请直接按下新按键，或点击空白处 / 取消退出`
+        : `Binding key for “${act}” — press a new key, click blank space, or Cancel`);
+    banner.append(msgSpan);
+  } else {
+    banner.dataset.state = "idle";
+    msgSpan.textContent = zh
+      ? "点击立体键帽可直接替换，点 × 可移除（含最后一项），与 TAS 编辑器自动同步"
+      : "Click raised keycaps to replace or × to remove (even the last key); synced with TAS editor";
+    const legend = document.createElement("span");
+    legend.className = "tas-keys-legend";
+    legend.setAttribute("aria-hidden", "true");
+    const editTag = document.createElement("i");
+    editTag.className = "tas-legend-edit";
+    editTag.textContent = zh ? "可改" : "Editable";
+    const fixedTag = document.createElement("i");
+    fixedTag.className = "tas-legend-fixed";
+    fixedTag.textContent = zh ? "固定" : "Fixed";
+    legend.append(editTag, fixedTag);
+    banner.append(msgSpan, legend);
+  }
+  if (helpCaptureState) {
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "tas-keys-cancel-btn";
+    cancelBtn.textContent = zh ? "取消 (Esc)" : "Cancel (Esc)";
+    cancelBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      helpNotice = null;
+      cancelHelpKeyCapture();
+      renderHelpDialog(t());
+    });
+    banner.append(cancelBtn);
+  }
+  helpRows.append(banner);
+
+  const matchGroups = [
+    [zh ? "驾驶按键" : "Driving", [
+      ["forward", zh ? "前进（暂停时按下自动开战）" : "Forward (auto-starts when paused)"],
+      ["reverse", zh ? "后退" : "Reverse"],
+      ["left", zh ? "左转" : "Turn left"],
+      ["right", zh ? "右转" : "Turn right"],
+      ["fire", zh ? "开火" : "Fire"],
+    ]],
+    [zh ? "对局与视图" : "Match & view", [
+      ["playback", zh ? "暂停 / 继续" : "Pause / resume"],
+      ["record", zh ? "开始 / 停止录制" : "Start / stop recording"],
+      ["fullscreen", zh ? "全屏 / 退出全屏" : "Fullscreen / exit fullscreen"],
+      [null, zh ? "换一张迷宫" : "New maze", [["R"]]],
+      [null, zh ? "清零比分" : "Reset score", [["C"]]],
+      [null, zh ? "逐帧对战：空操作下一帧（松手步进、无取消/不可反悔）" : "Frame-by-frame play: idle next frame (release to step, no cancel/undo)", [[zh ? "回车" : "Enter"]]],
+      [null, zh ? "逐帧对战：9 宫格方向 / 开火" : "Frame-by-frame play: numpad 9-grid move / fire", [[zh ? "小键盘 1-9" : "Num 1-9"], [zh ? "小键盘 +" : "Num +"]]],
+      [null, zh ? "接管键盘控制" : "Take keyboard control", [[zh ? "点击画面" : "Click arena"]]],
+    ]],
+  ];
+
+  for (const [groupTitle, rows] of matchGroups) {
     const section = document.createElement("section");
     const heading = document.createElement("h3");
     heading.textContent = groupTitle;
     const list = document.createElement("dl");
-    for (const [keys, description] of rows) {
+    for (const [actionId, description, staticKeys] of rows) {
       const row = document.createElement("div");
       const term = document.createElement("dt");
-      renderHelpKeySpec(term, keys);
+      if (actionId) {
+        row.className = "tas-help-row-editable tas-help-editable";
+        const chipsWrap = document.createElement("span");
+        chipsWrap.className = "tas-key-chips";
+        const codes = sharedKeymap.codesFor(actionId);
+        const custom = sharedKeymap.isCustom(actionId);
+        const adding = helpCaptureState?.actionId === actionId && helpCaptureState?.mode === "add";
+        if (codes.length) {
+          codes.forEach((code, idx) => {
+            if (idx > 0) {
+              const sep = document.createElement("span");
+              sep.className = "kbd-sep";
+              sep.setAttribute("aria-hidden", "true");
+              sep.textContent = "/";
+              chipsWrap.append(sep);
+            }
+            const replacing = helpCaptureState?.actionId === actionId && helpCaptureState?.mode === "replace" && helpCaptureState?.code === code;
+            const conflicting = sharedKeymap.isCodeConflicting?.(actionId, code);
+            const chip = document.createElement("span");
+            chip.className = `tas-key-chip${custom ? " is-custom" : ""}${conflicting ? " is-conflict" : ""}${replacing ? " is-capturing" : ""}`;
+            const cap = document.createElement("button");
+            cap.type = "button";
+            cap.className = "tas-key-cap";
+            cap.textContent = replacing ? (zh ? "请按键…" : "Press…") : codeLabel(code, lang);
+            cap.dataset.tipHead = replacing
+              ? (zh ? "等待输入新按键" : "Waiting for new key")
+              : (zh ? `替换按键 ${codeLabel(code, lang)}` : `Replace ${codeLabel(code, lang)}`);
+            cap.dataset.tipBody = replacing
+              ? (zh ? "直接按下目标键即可绑定；按 Esc、点取消或点空白处退出" : "Press any key to bind; Esc, Cancel, or click blank space to exit")
+              : (zh ? "点击此键帽直接替换；悬停或开启「编辑按键」后可点右上 × 删除" : "Click to replace; hover or enable Edit keys to remove via ×");
+            cap.addEventListener("click", (event) => { event.stopPropagation(); beginHelpKeyCapture(actionId, code); });
+            const rem = document.createElement("button");
+            rem.type = "button";
+            rem.className = "tas-key-remove";
+            rem.textContent = "×";
+            rem.setAttribute("aria-label", zh ? `移除 ${codeLabel(code, lang)}` : `Remove ${codeLabel(code, lang)}`);
+            rem.dataset.tipHead = zh ? `移除 ${codeLabel(code, lang)}` : `Remove ${codeLabel(code, lang)}`;
+            rem.dataset.tipBody = codes.length <= 1
+              ? (zh ? "删除最后一个按键，将该功能设为未绑定（随时可点「未绑定」或 ↺ 恢复）" : "Remove the last key to leave this action unbound")
+              : (zh ? "移除该备用按键" : "Remove this alternate key");
+            rem.addEventListener("click", (event) => {
+              event.stopPropagation();
+              helpNotice = null;
+              cancelHelpKeyCapture();
+              tasUI?.hideEvalPopover?.(true);
+              sharedKeymap.removeCode(actionId, code);
+              renderHelpDialog(t());
+            });
+            chip.append(cap, rem);
+            chipsWrap.append(chip);
+          });
+        } else {
+          const emptyBtn = document.createElement("button");
+          emptyBtn.type = "button";
+          emptyBtn.className = `tas-key-empty${adding ? " is-capturing" : ""}`;
+          emptyBtn.textContent = adding ? (zh ? "请按键…" : "Press…") : (zh ? "未绑定" : "Unbound");
+          emptyBtn.dataset.tipHead = adding ? (zh ? "等待输入新按键" : "Waiting for key") : (zh ? "未绑定按键" : "Unbound");
+          emptyBtn.dataset.tipBody = adding
+            ? (zh ? "按下任意键绑定；按 Esc 或点空白处取消" : "Press any key to bind; Esc or click blank space to cancel")
+            : (zh ? "当前无绑定按键，点击立即添加" : "No key bound; click to assign one");
+          emptyBtn.addEventListener("click", (event) => { event.stopPropagation(); beginHelpKeyCapture(actionId, null); });
+          chipsWrap.append(emptyBtn);
+        }
+        const tools = document.createElement("span");
+        tools.className = "tas-key-tools";
+        if (codes.length) {
+          const addBtn = document.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = `tas-key-add${adding ? " is-capturing" : ""}`;
+          addBtn.textContent = adding ? (zh ? "请按键…" : "Press…") : "+";
+          addBtn.dataset.tipHead = adding ? (zh ? "取消添加" : "Cancel adding") : (zh ? "添加备用按键" : "Add alternate key");
+          addBtn.dataset.tipBody = adding
+            ? (zh ? "再次点击、按 Esc 或点空白处取消" : "Click again, press Esc, or click blank space to cancel")
+            : (zh ? "为此操作额外增加一个可触发按键" : "Add another key that triggers this action");
+          addBtn.addEventListener("click", (event) => { event.stopPropagation(); beginHelpKeyCapture(actionId, null); });
+          tools.append(addBtn);
+        }
+        if (custom) {
+          const revBtn = document.createElement("button");
+          revBtn.type = "button";
+          revBtn.className = "tas-key-revert";
+          revBtn.textContent = "↺";
+          revBtn.dataset.tipHead = zh ? "恢复该项默认按键" : "Reset action to default";
+          revBtn.dataset.tipBody = zh ? "撤回此操作的自定义修改" : "Restore shipped default keys for this action";
+          revBtn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            helpNotice = null;
+            cancelHelpKeyCapture();
+            tasUI?.hideEvalPopover?.(true);
+            sharedKeymap.resetAction(actionId);
+            renderHelpDialog(t());
+          });
+          tools.append(revBtn);
+        }
+        chipsWrap.append(tools);
+        term.append(chipsWrap);
+      } else {
+        row.className = "tas-help-row-fixed";
+        renderHelpKeySpec(term, staticKeys);
+        for (const kbd of term.querySelectorAll("kbd.kbd-key")) {
+          kbd.classList.add("kbd-fixed");
+          kbd.dataset.tipHead = zh ? "系统固定快捷键" : "Fixed system shortcut";
+          kbd.dataset.tipBody = zh ? "该内置快捷键暂不支持自定义修改" : "Built-in shortcut (cannot be rebound)";
+        }
+      }
       const detail = document.createElement("dd");
       detail.textContent = description;
       row.append(term, detail);
@@ -1227,7 +2085,70 @@ function renderHelpDialog(s) {
     section.append(heading, list);
     helpRows.append(section);
   }
+
+  const footer = document.createElement("div");
+  footer.className = "tas-keys-footer";
+  const hint = document.createElement("span");
+  hint.className = "tas-keys-footer-hint";
+  hint.textContent = zh
+    ? "立体键帽可点击替换或点 × 移除（含最后一项）；扁平浅色键为系统固定组合"
+    : "Raised keycaps are editable (click to replace or × to remove); flat muted badges are fixed";
+  const resetAll = document.createElement("button");
+  resetAll.id = "help-keys-reset";
+  resetAll.type = "button";
+  resetAll.disabled = !(sharedKeymap.custom?.size > 0);
+  resetAll.textContent = zh ? "恢复全部默认按键" : "Reset all keys";
+  resetAll.addEventListener("click", (event) => {
+    event.stopPropagation();
+    helpNotice = null;
+    cancelHelpKeyCapture();
+    tasUI?.hideEvalPopover?.(true);
+    sharedKeymap.resetAll();
+    renderHelpDialog(t());
+  });
+  footer.append(hint, resetAll);
+  helpRows.append(footer);
 }
+
+document.getElementById("help-edit-toggle")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  helpEditMode = !helpEditMode;
+  helpNotice = null;
+  cancelHelpKeyCapture();
+  tasUI?.hideEvalPopover?.(true);
+  renderHelpDialog(t());
+});
+
+sharedKeymap.onChange(() => {
+  if (helpDialog?.open) renderHelpDialog(t());
+  tasUI?.syncKeymapHints?.();
+});
+helpDialog?.addEventListener("cancel", (event) => {
+  if (helpCaptureState) {
+    event.preventDefault();
+    helpNotice = null;
+    cancelHelpKeyCapture();
+    renderHelpDialog(t());
+  }
+});
+helpDialog?.addEventListener("click", (event) => {
+  if (event.target === helpDialog) {
+    if (helpJustCancelledAt && (performance.now() - helpJustCancelledAt) < 350) return;
+    if (helpCaptureState) {
+      helpNotice = null;
+      cancelHelpKeyCapture();
+      renderHelpDialog(t());
+      return;
+    }
+    helpDialog.close();
+  }
+});
+helpDialog?.addEventListener("close", () => {
+  helpEditMode = false;
+  helpNotice = null;
+  tasUI?.hideEvalPopover?.(true);
+  cancelHelpKeyCapture();
+});
 
 const sha256Bytes = async (bytes) => Array.from(
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -1243,10 +2164,29 @@ async function refreshTasIdentity() {
   if (tasSession) Object.assign(tasSession.identity, tasIdentity);
 }
 
-function collectProjectControllers(project) {
+function collectProjectControllers(project, { activeOnly = false } = {}) {
   const ids = new Set();
+  if (!project) return [];
+  const maps = project.maps ?? [];
+  if (activeOnly && maps.length) {
+    const activeIdx = Math.max(0, Math.min(maps.length - 1, project.activeMapIndex ?? 0));
+    const activeMap = maps[activeIdx];
+    const hasInitialOverride = [0, 1].map((seat) => {
+      const track = activeMap?.generators?.[seat];
+      return Array.isArray(track) && track.some((e) => Array.isArray(e) && e[0] === 0 && e[1]);
+    });
+    for (let seat = 0; seat < 2; seat++) {
+      if (!hasInitialOverride[seat] && project.config?.controllers?.[seat]) {
+        ids.add(project.config.controllers[seat]);
+      }
+      for (const entry of activeMap?.generators?.[seat] ?? []) {
+        if (Array.isArray(entry) && entry[1]) ids.add(entry[1]);
+      }
+    }
+    return [...ids];
+  }
   for (const c of project?.config?.controllers ?? []) ids.add(c);
-  for (const m of project?.maps ?? []) {
+  for (const m of maps) {
     for (const track of m?.generators ?? []) {
       for (const entry of track ?? []) {
         if (Array.isArray(entry) && entry[1]) ids.add(entry[1]);
@@ -1264,18 +2204,25 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
   if (!missing.length) return;
   const zh = lang === "zh";
   const labelList = missing.map(id => CONTROLLER_NAMES[id] ?? id).join(" / ");
+  let loaderHiddenByUser = false;
+  const sendToBackground = () => {
+    loaderHiddenByUser = true;
+    hideStageLoader();
+  };
   const handleProgress = (info) => {
     // Publish to the model library and the toolbar pill regardless of how this
     // particular caller chose to present the load.
     if (info?.id) setModelProgress(info.id, info);
     onProgress?.(info);
-    if (showLoader) {
+    if (showLoader && !loaderHiddenByUser) {
       const formatted = formatModelProgress(info);
       showStageLoader({
         title: zh ? `正在载入 ${labelList}` : `Loading ${labelList}`,
         detail: formatted.detail,
-        hint: zh ? "大型模型仅首次使用时按需加载，之后直接驻留内存。" : "Large models load on demand once and stay ready in memory.",
+        hint: zh ? "可点下方「后台加载」先操作其他模型，进度可在模型库与顶部查看。" : "Click “Background” to keep working while this loads; progress shows in the top bar & Model Library.",
         progress: formatted.progress,
+        projectsLabel: zh ? "后台加载" : "Background",
+        onProjects: sendToBackground,
       });
     }
   };
@@ -1283,8 +2230,10 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
     showStageLoader({
       title: zh ? `正在载入 ${labelList}` : `Loading ${labelList}`,
       detail: zh ? "正在连接本地资源…" : "Fetching model assets…",
-      hint: zh ? "大型模型仅首次使用时按需加载，之后直接驻留内存。" : "Large models load on demand once and stay ready in memory.",
+      hint: zh ? "可点下方「后台加载」先操作其他模型，进度可在模型库与顶部查看。" : "Click “Background” to keep working while this loads; progress shows in the top bar & Model Library.",
       progress: null,
+      projectsLabel: zh ? "后台加载" : "Background",
+      onProjects: sendToBackground,
     });
   }
   for (const id of missing) {
@@ -1292,6 +2241,7 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
     modelLoadingIds.add(id);
   }
   refreshOpenModelDialog();
+  syncModelLoadPill();
   try {
     await Promise.all(missing.map(id => ensurePolicyLoaded(policies, id, { onProgress: handleProgress, signal })));
     if (!signal?.aborted) await refreshTasIdentity();
@@ -1306,7 +2256,7 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
         modelLoadingCounts.set(id, next);
       }
     }
-    if (showLoader) hideStageLoader();
+    if (showLoader && !loaderHiddenByUser) hideStageLoader();
     refreshOpenModelDialog();
     syncModelLoadPill();
   }
@@ -1331,7 +2281,8 @@ function preloadControllersInBackground(ids) {
 }
 
 async function ensureProjectControllersReady(project, options = {}) {
-  await ensureControllersReady(collectProjectControllers(project), options);
+  const { activeOnly = false, ...rest } = options;
+  await ensureControllersReady(collectProjectControllers(project, { activeOnly }), rest);
 }
 
 function refreshWatchPickers() {
@@ -1425,17 +2376,18 @@ function updateCardProgress(row, id) {
   }
 }
 
-/** Repaint progress for the cards currently in the open dialog. */
+/** Repaint progress for ALL loading cards (both imported & built-in) in the open dialog. */
 function refreshModelProgressBars() {
-  const list = modelDialog?.querySelector?.('#model-list');
-  if (!list) return;
-  for (const row of list.querySelectorAll?.('[data-model-progress]') ?? []) {
+  if (!modelDialog?.open) return;
+  for (const row of modelDialog.querySelectorAll?.('[data-model-progress]') ?? []) {
     updateCardProgress(row, row.dataset.modelCard);
   }
 }
 function syncModelLoadPill() {
   if (!modelLoadPill) return;
   const loading = AI_CONTROLLERS.filter((spec) => isModelLoading(spec));
+  const libBtn = typeof document !== "undefined" ? document.getElementById("model-library") : null;
+  if (libBtn?.dataset) libBtn.dataset.loading = loading.length ? "1" : "0";
   if (!loading.length) {
     if (!modelLoadPill.hidden) modelLoadPill.hidden = true;
     return;
@@ -1452,7 +2404,13 @@ function syncModelLoadPill() {
     ? (loading.length === 1 ? `后台加载 ${loading[0].name}` : `后台加载 ${loading.length} 个模型`)
     : (loading.length === 1 ? `Loading ${loading[0].name}` : `Loading ${loading.length} models`);
   if (modelLoadPillText && modelLoadPillText.textContent !== text) modelLoadPillText.textContent = text;
-  modelLoadPill.title = zh ? "模型在后台加载，可继续编辑时间线" : "Models load in the background; keep editing the timeline";
+  modelLoadPill.removeAttribute?.("title");
+  if (modelLoadPill.dataset) {
+    modelLoadPill.dataset.tipHead = zh ? "模型后台加载中" : "Models loading in background";
+    modelLoadPill.dataset.tipBody = zh
+      ? "点击打开模型库查看详细进度；期间可继续编辑时间线或选用其他模型"
+      : "Click to open Model Library for detailed progress; keep editing or using other models meanwhile";
+  }
 }
 
 function loadAutoLoadModels() {
@@ -1646,6 +2604,9 @@ async function unloadModelRuntime(spec) {
     }
     if (intentStatefulRuntime.slots[seat] && removedSet.has(intentStatefulRuntime.slots[seat].controller)) {
       intentStatefulRuntime.clearSeat(seat);
+    }
+    if (primeStatefulRuntime.slots[seat] && removedSet.has(primeStatefulRuntime.slots[seat].controller)) {
+      primeStatefulRuntime.clearSeat(seat);
     }
   }
   if (removedSet.has("fable")) {
@@ -1899,7 +2860,7 @@ function buildModelDialog() {
     const tab = event.target.closest("[data-model-tab]")?.dataset.modelTab;
     if (!tab || tab === modelDialogTab) return;
     modelDialogTab = tab;
-    renderModelDialog();
+    applyModelDialogTab(modelDialog);
   });
   modelDialog.querySelector("#model-files").addEventListener("change", (event) => {
     const count = event.target.files?.length ?? 0;
@@ -1943,6 +2904,34 @@ function buildModelDialog() {
     if (event.target === modelDialog) modelDialog.close();
   });
   return modelDialog;
+}
+
+/** Switch active Model Library tab without rebuilding cards (zero flash). */
+function applyModelDialogTab(dialog) {
+  if (!dialog) return;
+  for (const btn of dialog.querySelectorAll("[data-model-tab]")) {
+    const active = btn.dataset.modelTab === modelDialogTab;
+    btn.setAttribute("aria-selected", String(active));
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  const importedSection = dialog.querySelector("#model-imported-section");
+  const builtinSection = dialog.querySelector("#model-builtin-section");
+  const showImported = modelDialogTab === "imported" || (modelDialogTab === "all" && importedModels.length > 0);
+  const showBuiltin = modelDialogTab === "all" || modelDialogTab === "builtin";
+  if (importedSection) importedSection.hidden = !showImported;
+  if (builtinSection) builtinSection.hidden = !showBuiltin;
+  const list = dialog.querySelector("#model-list");
+  if (list && !importedModels.length) {
+    const hasEmpty = !!list.querySelector(".model-empty");
+    if (modelDialogTab === "imported" && !hasEmpty) {
+      const empty = document.createElement("li");
+      empty.className = "model-empty";
+      empty.textContent = t().modelEmpty;
+      list.replaceChildren(empty);
+    } else if (modelDialogTab !== "imported" && hasEmpty) {
+      list.replaceChildren();
+    }
+  }
 }
 
 function renderModelDialog() {
@@ -1989,16 +2978,8 @@ function renderModelDialog() {
   for (const btn of dialog.querySelectorAll("[data-model-tab]")) {
     const key = btn.dataset.modelTab;
     btn.textContent = tabLabels[key];
-    btn.setAttribute("aria-selected", String(key === modelDialogTab));
-    btn.setAttribute("aria-pressed", String(key === modelDialogTab));
   }
-
-  const importedSection = dialog.querySelector("#model-imported-section");
-  const builtinSection = dialog.querySelector("#model-builtin-section");
-  const showImported = modelDialogTab === "imported" || (modelDialogTab === "all" && importedModels.length > 0);
-  const showBuiltin = modelDialogTab === "all" || modelDialogTab === "builtin";
-  importedSection.hidden = !showImported;
-  builtinSection.hidden = !showBuiltin;
+  applyModelDialogTab(dialog);
 
   dialog.querySelector("#model-imported-title").textContent = `${s.modelImportedTitle} (${importedModels.length})`;
   dialog.querySelector("#model-builtin-title").textContent = `${s.modelBuiltinTitle} (${builtinsData.length})`;
@@ -2191,6 +3172,7 @@ function applyLanguage() {
   rerollButton.textContent = s.reroll;
   resetScoreButton.textContent = s.resetScore;
   syncInstantTurnButton();
+  syncPlaySpeedControl();
   syncForwardAlignmentControl();
   syncReactionDelayControl();
   syncOpeningDelayControl();
@@ -2204,6 +3186,8 @@ function applyLanguage() {
   syncSoundButton();
   updateScoreboard();
   updateWatchEvalCard(true);
+  syncThemeToggleLabels();
+  syncPaletteDialog();
   tasUI?.setLanguage(lang);
 }
 
@@ -2233,8 +3217,10 @@ let tasProjectWrite = Promise.resolve();
 let tasSaveGeneration = 0;
 let tasSavedGeneration = 0;
 const tasProjectKey = 'killfield-tas-active-project-v1';
-const autoRecordKey = 'killfield-watch-play-auto-record-v1';
+const autoRecordKey = 'killfield-auto-record-v2';
+const historyCleanupKey = 'killfield-history-cleanup-v1';
 
+let compiledTasModule = null;
 let currentSeed = 0;
 let matchRecorder = null;
 let recordStartManual = false;
@@ -2242,8 +3228,40 @@ let recordClockSecond = -1;
 let recordNoticeState = null;
 let pendingTasProjectId = null;
 let tasStartupLoading = false;
-let autoRecord = false;
-try { autoRecord = localStorage.getItem(autoRecordKey) === '1'; } catch { /* Default off. */ }
+let autoRecord = true;
+try {
+  const savedAuto = localStorage.getItem(autoRecordKey);
+  autoRecord = savedAuto === null ? true : savedAuto !== '0';
+} catch { /* Default ON for continuous auto-recording. */ }
+
+function loadHistoryCleanupPrefs() {
+  const fallback = { enabled: false, rule: 'count:50' };
+  try {
+    const raw = JSON.parse(localStorage.getItem(historyCleanupKey) ?? 'null');
+    if (!raw || typeof raw !== 'object') return fallback;
+    const validRules = new Set(['count:20', 'count:50', 'count:100', 'days:7', 'days:30']);
+    return {
+      enabled: raw.enabled === true,
+      rule: validRules.has(raw.rule) ? raw.rule : 'count:50',
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+let historyCleanupPrefs = loadHistoryCleanupPrefs();
+function saveHistoryCleanupPrefs() {
+  try { localStorage.setItem(historyCleanupKey, JSON.stringify(historyCleanupPrefs)); } catch {}
+}
+
+let historyDrawerOpen = false;
+let historyFilter = 'all';
+let historySearchQuery = '';
+let historyRecordsCache = [];
+let historyStorageMode = 'browser';
+let historyReplay = null;
+let historyReplayLoadSeq = 0;
+const HISTORY_REPLAY_SPEEDS = [0.5, 1, 2];
 
 function rememberTasProject(id) {
   try { localStorage.setItem(tasProjectKey, id ?? ''); } catch { /* Local project listing is still available. */ }
@@ -2371,6 +3389,7 @@ async function loadTasProject(id, options = {}) {
     const hasCache = !!(actionCache?.maps?.some?.(m => m && m.frames > 0));
 
     await ensureProjectControllersReady(project, {
+      activeOnly: true,
       signal,
       onProgress: (info) => {
         if (signal.aborted) return;
@@ -2601,9 +3620,14 @@ async function initializeTasProject() {
 
 function persistTasDraft(reason, options = {}) {
   if (!tasSession) return Promise.resolve(null);
+  const current = currentTasProject();
   // exportProject happens now, before an asynchronous write or later edit.
   return tasDrafts.save(tasSession.exportProject(), reason, {
-    ...options, actionCache: tasSession.exportActionCache(),
+    label: current.title,
+    projectId: current.id || '',
+    controllers: tasSession.config?.controllers?.slice() ?? null,
+    ...options,
+    actionCache: tasSession.exportActionCache(),
   });
 }
 
@@ -2619,11 +3643,23 @@ function recordingTitle(meta) {
     ? t().nameYou : (CONTROLLER_NAMES[meta.controllers[1]] ?? meta.controllers[1]);
   const now = new Date();
   const pad = value => String(value).padStart(2, '0');
-  // The date folder already separates days; the project name keeps both
-  // opponents and the exact local creation time.
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} `
     + `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   return `${left} vs ${right} · ${stamp}`;
+}
+
+function buildMatchRecordMeta(recorder) {
+  const score = [0, 0];
+  for (const w of recorder.winners ?? []) {
+    if (w === 0 || w === 1) score[w] += 1;
+  }
+  return {
+    mode: recorder.meta?.mode ?? 'watch',
+    controllers: recorder.config?.controllers?.slice() ?? [],
+    roles: recorder.config?.roles?.slice() ?? ['red', 'black'],
+    score,
+    startedAt: new Date(recorder.startedAt || Date.now()).toISOString(),
+  };
 }
 
 function startMatchRecording(manual = false) {
@@ -2637,8 +3673,6 @@ function startMatchRecording(manual = false) {
     identity: tasIdentity,
     config: {
       seed: currentSeed, controllers,
-      // Play draws the human red and the opponent black; Watch keeps seat 0 red.
-      // Persist the on-screen pairing so TAS opens with the same colours.
       roles: [0, 1].map(seat => roleForSeat(seat)),
     },
     meta: play
@@ -2650,9 +3684,63 @@ function startMatchRecording(manual = false) {
       : { mode: 'watch', controllers },
   });
   matchRecorder.manual = manual;
+  matchRecorder.recordId = null;
+  matchRecorder.recordTitle = recordingTitle(matchRecorder.meta);
+  matchRecorder.lastCheckpointFrames = 0;
+  matchRecorder.saveQueue = Promise.resolve();
   if (paused) matchRecorder.pause();
   recordClockSecond = -1;
   syncRecordControls();
+}
+
+function parseCleanupRule(rule = historyCleanupPrefs.rule) {
+  const [kind, rawNum] = String(rule || 'count:50').split(':');
+  const n = Math.max(1, parseInt(rawNum, 10) || 50);
+  return kind === 'days' ? { maxCount: 0, maxDays: n } : { maxCount: n, maxDays: 0 };
+}
+
+async function runHistoryCleanup({ manual = false } = {}) {
+  if (!tasProjects) return { deleted: 0 };
+  if (!manual && !historyCleanupPrefs.enabled) return { deleted: 0 };
+  const opts = parseCleanupRule();
+  const keepIds = [];
+  if (matchRecorder?.recordId) keepIds.push(matchRecorder.recordId);
+  if (historyReplay?.id) keepIds.push(historyReplay.id);
+  if (tasProject?.id) keepIds.push(tasProject.id);
+  try {
+    const res = await tasProjects.cleanupHistory({ ...opts, keepIds });
+    if (res?.deleted > 0 && historyDrawerOpen) void refreshMatchHistoryDrawer();
+    return res ?? { deleted: 0 };
+  } catch (error) {
+    console.warn('History cleanup failed', error);
+    return { deleted: 0, error: error?.message ?? String(error) };
+  }
+}
+
+function checkpointMatchRecording({ refreshDrawer = false } = {}) {
+  const recorder = matchRecorder;
+  if (!recorder || !recorder.active || !tasProjects) return Promise.resolve(null);
+  const frames = recorder.frameCount;
+  if (frames <= 0 || frames === recorder.lastCheckpointFrames) return Promise.resolve(null);
+  const project = recorder.snapshot();
+  if (!project) return Promise.resolve(null);
+  recorder.lastCheckpointFrames = frames;
+  const title = (recorder.recordTitle || recordingTitle(recorder.meta)).slice(0, 120);
+  const matchMeta = buildMatchRecordMeta(recorder);
+  const run = recorder.saveQueue.catch(() => {}).then(async () => {
+    const saved = await tasProjects.save({
+      ...(recorder.recordId ? { id: recorder.recordId } : {}),
+      title,
+      project,
+      source: 'match',
+      matchMeta,
+    });
+    if (saved?.id) recorder.recordId = saved.id;
+    if (refreshDrawer && historyDrawerOpen) void refreshMatchHistoryDrawer();
+    return saved;
+  });
+  recorder.saveQueue = run;
+  return run;
 }
 
 function finalizeMatchRecording({ reason = 'switch' } = {}) {
@@ -2662,24 +3750,44 @@ function finalizeMatchRecording({ reason = 'switch' } = {}) {
   const project = recorder.finish();
   syncRecordControls();
   if (!project) return null;
+  const title = (recorder.recordTitle || recordingTitle(recorder.meta)).slice(0, 120);
+  const matchMeta = buildMatchRecordMeta(recorder);
   const record = {
+    id: recorder.recordId || null,
     project, meta: recorder.meta, winners: recorder.winners.slice(),
-    title: recordingTitle(recorder.meta),
+    title, matchMeta,
   };
-  // Every outcome is saved automatically; the notice next to the button is the
-  // only place to act on it, and the next recording removes it.
-  if (reason !== 'pagehide') {
+  const showNotice = !!recorder.manual && reason !== 'pagehide';
+  if (showNotice) {
     recordNoticeState = { record, saved: false, error: null };
     renderRecordNotice();
   }
-  saveRecording(record).then(
+  if (reason === 'pagehide' && record.id && tasProjects) {
+    tasProjects.saveBeforeUnload({ id: record.id, title, project });
+  }
+  const pending = (recorder.saveQueue ?? Promise.resolve()).catch(() => {}).then(() =>
+    saveRecording(record),
+  );
+  pending.then(
     () => {
-      if (recordNoticeState?.record !== record) return;
+      if (historyCleanupPrefs.enabled && reason !== 'pagehide') {
+        void runHistoryCleanup();
+      }
+      if (historyDrawerOpen && reason !== 'pagehide') {
+        void refreshMatchHistoryDrawer();
+      }
+      if (!showNotice || recordNoticeState?.record !== record) return;
       recordNoticeState.saved = true;
       renderRecordNotice();
     },
     (error) => {
       console.error('Match recording save failed', error);
+      if (reason === 'pagehide') return;
+      if (!showNotice) {
+        recordNoticeState = { record, saved: false, error: t().recordSaveFailed(error.message ?? String(error)) };
+        renderRecordNotice();
+        return;
+      }
       if (recordNoticeState?.record !== record) return;
       recordNoticeState.error = t().recordSaveFailed(error.message ?? String(error));
       renderRecordNotice();
@@ -2688,17 +3796,77 @@ function finalizeMatchRecording({ reason = 'switch' } = {}) {
   return record;
 }
 
+function rolloverMatchRecording() {
+  const wasManual = !!matchRecorder?.manual;
+  finalizeMatchRecording({ reason: 'limit' });
+  if (mode !== 'tas' && (autoRecord || wasManual)) {
+    startMatchRecording(wasManual);
+  }
+}
+
 async function saveRecording(record) {
   const name = (record.title || 'Killfield').slice(0, 120);
   const saved = record.id
-    ? await tasProjects.save({ id: record.id, title: name, project: record.project })
-    : await tasProjects.save({ title: name, project: record.project });
+    ? await tasProjects.save({ id: record.id, title: name, project: record.project, source: 'match', matchMeta: record.matchMeta })
+    : await tasProjects.save({ title: name, project: record.project, source: 'match', matchMeta: record.matchMeta });
   record.id = saved.id;
   record.title = name;
   return saved;
 }
 
+const RECORD_NOTICE_AUTOCLOSE_MS = 7000;
+let recordNoticeTimer = 0;
+let recordNoticeRemaining = RECORD_NOTICE_AUTOCLOSE_MS;
+let recordNoticeStartedAt = 0;
+let recordNoticePaused = false;
+
+function clearRecordNoticeTimer() {
+  if (recordNoticeTimer) {
+    clearTimeout(recordNoticeTimer);
+    recordNoticeTimer = 0;
+  }
+  recordNoticeStartedAt = 0;
+  recordNoticePaused = false;
+  if (recordNotice?.dataset) delete recordNotice.dataset.autoclose;
+}
+
+function scheduleRecordNoticeAutoClose(delayMs = RECORD_NOTICE_AUTOCLOSE_MS) {
+  clearRecordNoticeTimer();
+  if (!recordNoticeState?.saved || recordNoticeState?.error || mode === 'tas') return;
+  recordNoticeRemaining = Math.max(800, delayMs);
+  recordNoticeStartedAt = Date.now();
+  if (recordNotice?.dataset) {
+    delete recordNotice.dataset.autoclose;
+    void recordNotice.offsetWidth;
+    recordNotice.dataset.autoclose = "1";
+  }
+  recordNoticeTimer = setTimeout(() => {
+    recordNoticeTimer = 0;
+    hideRecordNotice();
+  }, recordNoticeRemaining);
+}
+
+function pauseRecordNoticeAutoClose() {
+  if (!recordNoticeTimer || recordNoticePaused) return;
+  clearTimeout(recordNoticeTimer);
+  recordNoticeTimer = 0;
+  recordNoticePaused = true;
+  const elapsed = Date.now() - recordNoticeStartedAt;
+  recordNoticeRemaining = Math.max(800, recordNoticeRemaining - elapsed);
+}
+
+function resumeRecordNoticeAutoClose() {
+  if (!recordNoticePaused || !recordNoticeState?.saved || recordNoticeState?.error || mode === 'tas') return;
+  recordNoticePaused = false;
+  recordNoticeStartedAt = Date.now();
+  recordNoticeTimer = setTimeout(() => {
+    recordNoticeTimer = 0;
+    hideRecordNotice();
+  }, recordNoticeRemaining);
+}
+
 function hideRecordNotice() {
+  clearRecordNoticeTimer();
   recordNoticeState = null;
   renderRecordNotice();
 }
@@ -2706,18 +3874,27 @@ function hideRecordNotice() {
 function renderRecordNotice() {
   const s = t();
   const state = recordNoticeState;
-  recordNotice.hidden = !state || mode === 'tas';
-  if (!state) return;
+  const shouldShow = !!state && mode !== 'tas';
+  recordNotice.hidden = !shouldShow;
+  if (!shouldShow) {
+    clearRecordNoticeTimer();
+    return;
+  }
+  const zh = lang === "zh";
+  if (recordNoticeClose) recordNoticeClose.setAttribute("aria-label", zh ? "关闭提示" : "Close notice");
   if (state.error) {
     recordNoticeText.textContent = state.error;
     recordNoticeText.classList.add('error');
+    clearRecordNoticeTimer();
   } else if (state.saved) {
     const frames = state.record.project.maps.reduce((total, map) => total + map.inputs.length, 0);
     recordNoticeText.textContent = `${s.recordSavedAuto} · ${frames} ${s.framesUnit}`;
     recordNoticeText.classList.remove('error');
+    if (!recordNoticeTimer && !recordNoticePaused) scheduleRecordNoticeAutoClose();
   } else {
     recordNoticeText.textContent = s.recordSaving;
     recordNoticeText.classList.remove('error');
+    clearRecordNoticeTimer();
   }
   recordNoticeOpen.textContent = s.recordOpen;
   recordNoticeDelete.textContent = s.recordDelete;
@@ -2741,6 +3918,8 @@ async function deleteRecordNotice() {
 function openRecordInTas(id) {
   if (!id) return;
   hideRecordNotice();
+  if (historyReplay) stopHistoryReplay({ restoreLive: false });
+  if (historyDrawerOpen) setHistoryDrawerOpen(false);
   pendingTasProjectId = id;
   setMode('tas');
 }
@@ -2749,12 +3928,24 @@ function syncRecordControls() {
   const s = t();
   const inTas = mode === 'tas';
   const v7Match = !inTas && v7Seats.length > 0;
-  recordButton.hidden = inTas || v7Match;
-  autoRecordField.hidden = inTas || v7Match;
-  autoRecordInput.checked = autoRecord;
-  autoRecordLabel.textContent = s.autoRecord;
-  autoRecordField.title = s.autoRecordHint;
   const recording = !!matchRecorder;
+  if (matchHistoryToggle) {
+    matchHistoryToggle.hidden = inTas;
+    matchHistoryToggle.setAttribute('aria-expanded', String(historyDrawerOpen));
+    matchHistoryToggle.classList.toggle('is-open', historyDrawerOpen);
+    matchHistoryToggle.classList.toggle('is-recording', recording && autoRecord && !v7Match);
+    matchHistoryToggle.classList.toggle('is-paused', recording && paused);
+    matchHistoryToggle.dataset.tipHead = s.matchHistoryTipHead;
+    matchHistoryToggle.dataset.tipBody = s.matchHistoryTipBody;
+  }
+  if (matchHistoryLabel) matchHistoryLabel.textContent = s.matchHistory;
+  if (matchHistoryDot) {
+    matchHistoryDot.hidden = !autoRecord || v7Match;
+  }
+  // Only show the manual Record button when the user has explicitly turned OFF
+  // continuous auto-recording inside Match History (or if a manual capture is active).
+  const showManualRecord = !inTas && !v7Match && (!autoRecord || !!matchRecorder?.manual);
+  recordButton.hidden = !showManualRecord;
   recordButton.classList.toggle('recording', recording);
   recordButton.classList.toggle('paused', recording && paused);
   if (recording) {
@@ -2768,6 +3959,7 @@ function syncRecordControls() {
     recordButton.title = s.recordHint;
     recordButton.setAttribute('aria-label', s.recordHint);
   }
+  syncHistoryDrawerChrome();
   renderRecordNotice();
 }
 
@@ -2781,18 +3973,575 @@ function syncRecordClock() {
 
 function toggleMatchRecording() {
   if (mode === 'tas') return;
+  if (autoRecord && !matchRecorder?.manual) {
+    // In continuous auto-record mode, J opens/toggles Match History rather than creating a conflicting manual button.
+    setHistoryDrawerOpen(!historyDrawerOpen);
+    return;
+  }
   if (matchRecorder) {
     finalizeMatchRecording({ reason: 'stop' });
     return;
   }
-  // Auto-pause on recording start so AI never acts before the user is ready.
-  // In Play mode, pressing any move/fire key immediately unpauses and executes;
-  // in Watch mode, press G or Play when ready.
   recordStartManual = true;
   paused = true;
   syncPauseButton();
   updateScoreboard();
   newGame();
+}
+
+// ------------------------------------ Match History Floating Drawer & In-Place Left Replay
+
+function formatHistoryTime(iso) {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return lang === 'zh' ? `今天 ${hm}` : `Today ${hm}`;
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate()) {
+    return lang === 'zh' ? `昨天 ${hm}` : `Yesterday ${hm}`;
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+
+function setHistoryDrawerStatus(msg, isError = false) {
+  const el = document.getElementById('history-drawer-status');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.classList.toggle('error', !!isError);
+}
+
+function syncHistoryDrawerChrome() {
+  if (!matchHistoryDrawer) return;
+  const zh = lang === 'zh';
+  const titleEl = document.getElementById('history-drawer-title');
+  if (titleEl) titleEl.textContent = zh ? '对战历史' : 'Match History';
+  const liveBadge = document.getElementById('history-drawer-live-badge');
+  if (liveBadge) {
+    liveBadge.hidden = false;
+    liveBadge.dataset.mode = autoRecord ? 'auto' : 'manual';
+    liveBadge.textContent = autoRecord
+      ? (zh ? '自动录制中' : 'Auto-rec')
+      : (zh ? '手动模式' : 'Manual');
+  }
+  const settingsBtn = document.getElementById('history-drawer-settings-btn');
+  if (settingsBtn) {
+    settingsBtn.textContent = zh ? '设置' : 'Settings';
+    settingsBtn.setAttribute('aria-label', zh ? '自动录制与清理设置' : 'Auto-record & cleanup settings');
+  }
+  const closeBtn = document.getElementById('history-drawer-close');
+  if (closeBtn) closeBtn.setAttribute('aria-label', zh ? '关闭对战历史' : 'Close match history');
+  const autoTitle = document.getElementById('history-auto-record-title');
+  const autoDesc = document.getElementById('history-auto-record-desc');
+  const autoBox = document.getElementById('history-auto-record');
+  if (autoTitle) autoTitle.textContent = zh ? '持续自动录制' : 'Continuous auto-recording';
+  if (autoDesc) autoDesc.textContent = zh
+    ? '开启时自动记录每场对局并分文件保存；关闭后顶栏将显示手动「录制」按钮'
+    : 'Automatically records and splits every match; turn off to reveal manual Record button';
+  if (autoBox) autoBox.checked = autoRecord;
+
+  const cleanTitle = document.getElementById('history-cleanup-title');
+  const cleanDesc = document.getElementById('history-cleanup-desc');
+  const cleanBox = document.getElementById('history-cleanup-enabled');
+  const cleanOpts = document.getElementById('history-cleanup-options');
+  const cleanRule = document.getElementById('history-cleanup-rule');
+  const cleanNow = document.getElementById('history-cleanup-now');
+  if (cleanTitle) cleanTitle.textContent = zh ? '自动清理旧历史' : 'Auto-clean old history';
+  if (cleanDesc) cleanDesc.textContent = zh
+    ? '默认关闭；开启后仅清理未收藏的历史记录'
+    : 'Off by default; starred records are always preserved';
+  if (cleanBox) cleanBox.checked = !!historyCleanupPrefs.enabled;
+  if (cleanOpts) cleanOpts.hidden = !historyCleanupPrefs.enabled;
+  if (cleanRule) {
+    cleanRule.value = historyCleanupPrefs.rule;
+    const labels = zh
+      ? { 'count:20': '保留最近 20 条', 'count:50': '保留最近 50 条', 'count:100': '保留最近 100 条', 'days:7': '保留最近 7 天', 'days:30': '保留最近 30 天' }
+      : { 'count:20': 'Keep latest 20', 'count:50': 'Keep latest 50', 'count:100': 'Keep latest 100', 'days:7': 'Keep last 7 days', 'days:30': 'Keep last 30 days' };
+    for (const opt of cleanRule.options) {
+      if (labels[opt.value]) opt.textContent = labels[opt.value];
+    }
+  }
+  if (cleanNow) cleanNow.textContent = zh ? '立即清理' : 'Clean now';
+
+  const searchEl = document.getElementById('history-drawer-search');
+  if (searchEl) searchEl.placeholder = zh ? '搜索对手或日期…' : 'Search opponent or date…';
+  const openFolderBtn = document.getElementById('history-open-folder');
+  if (openFolderBtn) {
+    openFolderBtn.hidden = historyStorageMode !== 'disk';
+    openFolderBtn.textContent = zh ? '打开文件夹' : 'Open folder';
+  }
+  const openLibBtn = document.getElementById('history-open-tas-library');
+  if (openLibBtn) openLibBtn.textContent = zh ? '打开 TAS 工程管理' : 'Open TAS Projects';
+  syncHistoryReplayBarLabels();
+}
+
+function setHistoryDrawerOpen(open) {
+  const next = !!open && mode !== 'tas';
+  if (historyDrawerOpen === next) {
+    if (next) void refreshMatchHistoryDrawer();
+    return;
+  }
+  historyDrawerOpen = next;
+  document.body.classList.toggle('history-drawer-open', next);
+  if (matchHistoryDrawer) {
+    matchHistoryDrawer.classList.toggle('is-open', next);
+    matchHistoryDrawer.setAttribute('aria-hidden', String(!next));
+  }
+  if (matchHistoryToggle) {
+    matchHistoryToggle.setAttribute('aria-expanded', String(next));
+    matchHistoryToggle.classList.toggle('is-open', next);
+  }
+  if (next) {
+    syncHistoryDrawerChrome();
+    // Flush the live match's latest frames so the current session is immediately browsable!
+    const flush = checkpointMatchRecording();
+    Promise.resolve(flush).finally(() => { void refreshMatchHistoryDrawer(); });
+  }
+  renderer.sizeDirty = true;
+}
+
+function setAutoRecordEnabled(next) {
+  autoRecord = !!next;
+  try { localStorage.setItem(autoRecordKey, autoRecord ? '1' : '0'); } catch {}
+  syncRecordControls();
+  if (!autoRecord && matchRecorder && !matchRecorder.manual) {
+    finalizeMatchRecording({ reason: 'auto-off' });
+  } else if (autoRecord && mode !== 'tas' && !matchRecorder && !historyReplay) {
+    recordStartManual = false;
+    newGame();
+  }
+}
+
+async function refreshMatchHistoryDrawer() {
+  if (!tasProjects || !matchHistoryDrawer) return;
+  try {
+    const info = await tasProjects.list();
+    historyStorageMode = info?.mode || 'browser';
+    const all = (info?.projects ?? []).filter(row => !row.archived);
+    // Show match-recorded items (plus legacy Watch/Play recordings whose title matches "vs")
+    historyRecordsCache = all.filter(row => row.source === 'match' || (row.folder && row.folder.startsWith('match-history')));
+    syncHistoryDrawerChrome();
+    renderMatchHistoryList();
+  } catch (error) {
+    setHistoryDrawerStatus(error?.message ?? String(error), true);
+  }
+}
+
+function renderMatchHistoryList() {
+  const host = document.getElementById('history-drawer-list');
+  const filterTabs = document.getElementById('history-drawer-filters');
+  if (!host) return;
+  const zh = lang === 'zh';
+  const items = historyRecordsCache;
+  const playItems = items.filter(r => r.matchMeta?.mode === 'play');
+  const watchItems = items.filter(r => r.matchMeta?.mode !== 'play');
+  const favItems = items.filter(r => !!r.favorite);
+  if (filterTabs) {
+    const counts = { all: items.length, play: playItems.length, watch: watchItems.length, favorites: favItems.length };
+    const labels = {
+      all: zh ? `全部 (${counts.all})` : `All (${counts.all})`,
+      play: zh ? `对战 (${counts.play})` : `Play (${counts.play})`,
+      watch: zh ? `观战 (${counts.watch})` : `Watch (${counts.watch})`,
+      favorites: zh ? `收藏 (${counts.favorites})` : `Starred (${counts.favorites})`,
+    };
+    for (const btn of filterTabs.querySelectorAll('[data-history-filter]')) {
+      const k = btn.dataset.historyFilter;
+      btn.textContent = labels[k] ?? k;
+      btn.setAttribute('aria-selected', String(historyFilter === k));
+    }
+  }
+  const q = historySearchQuery.trim().toLowerCase();
+  const base = historyFilter === 'play' ? playItems
+    : historyFilter === 'watch' ? watchItems
+    : historyFilter === 'favorites' ? favItems
+    : items;
+  const visible = (q ? base.filter(r => (r.title || '').toLowerCase().includes(q)) : base)
+    .slice()
+    .sort((a, b) => {
+      if (historyFilter === 'all' && !!a.favorite !== !!b.favorite) return a.favorite ? -1 : 1;
+      return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+    });
+
+  if (!visible.length) {
+    host.innerHTML = `<div class="history-empty">${
+      q
+        ? (zh ? '没有匹配的对战历史' : 'No matching history records')
+        : historyFilter === 'favorites'
+          ? (zh ? '暂无收藏记录，点击星标 ★ 即可收藏（收藏不会被自动清理）' : 'No starred matches yet (starred items are protected from auto-cleanup)')
+          : (zh ? '暂无对战历史。开始观看或对战后会自动记录并分文件保存。' : 'No match history yet. Matches are recorded and split automatically.')
+    }</div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const item of visible) {
+    const isPlaying = historyReplay?.id === item.id;
+    const isLive = matchRecorder?.recordId === item.id;
+    const isPlayMode = item.matchMeta?.mode === 'play';
+    const card = document.createElement('div');
+    card.className = `history-item${isPlaying ? ' is-playing' : ''}${isLive ? ' is-live' : ''}`;
+    card.setAttribute('role', 'listitem');
+    card.dataset.historyId = item.id;
+
+    const head = document.createElement('div');
+    head.className = 'history-item-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'history-item-title-wrap';
+    const modeTag = document.createElement('span');
+    modeTag.className = `history-mode-tag${isPlayMode ? ' is-play' : ''}`;
+    modeTag.textContent = isPlayMode ? (zh ? '对战' : 'Play') : (zh ? '观战' : 'Watch');
+    const titleEl = document.createElement('strong');
+    titleEl.className = 'history-item-title';
+    titleEl.textContent = item.title;
+    titleEl.title = item.title;
+    titleWrap.append(modeTag, titleEl);
+    if (isLive) {
+      const liveTag = document.createElement('em');
+      liveTag.className = 'history-live-tag';
+      liveTag.textContent = zh ? '录制中' : 'REC';
+      titleWrap.append(liveTag);
+    }
+
+    const starBtn = document.createElement('button');
+    starBtn.type = 'button';
+    starBtn.className = 'history-star-btn';
+    starBtn.setAttribute('aria-pressed', String(!!item.favorite));
+    starBtn.setAttribute('aria-label', item.favorite ? (zh ? '取消收藏' : 'Unstar') : (zh ? '收藏' : 'Star'));
+    starBtn.textContent = item.favorite ? '★' : '☆';
+    starBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        await tasProjects.updateMeta(item.id, { favorite: !item.favorite });
+        await refreshMatchHistoryDrawer();
+      } catch (err) { setHistoryDrawerStatus(err?.message ?? String(err), true); }
+    });
+    head.append(titleWrap, starBtn);
+
+    const meta = document.createElement('div');
+    meta.className = 'history-item-meta';
+    const score = item.matchMeta?.score;
+    const scoreText = Array.isArray(score) && score.length === 2 && (score[0] > 0 || score[1] > 0)
+      ? (isPlayMode ? `${score[1]} : ${score[0]}` : `${score[0]} : ${score[1]}`)
+      : '';
+    meta.textContent = [
+      scoreText ? `${zh ? '比分' : 'Score'} ${scoreText}` : '',
+      zh ? `${item.mapCount ?? 1} 张地图 · ${item.frameCount ?? 0} 帧` : `${item.mapCount ?? 1} maps · ${item.frameCount ?? 0}f`,
+      formatHistoryTime(item.updatedAt),
+    ].filter(Boolean).join(' · ');
+
+    const actions = document.createElement('div');
+    actions.className = 'history-item-actions';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = `history-act-btn is-primary${isPlaying ? ' is-active' : ''}`;
+    playBtn.textContent = isPlaying ? (zh ? '■ 停止' : '■ Stop') : (zh ? '▶ 左侧播放' : '▶ Replay');
+    playBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (historyReplay?.id === item.id) stopHistoryReplay();
+      else void startHistoryReplay(item);
+    });
+
+    const tasBtn = document.createElement('button');
+    tasBtn.type = 'button';
+    tasBtn.className = 'history-act-btn';
+    tasBtn.textContent = zh ? 'TAS 打开' : 'Open TAS';
+    tasBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openRecordInTas(item.id);
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'history-act-btn';
+    copyBtn.textContent = zh ? '复制' : 'Copy';
+    copyBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void copyHistoryRecord(item);
+    });
+
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'history-act-btn';
+    dlBtn.textContent = zh ? '下载' : 'Download';
+    dlBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void openHistoryDownload(item);
+    });
+
+    const renderBtn = document.createElement('button');
+    renderBtn.type = 'button';
+    renderBtn.className = 'history-act-btn';
+    renderBtn.textContent = zh ? '渲染' : 'Render';
+    renderBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void openHistoryRender(item);
+    });
+
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'history-act-btn history-more-btn';
+    moreBtn.textContent = '⋯';
+    moreBtn.setAttribute('aria-label', zh ? '更多操作' : 'More actions');
+    const openMenu = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const menuItems = [
+        { label: isPlaying ? (zh ? '停止左侧回放' : 'Stop replay') : (zh ? '在左侧播放' : 'Replay on left'), action: () => isPlaying ? stopHistoryReplay() : void startHistoryReplay(item) },
+        { label: zh ? '在 TAS 中打开' : 'Open in TAS', action: () => openRecordInTas(item.id) },
+        { divider: true },
+        { label: zh ? '复制工程文件' : 'Copy project file', action: () => void copyHistoryRecord(item) },
+        { label: zh ? '下载（可选地图）…' : 'Download (select maps)…', action: () => void openHistoryDownload(item) },
+        { label: zh ? '渲染视频（可选地图）…' : 'Render video (select maps)…', action: () => void openHistoryRender(item) },
+      ];
+      if (historyStorageMode === 'disk') {
+        menuItems.push({ label: zh ? '在文件夹内打开' : 'Reveal in folder', action: () => void tasProjects.reveal(item.id).catch(e => setHistoryDrawerStatus(e?.message ?? String(e), true)) });
+      }
+      menuItems.push({ divider: true });
+      menuItems.push({
+        label: zh ? '重命名' : 'Rename',
+        action: async () => {
+          const next = globalThis.prompt?.(zh ? '输入新的历史名称' : 'Rename history record', item.title)?.trim();
+          if (!next || next === item.title) return;
+          try {
+            await tasProjects.updateMeta(item.id, { title: next });
+            if (historyReplay?.id === item.id) {
+              historyReplay.title = next;
+              syncHistoryReplayBar();
+            }
+            await refreshMatchHistoryDrawer();
+          } catch (err) { setHistoryDrawerStatus(err?.message ?? String(err), true); }
+        },
+      });
+      menuItems.push({
+        label: item.favorite ? (zh ? '取消收藏' : 'Unstar') : (zh ? '收藏（防清理）' : 'Star (keep)'),
+        action: async () => {
+          await tasProjects.updateMeta(item.id, { favorite: !item.favorite });
+          await refreshMatchHistoryDrawer();
+        },
+      });
+      menuItems.push({
+        label: zh ? '删除' : 'Delete',
+        danger: true,
+        action: async () => {
+          if (historyReplay?.id === item.id) stopHistoryReplay();
+          await tasProjects.delete(item.id);
+          setHistoryDrawerStatus(zh ? `已删除「${item.title}」` : `Deleted “${item.title}”`);
+          await refreshMatchHistoryDrawer();
+        },
+      });
+      tasUI?.openContextMenu?.(ev, menuItems, { host: document.body });
+    };
+    moreBtn.addEventListener('click', (ev) => {
+      const r = moreBtn.getBoundingClientRect();
+      openMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault() {}, stopPropagation() { ev.stopPropagation(); } });
+    });
+    card.addEventListener('contextmenu', openMenu);
+
+    actions.append(playBtn, tasBtn, copyBtn, dlBtn, renderBtn, moreBtn);
+    card.append(head, meta, actions);
+    frag.append(card);
+  }
+  host.replaceChildren(frag);
+}
+
+async function copyHistoryRecord(item) {
+  const zh = lang === 'zh';
+  try {
+    const res = await tasProjects.copyFile({ id: item.id, title: item.title });
+    if (res?.ok) {
+      setHistoryDrawerStatus(zh ? `已复制文件「${res.filename}」到剪贴板` : `Copied file “${res.filename}” to clipboard`);
+      return;
+    }
+  } catch {}
+  try {
+    const record = await tasProjects.open(item.id);
+    const json = JSON.stringify(record.project);
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(json);
+      setHistoryDrawerStatus(zh ? `已复制「${item.title}」JSON 到剪贴板` : `Copied “${item.title}” JSON to clipboard`);
+      return;
+    }
+  } catch (error) {
+    setHistoryDrawerStatus(error?.message ?? String(error), true);
+  }
+}
+
+async function openHistoryDownload(item) {
+  try {
+    const record = await tasProjects.open(item.id);
+    tasUI?.openExportProjectDialog?.(null, { target: { id: record.id, title: record.title, project: record.project } });
+  } catch (error) {
+    setHistoryDrawerStatus(error?.message ?? String(error), true);
+  }
+}
+
+async function openHistoryRender(item) {
+  try {
+    const record = await tasProjects.open(item.id);
+    tasUI?.openExportVideoDialog?.(null, { target: { id: record.id, title: record.title, project: record.project } });
+  } catch (error) {
+    setHistoryDrawerStatus(error?.message ?? String(error), true);
+  }
+}
+
+function syncHistoryReplayBarLabels() {
+  if (!historyReplayBar) return;
+  const zh = lang === 'zh';
+  const pill = document.getElementById('history-replay-pill');
+  const openTas = document.getElementById('history-replay-open-tas');
+  const exitBtn = document.getElementById('history-replay-exit');
+  if (pill) pill.textContent = zh ? '历史回放' : 'Replay';
+  if (openTas) openTas.textContent = zh ? '在 TAS 中打开' : 'Open in TAS';
+  if (exitBtn) exitBtn.textContent = zh ? '退出回放' : 'Exit replay';
+}
+
+function syncHistoryReplayBar() {
+  if (!historyReplayBar) return;
+  const rep = historyReplay;
+  historyReplayBar.hidden = !rep;
+  stage.classList.toggle('history-replaying', !!rep);
+  if (!rep) return;
+  syncHistoryReplayBarLabels();
+  const zh = lang === 'zh';
+  const titleEl = document.getElementById('history-replay-title');
+  if (titleEl && titleEl.textContent !== rep.title) titleEl.textContent = rep.title;
+  const playBtn = document.getElementById('history-replay-play');
+  if (playBtn) playBtn.textContent = rep.paused ? '▶' : '❚❚';
+  const speedBtn = document.getElementById('history-replay-speed');
+  if (speedBtn) speedBtn.textContent = `${rep.speed}×`;
+
+  const s = rep.session;
+  const maps = s.maps ?? [];
+  const activeMap = s.activeMapIndex ?? 0;
+  const mapHost = document.getElementById('history-replay-maps');
+  if (mapHost && mapHost.dataset.sig !== `${rep.id}:${maps.length}:${activeMap}`) {
+    mapHost.dataset.sig = `${rep.id}:${maps.length}:${activeMap}`;
+    mapHost.innerHTML = maps.map((_, idx) =>
+      `<button type="button" class="history-replay-map-chip${idx === activeMap ? ' is-active' : ''}" data-replay-map="${idx}">${zh ? `图 ${idx + 1}` : `M${idx + 1}`}</button>`
+    ).join('');
+  }
+  const prevBtn = document.getElementById('history-replay-prev-map');
+  const nextBtn = document.getElementById('history-replay-next-map');
+  if (prevBtn) prevBtn.disabled = activeMap <= 0 && s.frame <= 0;
+  if (nextBtn) nextBtn.disabled = activeMap >= maps.length - 1;
+
+  const length = Math.max(0, s.playableLength ?? s.length ?? 0);
+  const frame = Math.min(length, s.frame ?? 0);
+  const range = document.getElementById('history-replay-range');
+  if (range) {
+    if (range.max !== String(length)) range.max = String(length);
+    if (document.activeElement !== range && range.value !== String(frame)) range.value = String(frame);
+  }
+  const posEl = document.getElementById('history-replay-pos');
+  if (posEl) posEl.textContent = `${frame} / ${length}`;
+}
+
+function paintHistoryReplayFrame(alpha = 1) {
+  const rep = historyReplay;
+  if (!rep) return;
+  const world = rep.adapter.read();
+  const colors = [0, 1].map(seat => ROLE_COLORS[rep.session.roles[seat]]);
+  draw(world, colors, rep.previousRenderState, alpha, null);
+  const controllers = rep.session.controllersAt?.() ?? rep.session.config.controllers;
+  const zh = lang === 'zh';
+  for (let i = 0; i < 2; i++) {
+    const ctrl = controllers[i];
+    const label = ctrl === 'manual' ? (zh ? '玩家' : 'Player') : (CONTROLLER_NAMES[ctrl] ?? ctrl);
+    if (nameLabels[i].textContent !== label) nameLabels[i].textContent = label;
+    swatches[i].style.background = colors[i].base;
+    const score = String(world[10 + i] ?? 0);
+    if (scoreLabels[i].textContent !== score) scoreLabels[i].textContent = score;
+  }
+  const mapNo = (rep.session.activeMapIndex ?? 0) + 1;
+  const roundText = zh
+    ? `历史回放 · 地图 ${mapNo} / ${rep.session.maps.length}${rep.paused ? ' · 已暂停' : ''}`
+    : `Replay · Map ${mapNo} / ${rep.session.maps.length}${rep.paused ? ' · paused' : ''}`;
+  if (roundline.textContent !== roundText) roundline.textContent = roundText;
+  syncHistoryReplayBar();
+}
+
+function stopHistoryReplay({ restoreLive = true } = {}) {
+  const rep = historyReplay;
+  if (!rep) return;
+  historyReplay = null;
+  historyReplayLoadSeq++;
+  try { rep.session?.dispose?.(); } catch {}
+  try { rep.adapter?.dispose?.(); } catch {}
+  syncHistoryReplayBar();
+  if (restoreLive && mode !== 'tas' && handle !== null) {
+    paused = !!rep.livePausedBefore;
+    if (!paused && matchRecorder) matchRecorder.resume();
+    accumulator = 0;
+    last = performance.now();
+    previousRenderState = captureRenderState(renderBuffer());
+    syncTeamColors();
+    syncPauseButton();
+    updateScoreboard();
+    syncPlayStepHud();
+    draw(renderBuffer(), activeTankColors(), null, 1, null);
+  }
+  if (historyDrawerOpen) renderMatchHistoryList();
+}
+
+async function startHistoryReplay(item) {
+  if (!compiledTasModule || mode === 'tas') return;
+  const seq = ++historyReplayLoadSeq;
+  const zh = lang === 'zh';
+  const livePausedBefore = historyReplay ? historyReplay.livePausedBefore : paused;
+  setHistoryDrawerStatus(zh ? `正在加载「${item.title}」…` : `Loading “${item.title}”…`);
+  try {
+    const record = await tasProjects.open(item.id);
+    if (seq !== historyReplayLoadSeq || mode === 'tas') return;
+    await ensureProjectControllersReady(record.project, { showLoader: false });
+    if (seq !== historyReplayLoadSeq || mode === 'tas') return;
+    const engine = (await WebAssembly.instantiate(compiledTasModule, {})).exports;
+    if (seq !== historyReplayLoadSeq || mode === 'tas') return;
+    const adapter = createVideoReplay(engine, compiledTasModule);
+    const replaySession = new TasProject(adapter, record.project.config, record.project.identity, {
+      checkpointInterval: 60, maxCheckpoints: 30,
+    });
+    const cloneProj = structuredClone(record.project);
+    cloneProj.activeMapIndex = 0;
+    for (const m of cloneProj.maps) m.frame = 0;
+    await replaySession.importProjectAsync(cloneProj);
+    if (seq !== historyReplayLoadSeq || mode === 'tas') {
+      replaySession.dispose();
+      adapter.dispose();
+      return;
+    }
+    if (historyReplay) {
+      try { historyReplay.session?.dispose?.(); } catch {}
+      try { historyReplay.adapter?.dispose?.(); } catch {}
+    } else {
+      paused = true;
+      if (matchRecorder) matchRecorder.pause();
+    }
+    historyReplay = {
+      id: record.id,
+      title: record.title,
+      record,
+      session: replaySession,
+      adapter,
+      paused: false,
+      speed: 1,
+      accumulator: 0,
+      last: performance.now(),
+      previousRenderState: null,
+      livePausedBefore,
+    };
+    setHistoryDrawerStatus('');
+    syncPlayStepHud();
+    paintHistoryReplayFrame(1);
+    if (historyDrawerOpen) renderMatchHistoryList();
+  } catch (error) {
+    setHistoryDrawerStatus(error?.message ?? String(error), true);
+  }
 }
 
 function scheduleTasSave() {
@@ -2848,6 +4597,8 @@ const statefulRuntime = new StatefulControllers(
 // 操作辅助独立的影子控制器运行时：持续观察整局真实帧与实际动作，按需开启 heads: true 获取 T0.5 / T0.8r2 WDL 胜率评估。
 let intentFableRuntime = null;
 const intentStatefulRuntime = new StatefulControllers(controller => policyForController(policies, controller), () => renderBuffer(), () => ({ seed: matchSeed, heads: true }));
+// 中途切换状态型 AI 时的独立预热运行时（仅用于从地图第 0 帧回放观测前缀，零干扰主运行时与辅助运行时）。
+const primeStatefulRuntime = new StatefulControllers(controller => policyForController(policies, controller), () => renderBuffer(), () => ({ seed: matchSeed, heads: false }));
 
 const watchEvalTitle = document.getElementById("watch-eval-title");
 const watchEvalSource = document.getElementById("watch-eval-source");
@@ -3141,6 +4892,7 @@ function updateWatchEvalCard(force = false) {
 }
 
 function resumePlayIfPaused() {
+  if (historyReplay) return;
   if (mode !== "play" || !paused || frozen || handle === null) return;
   if (matchNeedsModelReload) {
     matchNeedsModelReload = false;
@@ -3190,10 +4942,16 @@ function syncTeamColors() {
 }
 
 function resetScore() {
+  if (historyReplay) stopHistoryReplay();
   matchScore = [0, 0];
   streak.current = 0;
   saveStreak();
   updateScoreboard();
+  // Resetting the scoreboard cleanly splits a continuous auto-recorded match
+  // into a fresh history file on the next match.
+  if (mode !== "tas" && matchRecorder && matchRecorder.frameCount > 0) {
+    newGame();
+  }
 }
 
 function applyRoundEnd(winner) {
@@ -3214,7 +4972,8 @@ function applyRoundEnd(winner) {
 function syncPlayOpponentControls() {
   const hideDelays = mode === "play" && playOpponentSelect.value === "laika";
   reactionDelayField.hidden = hideDelays;
-  openingDelayField.hidden = hideDelays;
+  if (openingDelayGroup) openingDelayGroup.hidden = hideDelays;
+  else openingDelayField.hidden = hideDelays;
 }
 
 function openingDelayApplies() {
@@ -3248,6 +5007,7 @@ function ensureV7Runtime() {
 
 function newGame() {
   if (mode === "tas") { tasUI.create(); return; }
+  if (historyReplay) stopHistoryReplay({ restoreLive: false });
   matchNeedsModelReload = false;
   const seed = (Math.random() * 0xffffffff) >>> 0;
   const controllers = mode === "play"
@@ -3371,10 +5131,12 @@ function newGame() {
   currentRound = buf[9];
   frozen = buf[14] > 0.5;
   // In Play mode, always begin paused so AI never fires or moves before the player is ready.
-  if (mode === "play") paused = true;
+  if (mode === "play") paused = !isPlayStepMode();
+  playStepInput.reset();
   if (recordStartManual || autoRecord) startMatchRecording(recordStartManual);
   recordStartManual = false;
   syncPauseButton();
+  syncPlayStepHud();
   updateScoreboard();
   resetWatchEvalSession();
 }
@@ -3399,6 +5161,8 @@ function setMode(next) {
   requestAnimationFrame(() => document.documentElement.classList.remove("mode-switching"));
 
   hideStageLoader();
+  if (historyReplay) stopHistoryReplay({ restoreLive: false });
+  if (next === "tas" && historyDrawerOpen) setHistoryDrawerOpen(false);
   if (next !== mode) finalizeMatchRecording();
   if (mode === "tas" && next !== "tas") {
     tasUI?.stopRecording();
@@ -3419,6 +5183,7 @@ function setMode(next) {
   document.body.classList.toggle("watch-page", next === "watch");
   closePickers();
   keyboard.clear();
+  playStepInput.reset();
   keyboard.enabled = next !== "tas";
   touchControls.clear();
   stage.classList.toggle("play-mode", next === "play");
@@ -3427,6 +5192,7 @@ function setMode(next) {
   helpToggle.hidden = next === "tas";
   touchControls.setAvailable(next === "play");
   syncInstantTurnButton();
+  syncPlaySpeedControl();
   document.querySelector(".actions").hidden = next === "tas";
   tasUI?.setActive(next === "tas");
   mountTasGameControls();
@@ -3482,7 +5248,7 @@ function setMode(next) {
   }
   // A mode switch changes who tank 1 even is, so treat it as a fresh match.
   // Play mode always starts paused until the player presses a move/fire key (or G).
-  paused = next === "play";
+  paused = next === "play" && !isPlayStepMode();
   if (leavingTas && next === "watch") paused = false;
   matchScore = [0, 0];
   streak = loadStreak();
@@ -3513,6 +5279,7 @@ function toggleInstantTurn() {
 
 function updateScoreboard() {
   if (handle === null) return;
+  syncTeamColors();
   const s = t();
   for (let i = 0; i < 2; i++) {
     const label = seatDisplayName(i);
@@ -3521,17 +5288,33 @@ function updateScoreboard() {
     if (scoreLabels[i].textContent !== score) scoreLabels[i].textContent = score;
   }
   let text = frozen ? s.roundOver(currentRound) : s.round(currentRound);
-  if (mode === "play" && killfieldDelayFrames > 0 && !frozen && !paused) {
-    text += ` · ${s.openingDelayCountdown(killfieldDelayFrames / C.FPS)}`;
-  }
-  if (paused) {
-    text += ` · ${s.paused}`;
-    if (mode === "play" && !frozen) text += ` · ${s.playReadyHint}`;
+  const formatOpeningWait = () => {
+    const wallSecs = openingDelayWallSeconds(killfieldDelayFrames, playPace);
+    return wallSecs === null
+      ? s.openingDelayCountdownFrames(killfieldDelayFrames)
+      : s.openingDelayCountdown(wallSecs);
+  };
+  if (isPlayStepMode()) {
+    if (frozen) {
+      text += ` · ${s.playStepFrozenHint}`;
+    } else {
+      text += ` · ${s.playStepFrame(roundFrames)}`;
+      if (killfieldDelayFrames > 0) text += ` · ${formatOpeningWait()}`;
+    }
+  } else {
+    if (mode === "play" && killfieldDelayFrames > 0 && !frozen && !paused) {
+      text += ` · ${formatOpeningWait()}`;
+    }
+    if (paused) {
+      text += ` · ${s.paused}`;
+      if (mode === "play" && !frozen) text += ` · ${s.playReadyHint}`;
+    }
   }
   if (roundline.textContent !== text) roundline.textContent = text;
   const streakText = s.streakLine(streak.current, streak.longest);
   if (streakline.textContent !== streakText) streakline.textContent = streakText;
   if (mode === "watch") updateWatchEvalCard();
+  if (mode === "play") syncPlayStepHud();
 }
 
 /** Run the Hybrid policy for every seat assigned to it and hand its action
@@ -3623,7 +5406,7 @@ function resolvePolicyAction(engine, game, seat, controller, opponent, runtime, 
   return policyAction(engine, game, seat, controller, opponent, runtime, stateful);
 }
 
-function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recordedActions = null } = {}) {
+function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recordedActions = null, discreteHumanMask = null } = {}) {
   // kf_step drives any attached Laika/MPC agent internally, so unlike
   // killfield's JS loop this only needs to push human input and any Hybrid
   // seat's chosen action before stepping.
@@ -3635,25 +5418,41 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
   for (const seat of v7Seats) planned[seat] = wasm.kf_planned_action?.(handle, seat) ?? null;
   let humanFrame = null;
   if (human !== null) {
-    // Movement is the share of this 40 ms frame each key was really held, so a
-    // tap that falls between two ticks still registers instead of being lost.
-    // Fire is passed straight through by sampleWindowStrengths and its edges
-    // are applied authoritatively by syncImmediateHumanFire(), so a released
-    // trigger is never resurrected by the window.
-    const strengths = keyboard.sampleWindowStrengths(STEP_MS);
-    const rotation = previousRenderState?.tanks[human]?.rotation ?? 0;
-    const applied = touchControls.applyTo(
-      wasm, handle, human, strengths, rotation, instantTurn,
-    );
-    if (applied.snappedRotation !== null && previousRenderState?.tanks[human]) {
-      // Physics and presentation both snap in the same frame.
-      previousRenderState.tanks[human].rotation = applied.snappedRotation;
+    if (discreteHumanMask !== null) {
+      const m = discreteHumanMask & 31;
+      const fwd = m & 1 ? 1 : 0;
+      const rev = m & 2 ? 1 : 0;
+      const left = m & 4 ? 1 : 0;
+      const right = m & 8 ? 1 : 0;
+      const fire = m & 16 ? 1 : 0;
+      wasm.kf_set_input(handle, human, fwd, rev, left, right, fire, 0);
+      humanFrame = {
+        movement: { forward: fwd, backup: rev, turnLeft: left, turnRight: right },
+        fire: fire > 0,
+        snap: null,
+        discrete: true,
+      };
+    } else {
+      // Movement is the share of the active physics frame duration each key was
+      // really held, so taps register cleanly at both 1 FPS slow-mo and 50 FPS.
+      // Fire is passed straight through by sampleWindowStrengths and its edges
+      // are applied authoritatively by syncImmediateHumanFire().
+      const stepWindowMs = typeof currentPlayStepMs === "function" ? currentPlayStepMs() : STEP_MS;
+      const strengths = keyboard.sampleWindowStrengths(stepWindowMs);
+      const rotation = previousRenderState?.tanks[human]?.rotation ?? 0;
+      const applied = touchControls.applyTo(
+        wasm, handle, human, strengths, rotation, instantTurn,
+      );
+      if (applied.snappedRotation !== null && previousRenderState?.tanks[human]) {
+        // Physics and presentation both snap in the same frame.
+        previousRenderState.tanks[human].rotation = applied.snappedRotation;
+      }
+      humanFrame = {
+        movement: applied.movement,
+        fire: applied.fire > 0,
+        snap: applied.snappedRotation,
+      };
     }
-    humanFrame = {
-      movement: applied.movement,
-      fire: applied.fire > 0,
-      snap: applied.snappedRotation,
-    };
   }
   driveHybridSeats(tasInputs, input && tasRankedOpponent, recordedActions);
   const observerSeats = hybridSeats.filter(({ controller }) => isObserverController(controller)).map(({ seat }) => seat);
@@ -3679,6 +5478,9 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
       flags,
       winner: (flags & 64) ? buf[15] : null,
     });
+    if (flags & 1) {
+      checkpointMatchRecording({ refreshDrawer: true });
+    }
   }
   currentRound = buf[9];
   frozen = buf[14] > 0.5;
@@ -3908,6 +5710,7 @@ function ensureWorkerModelInit(worker, source) {
     });
     tasWorkerPendingModels.add(source);
     refreshOpenModelDialog();
+    syncModelLoadPill();
     return true;
   }
   if (!policies.has(source)) return false;
@@ -3933,21 +5736,35 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261208a", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261210a", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
+      if (msg.type === "model_progress" && msg.source) {
+        setModelProgress(msg.source, {
+          id: msg.source,
+          name: CONTROLLER_NAMES[msg.source] ?? msg.source,
+          stage: msg.stage ?? "download",
+          loaded: msg.loaded ?? 0,
+          total: msg.total ?? 0,
+        });
+        return;
+      }
       if (msg.type === "model_ready" && msg.source) {
         tasWorkerPendingModels.delete(msg.source);
         tasWorkerInitedModels.add(msg.source);
+        setModelProgress(msg.source, null);
         refreshOpenModelDialog();
+        syncModelLoadPill();
         tasUI?.refreshAutoLoadSection?.();
         return;
       }
       if (msg.type === "model_error" && msg.source) {
         tasWorkerPendingModels.delete(msg.source);
         tasWorkerInitedModels.delete(msg.source);
+        setModelProgress(msg.source, null);
         refreshOpenModelDialog();
+        syncModelLoadPill();
         return;
       }
       if (msg.type === "watch_eval" || msg.type === "watch_ack") {
@@ -4358,12 +6175,24 @@ function resetTasClock() {
   keyboard.clear();
   touchControls.clear();
   keyboardFirePressed = touchFirePressed = immediateFirePressed = false;
-  previousRenderState = handle === null ? null : captureRenderState(renderBuffer());
+  previousRenderState = null;
   tasPaintDirty = true;
   tasWarmDone = false;
   renderer.mazePath = null;
   accumulator = 0;
   last = performance.now();
+}
+
+function paintTasNow() {
+  if (mode !== "tas" || handle === null || !tasUI || tasUI.busy || tasSession?.busy) return;
+  try {
+    const assist = tasUI.assistGhosts?.() ?? null;
+    draw(renderBuffer(), activeTankColors(), null, 1, null, renderer, null, assist);
+    updateScoreboard();
+    tasPaintDirty = false;
+  } catch (error) {
+    console.error("TAS immediate paint failed", error);
+  }
 }
 
 function newTasGame(engine, config) {
@@ -4390,7 +6219,9 @@ function updateTasGenerators(engine, game, previous, next, runtime, stateful, ra
     const agentModelChanged = next[seat] === "killfield" && oppLaika !== (previous[1 - seat] === "laika");
     if (changed) {
       runtime.brains[seat] = null;
-      stateful.clearSeat(seat);
+      if (!stateful.hasSeat(seat, next[seat])) {
+        stateful.clearSeat(seat);
+      }
     }
     if (changed || agentModelChanged || (seat === 0 && ranked?.settings.opponent === "killfield" && !keepRanked)) {
       const controller = next[seat];
@@ -4412,6 +6243,7 @@ const tasAdapter = {
   roundTail() { return wasm.kf_tas_round_tail(handle); },
   ammo() { return [wasm.kf_tas_ammo(handle, 0), wasm.kf_tas_ammo(handle, 1)]; },
   deadSeats() { return deadTasSeats(renderBuffer()); },
+  bulletCount() { return renderBuffer()[7] | 0; },
   readRender() { return renderBuffer(); },
   frameActions() { return wasm.kf_tas_actions(handle); },
   frameSyncMask() { return statefulRuntime.lastSyncMask(); },
@@ -4547,6 +6379,32 @@ const tasAdapter = {
     intentStatefulRuntime.clearSeat(seat);
     if (intentFableRuntime) intentFableRuntime.brains[seat] = null;
   },
+  hasStatefulSeat(seat, controller, expectedLastFrame = null) {
+    return statefulRuntime.hasSeat(seat, controller, expectedLastFrame);
+  },
+  resetPrimeSeat(seat) {
+    if (seat === undefined) primeStatefulRuntime.reset();
+    else primeStatefulRuntime.clearSeat(seat);
+  },
+  observePrimeSeat(seat, controller) {
+    if (isObserverController(controller) && primeStatefulRuntime.observeOnly(seat, controller, 0)) return;
+    if (!this._seatCanAct(seat)) return;
+    const { buf, mask, dodge } = this._readHybridObs(seat);
+    primeStatefulRuntime.act(seat, controller, buf, mask, dodge);
+  },
+  applyPrimeAction(seat, mask) {
+    if (mask === 255 || mask == null) return;
+    primeStatefulRuntime.applied(seat, r21MaskToAction(mask));
+  },
+  capturePrimeSeat(seat) {
+    return primeStatefulRuntime.captureSeat(seat);
+  },
+  installStatefulSeat(seat, saved) {
+    statefulRuntime.restoreSeat(seat, saved);
+  },
+  releaseStatefulSeat(saved) {
+    statefulRuntime.releaseSeat(saved);
+  },
   reset(config) {
     wasm = tasWasm;
     handleEngine = tasWasm;
@@ -4562,6 +6420,7 @@ const tasAdapter = {
     hybridQueues = {};
     fableRuntime.reset();
     statefulRuntime.reset(seatController);
+    primeStatefulRuntime.reset();
     this.resetAdvisorySeat();
     matchScore = [0, 0];
     streak = { current: 0, longest: 0 };
@@ -4605,6 +6464,10 @@ const tasAdapter = {
       syncTeamColors();
     }
   },
+  syncPresentation() {
+    resetTasClock();
+    syncTeamColors();
+  },
   release(snapshot) {
     wasm.kf_snapshot_free(snapshot.engine);
     statefulRuntime.release(snapshot.js.stateful);
@@ -4635,8 +6498,29 @@ function createVideoReplay(engine, module) {
   let game = null, config, controllers, policySeats, ranked, round, lastFlags = 0, lastInput, lastAction;
   const read = () => renderBuffer(engine, game);
   const stateful = new StatefulControllers(controller => policyForController(policies, controller), read, () => ({ seed: config?.seed ?? 0 }));
+  const primeStateful = new StatefulControllers(controller => policyForController(policies, controller), read, () => ({ seed: config?.seed ?? 0 }));
+  const seatCanAct = (seat) => {
+    const buf = read();
+    if (buf[14] > 0.5) return false;
+    const tankBase = HEADER + (buf[5] | 0) * 4;
+    for (let i = 0; i < (buf[6] | 0); i++) {
+      const o = tankBase + i * 6;
+      if ((buf[o + 4] | 0) === seat) return buf[o + 3] >= 0.5;
+    }
+    return false;
+  };
+  const readObs = (seat) => {
+    const ptr = engine.kf_hybrid_observation(game, seat);
+    const len = engine.kf_hybrid_observation_len();
+    const buf = new Float32Array(engine.memory.buffer, ptr, len);
+    const mask = new Array(HYBRID_BULLET_SLOTS);
+    for (let i = 0; i < HYBRID_BULLET_SLOTS; i++) mask[i] = buf[HYBRID_OBS_DIM + i] > 0.5;
+    const dodge = buf.subarray(HYBRID_DODGE_OFFSET, HYBRID_DODGE_OFFSET + HYBRID_DODGE_DIM);
+    return { buf, mask, dodge };
+  };
   const dispose = () => {
     stateful.reset();
+    primeStateful.reset();
     if (game !== null) { engine.kf_free(game); game = null; }
   };
   return {
@@ -4712,7 +6596,25 @@ function createVideoReplay(engine, module) {
     roundEnded: () => read()[14] > 0.5,
     roundTail: () => engine.kf_tas_round_tail(game),
     deadSeats: () => deadTasSeats(read()),
+    frameActions: () => engine.kf_tas_actions(game),
     frameSyncMask: () => stateful.lastSyncMask(),
+    hasStatefulSeat: (seat, controller, expectedLastFrame = null) => stateful.hasSeat(seat, controller, expectedLastFrame),
+    resetPrimeSeat: (seat) => {
+      if (seat === undefined) primeStateful.reset();
+      else primeStateful.clearSeat(seat);
+    },
+    observePrimeSeat: (seat, controller) => {
+      if (isObserverController(controller) && primeStateful.observeOnly(seat, controller, 0)) return;
+      if (!seatCanAct(seat)) return;
+      const { buf, mask, dodge } = readObs(seat);
+      primeStateful.act(seat, controller, buf, mask, dodge);
+    },
+    applyPrimeAction: (seat, mask) => {
+      if (mask !== 255 && mask != null) primeStateful.applied(seat, r21MaskToAction(mask));
+    },
+    capturePrimeSeat: (seat) => primeStateful.captureSeat(seat),
+    installStatefulSeat: (seat, saved) => stateful.restoreSeat(seat, saved),
+    releaseStatefulSeat: (saved) => stateful.releaseSeat(saved),
     capture() {
       const snapshot = engine.kf_snapshot(game);
       if (!snapshot) throw new Error("TAS snapshot allocation failed");
@@ -4855,17 +6757,38 @@ function drawVideoScoreboard(ctx, names, colors, world, width, height) {
   });
 }
 
-async function exportTasVideo(module, { width, height, fps = C.FPS, audio = true, signal, onProgress }) {
+async function exportTasVideo(module, {
+  width, height, fps = C.FPS, audio = true, mapIndices = null, filename: requestedName = "",
+  project: explicitProject = null, title: explicitTitle = "", signal, onProgress,
+}) {
   throwIfSeekCancelled(signal);
   if (![25, 30, 60].includes(fps)) throw new RangeError("Unsupported export frame rate");
-  const project = tasSession.exportProject({ withSlots: false });
+  const project = explicitProject
+    ? structuredClone(explicitProject)
+    : tasSession.exportProject({ withSlots: false });
   await ensureProjectControllersReady(project);
-  const estimate = Math.ceil(tasSession.globalTimeline().length * fps / C.FPS);
-  if (!estimate) throw new Error(lang === "zh" ? "工程还没有可导出的帧。" : "The project has no frames to export.");
+  const allIndices = project.maps.map((_, i) => i);
+  const selectedList = Array.isArray(mapIndices)
+    ? [...new Set(mapIndices)].filter(i => Number.isInteger(i) && i >= 0 && i < project.maps.length).sort((a, b) => a - b)
+    : allIndices;
+  if (!selectedList.length) {
+    throw new Error(lang === "zh" ? "请至少选择一张地图。" : "Please select at least one map.");
+  }
+  const selectedSet = new Set(selectedList);
+  const lastSelectedMap = selectedList[selectedList.length - 1];
+  const selectedPhysicsFrames = explicitProject
+    ? selectedList.reduce((sum, idx) => sum + (project.maps[idx]?.inputs?.length ?? 0), 0)
+    : tasSession.globalTimeline().segments
+      .filter(seg => selectedSet.has(seg.mapIndex))
+      .reduce((sum, seg) => sum + seg.length, 0);
+  const estimate = Math.ceil(selectedPhysicsFrames * fps / C.FPS);
+  if (!estimate) throw new Error(lang === "zh" ? "所选地图还没有可渲染的帧。" : "The selected maps have no frames to render.");
   project.activeMapIndex = 0;
   for (const map of project.maps) map.frame = 0;
-  const title = currentTasProject().title ?? "Killfield TAS";
-  const filename = (title.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim().slice(0, 100) || "Killfield TAS") + ".webm";
+  const rawTitle = (typeof requestedName === "string" && requestedName.trim())
+    ? requestedName.trim().replace(/\.webm$/i, "")
+    : (explicitTitle || currentTasProject().title || "Killfield TAS");
+  const filename = (rawTitle.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim().slice(0, 100) || "Killfield TAS") + ".webm";
   const effects = audio ? await loadVideoSoundEffects() : null;
   throwIfSeekCancelled(signal);
   const bitrate = Math.round((height <= 720 ? 6_000_000 : 12_000_000) * fps / C.FPS);
@@ -4881,7 +6804,10 @@ async function exportTasVideo(module, { width, height, fps = C.FPS, audio = true
     replay = new TasProject(adapter, project.config, project.identity, {
       checkpointInterval: TAS_MAX_FRAMES + 1, maxCheckpoints: 2,
     });
-    await replay.importProjectAsync(project, { signal, actionCache: tasSession.exportActionCache() });
+    await replay.importProjectAsync(project, {
+      signal,
+      ...(explicitProject ? {} : { actionCache: tasSession.exportActionCache() }),
+    });
     // Keep the recorded red/black pairing in the exported film and scoreboard.
     const colors = [0, 1].map((seat) => ROLE_COLORS[replay.roles[seat]]);
     const scoreboardHeight = Math.round(height * (66 / 1080));
@@ -4939,8 +6865,35 @@ async function exportTasVideo(module, { width, height, fps = C.FPS, audio = true
     onProgress?.({ completed, total: estimate });
     while (true) {
       throwIfSeekCancelled(signal);
+      const stepMapIndex = replay.activeMapIndex;
+      if (stepMapIndex > lastSelectedMap) break;
       if (!replay.replayStep()) break;
+      const keep = selectedSet.has(stepMapIndex);
+      const crossedToMap = (adapter.lastFlags & 1) ? replay.activeMapIndex : null;
+      if (!keep) {
+        if (left) {
+          await emitInterval(null);
+          left = null;
+          painted = null;
+        }
+        // Entering a selected map from an unselected previous map: capture its Frame 0 cleanly.
+        if (crossedToMap !== null && selectedSet.has(crossedToMap)) {
+          const world = adapter.read();
+          left = { world: world.slice(), frame: replay.frame, controllers: replay.controllersAt() };
+          steps++;
+        }
+        await yieldIfDue(performance.now());
+        continue;
+      }
       const world = adapter.read();
+      if (crossedToMap !== null && !selectedSet.has(crossedToMap)) {
+        // Leaving a selected map into an unselected map: flush final frame without leaking next map's Frame 0.
+        await emitInterval(null);
+        left = null;
+        painted = null;
+        if (crossedToMap > lastSelectedMap) break;
+        continue;
+      }
       await emitInterval(world);
       const flags = adapter.lastFlags & SOUND_EVENT_MASK;
       if (effects && flags) events.push([steps * VIDEO_AUDIO_RATE / C.FPS, flags]);
@@ -4967,15 +6920,15 @@ async function exportTasVideo(module, { width, height, fps = C.FPS, audio = true
 
 function predictHumanForRender(buf, alpha) {
   const human = MODES[mode].humanTank;
-  if (human === null || paused || frozen || buf[14] > 0.5) return null;
+  const stepMode = typeof isPlayStepMode === "function" && isPlayStepMode();
+  if (human === null || paused || frozen || buf[14] > 0.5 || stepMode) return null;
   const nWalls = buf[5] | 0;
   const o = HEADER + nWalls * 4 + human * 6;
   if (buf[o + 3] < 0.5) return null;
   const pose = { x: buf[o], y: buf[o + 1], rotation: buf[o + 2] };
-  // Same fixed one-frame window the authoritative tick uses. Scaling it by
-  // alpha instead would shrink the averaging interval as the frame drains and
-  // make the predicted direction flicker on and off near the threshold.
-  const strengths = keyboard.sampleWindowStrengths(STEP_MS);
+  // Same fixed one-frame window the authoritative tick uses (adapts to Play FPS).
+  const stepWindowMs = typeof currentPlayStepMs === "function" ? currentPlayStepMs() : STEP_MS;
+  const strengths = keyboard.sampleWindowStrengths(stepWindowMs);
   const input = touchControls.resolveMovement(strengths, pose.rotation);
   if (!(input.forward || input.backup || input.turnLeft || input.turnRight)) {
     return { tank: human, pose };
@@ -4998,6 +6951,7 @@ function syncImmediateHumanFire() {
   immediateFirePressed = pressed;
   const human = MODES[mode].humanTank;
   if (wasm === null || handle === null || human === null) return;
+  if (isPlayStepMode()) return;
   // A release is always safe and must not be lost while paused/frozen, or the
   // next press could inherit a latched trigger. Only creation is gated.
   if (pressed && (paused || frozen)) return;
@@ -5036,7 +6990,9 @@ function frame(now) {
     // A seek may yield after restoring a checkpoint or replaying a chunk.
     // Keep the committed canvas until that operation reaches its target;
     // even a frozen render buffer would jitter if drawn with the replay clock.
-    if (!tasUI.busy) {
+    // Guard against both tasUI.busy and tasSession.busy (wheel scroll-seeks run
+    // seekAsync without setting tasUI.busy so the UI stays interactive).
+    if (!tasUI.busy && !tasUI.session?.busy && !(typeof tasSession !== "undefined" && tasSession?.busy)) {
       // A UI hiccup must never take the render loop down with it: the frame
       // callback stops rescheduling itself once an exception escapes.
       try {
@@ -5068,8 +7024,75 @@ function frame(now) {
     }
     return;
   }
+  if (historyReplay && mode !== "tas") {
+    const rep = historyReplay;
+    const elapsed = Math.max(0, Math.min(MAX_CATCHUP_MS, now - rep.last));
+    rep.last = now;
+    if (rep.paused) {
+      rep.accumulator = 0;
+    } else {
+      rep.accumulator = Math.min(MAX_CATCHUP_MS, rep.accumulator + elapsed * rep.speed);
+      while (rep.accumulator >= STEP_MS && !rep.paused) {
+        rep.accumulator -= STEP_MS;
+        rep.previousRenderState = captureRenderState(rep.adapter.read());
+        if (!rep.session.replayStep()) {
+          const nextMap = rep.session.activeMapIndex + 1;
+          if (nextMap < rep.session.maps.length) {
+            rep.session.selectMap(nextMap);
+            rep.previousRenderState = null;
+          } else {
+            rep.paused = true;
+            rep.accumulator = 0;
+            rep.previousRenderState = null;
+          }
+          break;
+        } else if (rep.adapter.lastFlags) {
+          playSoundsForFlags(rep.adapter.lastFlags);
+        }
+      }
+    }
+    const alpha = rep.paused || !rep.previousRenderState ? 1 : Math.min(1, rep.accumulator / STEP_MS);
+    paintHistoryReplayFrame(alpha);
+    requestAnimationFrame(frame);
+    return;
+  }
+  if (mode === "play" && typeof isPlayStepMode === "function" && isPlayStepMode()) {
+    const autoSettling = typeof isPlayStepAutoAdvancing === "function" && isPlayStepAutoAdvancing();
+    if (autoSettling) {
+      if (paused) {
+        paused = false;
+        if (matchRecorder) matchRecorder.resume();
+      }
+      const stepBudget = simulationBudget(accumulator, now - last, STEP_MS, MAX_CATCHUP_MS, false);
+      last = now;
+      accumulator = runSimulationBudget(stepBudget, STEP_MS, () => {
+        if (!isPlayStepAutoAdvancing()) return;
+        previousRenderState = captureRenderState(renderBuffer());
+        tick({ discreteHumanMask: 0 });
+      });
+      if (!isPlayStepAutoAdvancing()) {
+        accumulator = 0;
+        previousRenderState = null;
+      }
+      const alpha = previousRenderState ? Math.min(1, accumulator / STEP_MS) : 1;
+      draw(renderBuffer(), activeTankColors(), previousRenderState, alpha, null);
+    } else {
+      last = now;
+      accumulator = 0;
+      draw(renderBuffer(), activeTankColors(), null, 1, null);
+    }
+    updateScoreboard();
+    if (typeof syncPlayStepHud === "function") syncPlayStepHud();
+    if (matchRecorder?.limitReached) rolloverMatchRecording();
+    syncRecordClock();
+    requestAnimationFrame(frame);
+    return;
+  }
+  const activeStepMs = (mode === "play" && typeof currentPlayStepMs === "function") ? currentPlayStepMs() : STEP_MS;
+  const activeCatchupMs = (mode === "play" && typeof playCatchupCapMs === "function") ? playCatchupCapMs(activeStepMs, MAX_CATCHUP_MS) : MAX_CATCHUP_MS;
+  if (accumulator > activeCatchupMs) accumulator = activeStepMs;
   const budget = simulationBudget(
-    accumulator, now - last, STEP_MS, MAX_CATCHUP_MS, mode === "play",
+    accumulator, now - last, activeStepMs, activeCatchupMs, mode === "play",
   );
   last = now;
   if (paused) {
@@ -5082,17 +7105,18 @@ function frame(now) {
     const slice = mode === "watch" && budget.steps > 1 &&
       hybridSeats.some(({ controller }) => isObserverController(controller));
     const deadline = slice ? performance.now() + WATCH_OBSERVER_CATCHUP_SLICE_MS : Infinity;
-    accumulator = runSimulationBudget(budget, STEP_MS, () => {
+    accumulator = runSimulationBudget(budget, activeStepMs, () => {
       previousRenderState = captureRenderState(renderBuffer());
       tick();
     }, slice ? () => performance.now() >= deadline : null);
   }
-  const renderAlpha = paused ? 1 : Math.min(1, accumulator / STEP_MS);
+  const renderAlpha = paused ? 1 : Math.min(1, accumulator / activeStepMs);
   const localPlayer = predictHumanForRender(renderBuffer(), renderAlpha);
   // Re-fetch renderBuffer() after predictHumanForRender() in case kf_predict_human_pose grew WASM memory.
   draw(renderBuffer(), activeTankColors(), previousRenderState, renderAlpha, localPlayer);
   updateScoreboard();
-  if (matchRecorder?.limitReached) finalizeMatchRecording();
+  if (mode === "play" && typeof syncPlayStepHud === "function") syncPlayStepHud();
+  if (matchRecorder?.limitReached) rolloverMatchRecording();
   syncRecordClock();
   requestAnimationFrame(frame);
 }
@@ -5100,6 +7124,14 @@ function frame(now) {
 function togglePause() {
   if (mode === "tas" && tasUI.busy) return;
   if (mode === "tas") { tasUI.togglePlayback(); return; }
+  if (historyReplay) {
+    historyReplay.paused = !historyReplay.paused;
+    historyReplay.last = performance.now();
+    historyReplay.accumulator = 0;
+    paintHistoryReplayFrame(1);
+    return;
+  }
+  if (isPlayStepMode()) return;
   if (paused && matchNeedsModelReload) {
     matchNeedsModelReload = false;
     paused = false;
@@ -5147,8 +7179,17 @@ const SOUND_OFF_ICON =
 function syncPauseButton() {
   const s = t();
   stage.classList.toggle('tas-playing', mode === 'tas' && !paused);
-  pauseButton.innerHTML = paused ? PLAY_ICON : PAUSE_ICON;
-  pauseButton.setAttribute("aria-label", paused ? s.pauseExit : s.pauseEnter);
+  const stepPlay = isPlayStepMode();
+  pauseButton.disabled = stepPlay;
+  pauseButton.innerHTML = (paused || stepPlay) ? PLAY_ICON : PAUSE_ICON;
+  pauseButton.setAttribute("aria-label", stepPlay ? s.playStepPauseDisabled : (paused ? s.pauseExit : s.pauseEnter));
+  if (stepPlay) {
+    pauseButton.dataset.tipHead = s.playStepBadge;
+    pauseButton.dataset.tipBody = s.playStepPauseDisabled;
+  } else {
+    delete pauseButton.dataset.tipHead;
+    delete pauseButton.dataset.tipBody;
+  }
 }
 
 function syncSoundButton() {
@@ -5461,6 +7502,7 @@ async function boot() {
   wasm = tasWasm;
   handleEngine = tasWasm;
   setBootStage(t().bootModels, 0.62);
+  compiledTasModule = tasModule;
   const exportVideo = options => exportTasVideo(tasModule, options);
   // Fable 的两份沙箱引擎改为用到时再实例化，避免冷启动阻塞。
   fableRuntime = new FableControllers(tasModule);
@@ -5510,6 +7552,7 @@ async function boot() {
   tasProjects = new ProjectLibrary();
   window.addEventListener('pagehide', (event) => {
     tasUI?.flushViewPositions(true);
+    if (historyReplay) stopHistoryReplay({ restoreLive: false });
     if (matchRecorder) finalizeMatchRecording({ reason: 'pagehide' });
     if (tasSession && !tasUI.busy && !tasSession.busy) {
       const actionCache = tasSession.exportActionCache();
@@ -5518,8 +7561,14 @@ async function boot() {
       }
       if (tasUI?.unsaved || tasSaveGeneration !== tasSavedGeneration) {
         const project = tasSession.exportProject();
-        tasDrafts.saveBeforeUnload(project, undefined, { actionCache });
-        tasProjects.saveBeforeUnload({ ...currentTasProject(), project, actionCache });
+        const current = currentTasProject();
+        tasDrafts.saveBeforeUnload(project, undefined, {
+          actionCache,
+          label: current.title,
+          projectId: current.id || '',
+          controllers: tasSession.config?.controllers?.slice() ?? null,
+        });
+        tasProjects.saveBeforeUnload({ ...current, project, actionCache });
       }
     }
     // Synchronously release WebWorker, WASM heaps, and 100-220MB weight buffers on
@@ -5537,6 +7586,7 @@ async function boot() {
       tasAdvisoryExtracted = null;
       try { statefulRuntime?.reset?.([]); } catch {}
       try { intentStatefulRuntime?.reset?.([]); } catch {}
+      try { primeStatefulRuntime?.reset?.([]); } catch {}
       if (tasParked !== null) {
         try { tasAdapter.release(tasParked); } catch {}
         tasParked = null;
@@ -5561,6 +7611,7 @@ async function boot() {
     }, { capture: true, passive: true });
   }
   tasUI = new TasUI(document.getElementById("tas-config"), document.getElementById("tas-panel"), {
+    keymap: sharedKeymap,
     assistSources: await assistSources,
     persistAssistSource: persistTasAssistSource,
     language: () => lang,
@@ -5586,6 +7637,7 @@ async function boot() {
       updateScoreboard();
     },
     resetClock() { resetTasClock(); updateScoreboard(); },
+    paintNow() { paintTasNow(); },
     noteTimelineInteraction() { tasLastInteraction = performance.now(); },
     renderDirty() { tasPaintDirty = true; },
     beginStepHold() { cancelTasAdvisoryWorker(); },
@@ -5630,7 +7682,8 @@ async function boot() {
         new Promise(resolve => setTimeout(resolve, 60)),
       ]);
     },
-    ensureControllers: (ids, opts) => ensureControllersReady(ids, { showLoader: true, ...opts }),
+    ensureControllers: (ids, opts) => ensureControllersReady(ids, { showLoader: false, ...opts }),
+    preloadControllers: (ids) => preloadControllersInBackground(ids),
     ensureProjectControllers: (project, opts) => ensureProjectControllersReady(project, { showLoader: true, ...opts }),
     hasUnloadedControllers: (ids) => (ids ?? []).some((id) => id && isPolicyController(id) && !policies.has(id)),
     canOffloadAssistController: (id) => tasWorkerAvailable() && isWorkerAdvisorySource(id) && !!observerAssetUrls(id) &&
@@ -5685,6 +7738,38 @@ async function boot() {
     },
     archiveDraft: persistTasDraft,
     listDrafts: () => tasDrafts.list(),
+    deleteDraft: (id) => tasDrafts.delete(id),
+    clearDrafts: () => tasDrafts.clear(),
+    async updateProjectMeta(id, patch) {
+      const updated = await tasProjects.updateMeta(id, patch);
+      if (id === tasProject.id) {
+        Object.assign(tasProject, updated);
+        tasUI.refreshProjectPill?.();
+      }
+      return updated;
+    },
+    async deleteProject(id) {
+      const deletingActive = id === tasProject.id;
+      const result = await tasProjects.delete(id);
+      if (deletingActive) {
+        clearTimeout(tasDraftTimer);
+        tasDraftTimer = null;
+        tasProject = { title: '' };
+        rememberTasProject('');
+        if (tasSession && !tasSession.disposed) {
+          cancelTasAdvisoryWorker();
+          const seed = Math.floor(Math.random() * 0xffffffff);
+          await tasSession.newProject({ seed, controllers: ['manual', 'hybrid'] }, { clearSlots: true });
+          tasSession.resetHistory();
+        }
+        tasSavedGeneration = tasSaveGeneration;
+        tasUI.unsaved = false;
+        tasUI.afterSeek?.();
+        paintTasNow();
+      }
+      return result;
+    },
+    readProject: (id) => tasProjects.open(id),
     async restoreDraft(id) {
       const record = await tasDrafts.read(id);
       await ensureProjectControllersReady(record.project, { showLoader: true });
@@ -5695,6 +7780,8 @@ async function boot() {
     draftStatus: () => tasDrafts.lastStatus,
     changed: scheduleTasSave,
     revealProject: (id) => tasProjects.reveal(id),
+    copyProjectFile: (payload) => tasProjects.copyFile(payload),
+    pasteProjectFile: () => tasProjects.pasteFile(),
     toggleFullscreen,
     mountGameControls: mountTasGameControls,
     showGameControls() { setTasChromeVisible(true); },
@@ -5728,6 +7815,93 @@ async function boot() {
   rerollButton.addEventListener("click", () => newGame());
   resetScoreButton.addEventListener("click", () => resetScore());
   instantTurnButton.addEventListener("click", toggleInstantTurn);
+  playFastSettleButton?.addEventListener("click", () => {
+    playFastSettle = !playFastSettle;
+    try { localStorage.setItem(PLAY_FAST_SETTLE_STORAGE_KEY, playFastSettle ? "1" : "0"); } catch { /* optional */ }
+    accumulator = 0;
+    last = performance.now();
+    syncPlayFastSettleControl();
+    syncPlayStepHud();
+    playFastSettleButton.blur?.();
+  });
+  playFastAfterDeathButton?.addEventListener("click", () => {
+    playFastAfterDeath = !playFastAfterDeath;
+    try { localStorage.setItem(PLAY_FAST_AFTER_DEATH_STORAGE_KEY, playFastAfterDeath ? "1" : "0"); } catch { /* optional */ }
+    accumulator = 0;
+    last = performance.now();
+    syncPlayFastSettleControl();
+    syncPlayStepHud();
+    playFastAfterDeathButton.blur?.();
+  });
+  openingDelayFixedButton?.addEventListener("click", () => {
+    openingDelayFixed = !openingDelayFixed;
+    try { localStorage.setItem(OPENING_DELAY_FIXED_STORAGE_KEY, openingDelayFixed ? "1" : "0"); } catch { /* optional */ }
+    recomputeOpeningDelayIfRoundStart();
+    syncOpeningDelayControl();
+    updateScoreboard();
+    openingDelayFixedButton.blur?.();
+  });
+  playSpeedSelect?.addEventListener("change", () => {
+    const wasStep = isStepPlayPace(playPace);
+    playPace = normalisePlayPace(playSpeedSelect.value);
+    const nowStep = isStepPlayPace(playPace);
+    try { localStorage.setItem(PLAY_PACE_STORAGE_KEY, playPace); } catch { /* optional */ }
+    keyboard.clear();
+    playStepInput.reset();
+    accumulator = 0;
+    last = performance.now();
+    if (mode === "play") {
+      if (nowStep) {
+        paused = false;
+        previousRenderState = null;
+      } else if (wasStep) {
+        // Pause safely when switching back from frame-by-frame to timed speed
+        // so the opponent never ambushes the player mid-mouse-click.
+        paused = true;
+      }
+      syncPlaySpeedControl();
+      recomputeOpeningDelayIfRoundStart();
+      syncOpeningDelayControl();
+      syncPickers(playConfig);
+      syncPauseButton();
+      updateScoreboard();
+      syncRecordControls();
+    }
+    document.activeElement?.blur?.();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (!isPlayStepMode() || historyReplay) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (document.querySelector("dialog[open]")) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.matches("input, select, textarea, button") || target.isContentEditable)) {
+      return;
+    }
+    // While auto-settling, only Enter (skip remaining settlement frames) is accepted.
+    if (isPlayStepAutoSettling()) {
+      const resolved = playStepInput.resolveKey(event.code, event.key);
+      if (resolved?.kind === "enter") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        commitPlayStepFrame(0, { idleEnter: true });
+      }
+      return;
+    }
+    if (playStepInput.handleKeyDown(event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener("keyup", (event) => {
+    if (!isPlayStepMode() && !playStepInput.active) return;
+    if (playStepInput.handleKeyUp(event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener("blur", () => {
+    if (isPlayStepMode()) playStepInput.handleBlur();
+  });
   pauseButton.addEventListener("click", () => togglePause());
   soundButton.addEventListener("click", () => toggleSound());
   [...controllerSelects, playOpponentSelect].forEach(select => select.addEventListener("change", () => {
@@ -5756,7 +7930,9 @@ async function boot() {
     try {
       localStorage.setItem(OPENING_DELAY_STORAGE_KEY, String(openingDelaySeconds));
     } catch { /* optional */ }
+    recomputeOpeningDelayIfRoundStart();
     syncOpeningDelayControl();
+    updateScoreboard();
   });
   // In real-time play, mouse-pressing a HUD action must not redirect game keys
   // even before the button is released. Cancel mouse focus, not activation.
@@ -5781,12 +7957,18 @@ async function boot() {
       return;
     }
     if (mode === "tas") return; // The editor has its own timeline/game focus zones.
+    if (button.id === "match-history-toggle" || button.closest("#match-history-drawer, #history-replay-bar")) return;
     if (button.classList.contains("controller-trigger") && button.getAttribute("aria-expanded") === "true") return;
     if (button.matches('[role="option"]') || button.closest(".stage-toolbar, .stage-match-actions, #play-config, #watch-config, #viewer-utilities"))
       canvas.focus({ preventScroll: true });
   });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('dialog[open], .controller-trigger[aria-expanded="true"]')) return;
+    if (historyDrawerOpen) {
+      event.preventDefault();
+      setHistoryDrawerOpen(false);
+      return;
+    }
     if (stage.classList.contains("pseudo-fullscreen") && !fullscreenElement()) {
       event.preventDefault();
       releaseOrientationLock();
@@ -5804,29 +7986,151 @@ async function boot() {
       applyThemeMode(next);
     });
   }
-  document.getElementById("palette-open")?.addEventListener("click", () => openPaletteDialog());
+  const paletteOpenBtn = document.getElementById("palette-open");
+  paletteOpenBtn?.addEventListener("pointerenter", () => prewarmPaletteDialog(), { once: true });
+  paletteOpenBtn?.addEventListener("focus", () => prewarmPaletteDialog(), { once: true });
+  paletteOpenBtn?.addEventListener("click", () => openPaletteDialog());
+  // Also pre-warm lazily once the page settles so even an immediate click opens in <16 ms.
+  if (typeof requestIdleCallback === "function") requestIdleCallback(() => prewarmPaletteDialog(), { timeout: 1500 });
+  else setTimeout(() => prewarmPaletteDialog(), 900);
   helpToggle.addEventListener("click", () => {
+    tasUI?.hideEvalPopover?.(true);
+    renderHelpDialog(t());
     if (!helpDialog?.open) helpDialog?.showModal();
     helpToggle.blur();
   });
   modelLibraryButton?.addEventListener("click", () => { openModelLibrary(); modelLibraryButton.blur(); });
+  modelLoadPill?.addEventListener("click", () => { openModelLibrary(); modelLoadPill.blur(); });
   recordButton.addEventListener("click", () => toggleMatchRecording());
-  autoRecordInput.addEventListener("change", () => {
-    autoRecord = autoRecordInput.checked;
-    try { localStorage.setItem(autoRecordKey, autoRecord ? '1' : '0'); } catch { /* Session-only. */ }
-    syncRecordControls();
-    // Turning auto-record off finalizes the automatic tape it owns; a manually
-    // started recording keeps running until its own stop button is pressed.
-    if (!autoRecord && matchRecorder && !matchRecorder.manual) finalizeMatchRecording();
-    // Enabling auto-record cannot join a match already in progress, so it
-    // starts a fresh recorded one, exactly like the Record button.
-    if (autoRecord && mode !== 'tas' && !matchRecorder) {
-      recordStartManual = false;
-      paused = false;
-      syncPauseButton();
-      newGame();
+  matchHistoryToggle?.addEventListener("click", () => {
+    setHistoryDrawerOpen(!historyDrawerOpen);
+    matchHistoryToggle.blur?.();
+  });
+  document.getElementById("history-drawer-close")?.addEventListener("click", () => setHistoryDrawerOpen(false));
+  document.getElementById("history-drawer-settings-btn")?.addEventListener("click", () => {
+    const panel = document.getElementById("history-drawer-settings");
+    const btn = document.getElementById("history-drawer-settings-btn");
+    if (!panel) return;
+    const opening = panel.dataset.collapsed === "1";
+    panel.dataset.collapsed = opening ? "0" : "1";
+    btn?.setAttribute("aria-expanded", String(opening));
+    btn?.classList.toggle("active", opening);
+  });
+  document.getElementById("history-auto-record")?.addEventListener("change", (ev) => {
+    setAutoRecordEnabled(ev.target.checked);
+  });
+  document.getElementById("history-cleanup-enabled")?.addEventListener("change", (ev) => {
+    historyCleanupPrefs.enabled = !!ev.target.checked;
+    saveHistoryCleanupPrefs();
+    syncHistoryDrawerChrome();
+    if (historyCleanupPrefs.enabled) void runHistoryCleanup();
+  });
+  document.getElementById("history-cleanup-rule")?.addEventListener("change", (ev) => {
+    historyCleanupPrefs.rule = ev.target.value;
+    saveHistoryCleanupPrefs();
+    if (historyCleanupPrefs.enabled) void runHistoryCleanup();
+  });
+  document.getElementById("history-cleanup-now")?.addEventListener("click", async () => {
+    const res = await runHistoryCleanup({ manual: true });
+    const zh = lang === "zh";
+    if (res?.error) setHistoryDrawerStatus(res.error, true);
+    else if (res?.deleted > 0) setHistoryDrawerStatus(zh ? `已清理 ${res.deleted} 条旧对战历史` : `Cleaned ${res.deleted} old records`);
+    else setHistoryDrawerStatus(zh ? "没有需要清理的历史记录（收藏项始终保留）" : "No history records needed cleanup");
+    await refreshMatchHistoryDrawer();
+  });
+  document.getElementById("history-drawer-filters")?.addEventListener("click", (ev) => {
+    const btn = ev.target?.closest?.("[data-history-filter]");
+    if (!btn) return;
+    historyFilter = btn.dataset.historyFilter || "all";
+    renderMatchHistoryList();
+  });
+  document.getElementById("history-drawer-search")?.addEventListener("input", (ev) => {
+    historySearchQuery = ev.target.value || "";
+    renderMatchHistoryList();
+  });
+  document.getElementById("history-open-folder")?.addEventListener("click", () => {
+    const firstMatch = historyRecordsCache[0]?.id ?? null;
+    tasProjects?.reveal?.(firstMatch).catch((err) => setHistoryDrawerStatus(err?.message ?? String(err), true));
+  });
+  document.getElementById("history-open-tas-library")?.addEventListener("click", () => {
+    if (historyReplay) stopHistoryReplay({ restoreLive: false });
+    setHistoryDrawerOpen(false);
+    setMode("tas");
+    setTimeout(() => tasUI?.openProjectDialog?.(), 40);
+  });
+  // In-place left-canvas replay bar bindings
+  document.getElementById("history-replay-exit")?.addEventListener("click", () => stopHistoryReplay());
+  document.getElementById("history-replay-open-tas")?.addEventListener("click", () => {
+    if (historyReplay?.id) openRecordInTas(historyReplay.id);
+  });
+  document.getElementById("history-replay-play")?.addEventListener("click", () => {
+    if (!historyReplay) return;
+    const s = historyReplay.session;
+    const atEnd = s.activeMapIndex >= s.maps.length - 1 && s.frame >= (s.playableLength ?? s.length ?? 0);
+    if (historyReplay.paused && atEnd) {
+      s.selectMap(0);
+      s.seek(0);
+      historyReplay.previousRenderState = null;
+    }
+    historyReplay.paused = !historyReplay.paused;
+    historyReplay.last = performance.now();
+    historyReplay.accumulator = 0;
+    paintHistoryReplayFrame(1);
+  });
+  document.getElementById("history-replay-speed")?.addEventListener("click", () => {
+    if (!historyReplay) return;
+    const idx = HISTORY_REPLAY_SPEEDS.indexOf(historyReplay.speed);
+    historyReplay.speed = HISTORY_REPLAY_SPEEDS[(idx + 1) % HISTORY_REPLAY_SPEEDS.length];
+    syncHistoryReplayBar();
+  });
+  document.getElementById("history-replay-prev-map")?.addEventListener("click", () => {
+    if (!historyReplay) return;
+    const s = historyReplay.session;
+    if (s.frame > 0) s.seek(0);
+    else if (s.activeMapIndex > 0) s.selectMap(s.activeMapIndex - 1);
+    historyReplay.previousRenderState = null;
+    paintHistoryReplayFrame(1);
+  });
+  document.getElementById("history-replay-next-map")?.addEventListener("click", () => {
+    if (!historyReplay) return;
+    const s = historyReplay.session;
+    if (s.activeMapIndex + 1 < s.maps.length) {
+      s.selectMap(s.activeMapIndex + 1);
+      historyReplay.previousRenderState = null;
+      paintHistoryReplayFrame(1);
     }
   });
+  document.getElementById("history-replay-maps")?.addEventListener("click", (ev) => {
+    const btn = ev.target?.closest?.("[data-replay-map]");
+    if (!btn || !historyReplay) return;
+    const idx = Number(btn.dataset.replayMap);
+    if (Number.isInteger(idx) && idx >= 0 && idx < historyReplay.session.maps.length) {
+      historyReplay.session.selectMap(idx);
+      historyReplay.session.seek(0);
+      historyReplay.previousRenderState = null;
+      paintHistoryReplayFrame(1);
+    }
+  });
+  document.getElementById("history-replay-range")?.addEventListener("input", (ev) => {
+    if (!historyReplay) return;
+    const target = Number(ev.target.value);
+    if (!Number.isFinite(target)) return;
+    historyReplay.session.seek(Math.max(0, Math.round(target)));
+    historyReplay.previousRenderState = null;
+    paintHistoryReplayFrame(1);
+  });
+  recordNoticeClose?.addEventListener("click", () => { hideRecordNotice(); });
+  recordNotice?.addEventListener("pointerenter", () => { pauseRecordNoticeAutoClose(); });
+  recordNotice?.addEventListener("pointerleave", () => { resumeRecordNoticeAutoClose(); });
+  recordNotice?.addEventListener("focusin", () => { pauseRecordNoticeAutoClose(); });
+  recordNotice?.addEventListener("focusout", (event) => {
+    if (!recordNotice.contains(event.relatedTarget)) resumeRecordNoticeAutoClose();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!recordNoticeState || recordNotice.hidden) return;
+    if (recordNotice.contains(event.target) || recordButton?.contains?.(event.target)) return;
+    hideRecordNotice();
+  }, true);
   recordNoticeOpen.addEventListener("click", () => {
     const state = recordNoticeState;
     if (!state?.saved || !state.record.id) return;

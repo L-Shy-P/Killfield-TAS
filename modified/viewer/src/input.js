@@ -53,19 +53,36 @@ function eventKey(e) {
   return CODE_TO_KEY[e.code] ?? e.key.toLowerCase();
 }
 
+// Numpad 9-grid movement for Play timed mode (works with NumLock ON and OFF).
+const NUMPAD_DRIVE_ACTIONS = Object.freeze({
+  Numpad1: ["backup", "turnLeft"],
+  Numpad2: ["backup"],
+  Numpad3: ["backup", "turnRight"],
+  Numpad4: ["turnLeft"],
+  Numpad5: [],
+  Numpad6: ["turnRight"],
+  Numpad7: ["forward", "turnLeft"],
+  Numpad8: ["forward"],
+  Numpad9: ["forward", "turnRight"],
+});
+
 // Keys we consume, so the page does not scroll out from under the game.
 const SWALLOW = new Set([
   "arrowup", "arrowdown", "arrowleft", "arrowright", " ",
+  "numpad1", "numpad2", "numpad3", "numpad4", "numpad5", "numpad6", "numpad7", "numpad8", "numpad9",
+  "numpadadd", "numpaddecimal",
 ]);
 
 /** Actions whose strength is time-weighted. Fire is deliberately absent. */
 const WINDOWED = ["forward", "backup", "turnLeft", "turnRight"];
 
 export class Keyboard {
-  constructor(target = window, clock = () => performance.now()) {
+  constructor(target = window, clock = () => performance.now(), { keymap = null } = {}) {
     this.pressed = new Set();
+    this.pressedActions = new Map(); // token -> Set<driveAction>
     this.enabled = true;
     this.clock = clock;
+    this.keymap = keymap;
     this.onReroll = null;
     this.onResetScore = null;
     this.onPause = null;
@@ -79,49 +96,70 @@ export class Keyboard {
 
     this._down = (e) => {
       if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (typeof document !== "undefined" && document.querySelector?.("dialog[open]")) return;
       const target = e.target;
       if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement
           && (target.matches("input, select, textarea, button") || target.isContentEditable)) {
         return;
       }
       const k = eventKey(e);
-      if (SWALLOW.has(k)) e.preventDefault();
-      if (k === "r") {
-        if (!e.repeat && this.onReroll) this.onReroll();
-        return;
-      }
-      if (k === "c") {
-        if (!e.repeat && this.onResetScore) this.onResetScore();
-        return;
-      }
-      if (k === "g") {
+      if (SWALLOW.has(k) || SWALLOW.has(e.code?.toLowerCase?.())) e.preventDefault();
+
+      // Match global actions via shared keymap when provided (falling back to shipped defaults).
+      const km = this.keymap;
+      const kmAction = km ? km.resolve(e.code, k) : null;
+      if (km ? kmAction === "playback" : k === "g") {
+        e.preventDefault();
         if (!e.repeat && this.onPause) this.onPause();
         return;
       }
-      if (k === "f") {
+      if (km ? kmAction === "fullscreen" : k === "f") {
+        e.preventDefault();
         if (!e.repeat && this.onFullscreen) this.onFullscreen();
         return;
       }
-      if (k === "j") {
+      if (km ? kmAction === "record" : k === "j") {
+        e.preventDefault();
         if (!e.repeat && this.onRecord) this.onRecord();
         return;
       }
-      if (ALL_ACTION_KEYS.has(k) && this.onPlayAction) {
+      if (!kmAction && k === "r") {
+        if (!e.repeat && this.onReroll) this.onReroll();
+        return;
+      }
+      if (!kmAction && k === "c") {
+        if (!e.repeat && this.onResetScore) this.onResetScore();
+        return;
+      }
+
+      const driveActions = this._driveActionsForEvent(e, k);
+      if (driveActions.length && this.onPlayAction) {
         this.onPlayAction(k);
       }
       const hadFire = this.has("fire");
       const before = this.sampleStrengths();
-      this.pressed.add(k);
+      const token = e.code || k;
+      if (!Object.prototype.hasOwnProperty.call(NUMPAD_DRIVE_ACTIONS, e.code)) {
+        this.pressed.add(k);
+      }
+      if (driveActions.length) {
+        let set = this.pressedActions.get(token);
+        if (!set) this.pressedActions.set(token, set = new Set());
+        for (const act of driveActions) set.add(act);
+      }
       this._recordTransition(before);
-      if (!hadFire && BINDINGS.fire.includes(k) && this.onFireChange) {
+      if (!hadFire && driveActions.includes("fire") && this.onFireChange) {
         this.onFireChange(true);
       }
     };
     this._up = (e) => {
       const key = eventKey(e);
-      const wasFire = BINDINGS.fire.includes(key) && this.pressed.has(key);
+      const token = e.code || key;
+      const wasFire = this.has("fire");
       const before = this.sampleStrengths();
       this.pressed.delete(key);
+      this.pressedActions.delete(token);
+      if (token !== key) this.pressedActions.delete(key);
       this._recordTransition(before);
       if (wasFire && !this.has("fire") && this.onFireChange) this.onFireChange(false);
     };
@@ -133,10 +171,50 @@ export class Keyboard {
     target.addEventListener("blur", this._blur);
   }
 
-  sampleStrengths() {
-    const strengths = {};
+  _driveActionsForEvent(e, k) {
+    if (Object.prototype.hasOwnProperty.call(NUMPAD_DRIVE_ACTIONS, e.code)) {
+      return NUMPAD_DRIVE_ACTIONS[e.code].slice();
+    }
+    const km = this.keymap;
+    if (km) {
+      const out = [];
+      const map = [
+        ["forward", "forward"],
+        ["reverse", "backup"],
+        ["left", "turnLeft"],
+        ["right", "turnRight"],
+        ["fire", "fire"],
+      ];
+      for (const [id, playAction] of map) {
+        if (km.matchesAction(id, e.code, k)) out.push(playAction);
+      }
+      // Preserve upstream Play-mode extra aliases (E=forward, Q/M=fire) when uncustomized
+      // and not claimed by an active Play-mode shortcut.
+      const playGlobal = new Set(["playback", "fullscreen", "record"]);
+      if (!out.length && !playGlobal.has(km.actionForCode(e.code))) {
+        if (!km.isCustom("forward") && k === "e") out.push("forward");
+        if (!km.isCustom("fire") && (k === "q" || k === "m")) out.push("fire");
+      }
+      return out;
+    }
+    const out = [];
     for (const [action, keys] of Object.entries(BINDINGS)) {
-      strengths[action] = keys.some((key) => this.pressed.has(key)) ? 1 : 0;
+      if (keys.includes(k)) out.push(action);
+    }
+    return out;
+  }
+
+  sampleStrengths() {
+    const strengths = { forward: 0, backup: 0, turnLeft: 0, turnRight: 0, fire: 0 };
+    if (this.pressedActions.size) {
+      for (const set of this.pressedActions.values()) {
+        for (const action of set) strengths[action] = 1;
+      }
+    }
+    if (!this.keymap) {
+      for (const [action, keys] of Object.entries(BINDINGS)) {
+        if (keys.some((key) => this.pressed.has(key))) strengths[action] = 1;
+      }
     }
     return strengths;
   }
@@ -190,8 +268,13 @@ export class Keyboard {
 
   has(action, strengths = null) {
     if (strengths !== null) return strengths[action] > 0;
-    for (const key of BINDINGS[action]) {
-      if (this.pressed.has(key)) return true;
+    for (const set of this.pressedActions.values()) {
+      if (set.has(action)) return true;
+    }
+    if (!this.keymap) {
+      for (const key of BINDINGS[action]) {
+        if (this.pressed.has(key)) return true;
+      }
     }
     return false;
   }
@@ -208,6 +291,7 @@ export class Keyboard {
     const hadFire = this.has("fire");
     const before = this.sampleStrengths();
     this.pressed.clear();
+    this.pressedActions.clear();
     this._recordTransition(before);
     if (hadFire && this.onFireChange) this.onFireChange(false);
   }

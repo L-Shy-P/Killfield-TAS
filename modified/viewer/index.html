@@ -13,8 +13,9 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=tas-release-20261208a">
-<link rel="stylesheet" href="theme.css?v=tas-release-20261208a">
+<link rel="stylesheet" href="style.css?v=tas-release-20261214c">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261214c">
+<script>(function(){try{var t=localStorage.getItem('killfield-theme-v1');if(t==='page-dark'||t==='full-dark'){document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content='#131519';}}catch(e){}})();</script>
 </head>
 <body>
 <main>
@@ -28,36 +29,26 @@
       </nav>
       <div class="viewer-utilities" id="viewer-utilities">
         <div class="record-group">
+          <button id="match-history-toggle" type="button" class="quiet history-toggle-btn" aria-expanded="false" aria-controls="match-history-drawer" hidden>
+            <span id="match-history-dot" class="history-live-dot" aria-hidden="true"></span>
+            <span id="match-history-label"></span>
+          </button>
           <button id="match-record" type="button" class="quiet record-button" aria-keyshortcuts="J" hidden>
             <span id="record-indicator" class="record-indicator" aria-hidden="true"></span>
             <span id="record-label" class="record-label"></span>
           </button>
-          <label id="auto-record-field" class="record-auto" hidden>
-            <input id="auto-record" type="checkbox">
-            <span id="auto-record-label"></span>
-          </label>
         </div>
         <div class="utility-group">
           <button id="model-library" type="button" class="quiet" aria-haspopup="dialog"></button>
-          <span id="model-load-pill" class="model-load-pill" role="status" aria-live="polite" hidden>
-            <i class="model-load-pill-bar" aria-hidden="true"><i id="model-load-pill-fill"></i></i>
-            <span id="model-load-pill-text"></span>
-          </span>
           <button id="help-toggle" type="button" class="quiet" aria-haspopup="dialog" aria-controls="help-dialog"></button>
           <button id="tas-help" type="button" class="quiet" aria-haspopup="dialog" hidden></button>
           <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
           <div id="theme-toggle" class="theme-toggle" role="group" aria-label="主题 / Theme">
-            <button type="button" data-theme-mode="light" aria-pressed="true" aria-label="浅色" data-tip-head="浅色" data-tip-body="跟随系统纸张配色的浅色界面">☀</button>
-            <button type="button" data-theme-mode="page-dark" aria-pressed="false" aria-label="页面深色" data-tip-head="页面深色" data-tip-body="界面转为深色，地图与战车保持浅色渲染，不影响手感">◐</button>
-            <button type="button" data-theme-mode="full-dark" aria-pressed="false" aria-label="全屏深色" data-tip-head="全屏深色" data-tip-body="界面与竞技场一起转深色，黑方战车会自动提亮以保持可辨">●</button>
-            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" aria-label="自定义配色" data-tip-head="自定义配色" data-tip-keys="点击打开" data-tip-body="按分类调整界面、竞技场与战车颜色；每个主题各存一套">🎨</button>
-          </div>
-        </div>
-        <div id="record-notice" class="record-notice" hidden>
-          <span id="record-notice-text" class="record-notice-text"></span>
-          <div class="record-notice-actions">
-            <button id="record-notice-open" type="button"></button>
-            <button id="record-notice-delete" type="button"></button>
+            <button type="button" data-theme-mode="light" aria-pressed="true" aria-label="浅色" data-tip-head="浅色" data-tip-body="经典浅纸配色界面"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg></button>
+            <button type="button" data-theme-mode="page-dark" aria-pressed="false" aria-label="页面深色" data-tip-head="页面深色" data-tip-body="界面转为深色，地图与战车保持浅色渲染，不影响手感"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="8" cy="8" r="5.3"/><path d="M8 2.7a5.3 5.3 0 0 0 0 10.6Z" fill="currentColor" stroke="none"/></svg></button>
+            <button type="button" data-theme-mode="full-dark" aria-pressed="false" aria-label="全屏深色" data-tip-head="全屏深色" data-tip-body="界面与竞技场一起转深色，黑方战车会自动提亮以保持可辨"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M12.7 9.8A5.2 5.2 0 0 1 6.2 3.3a5.4 5.4 0 1 0 6.5 6.5Z"/></svg></button>
+            <span class="theme-toggle-sep" aria-hidden="true"></span>
+            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" aria-label="自定义配色" data-tip-head="自定义配色" data-tip-body="按分类调整界面、竞技场与战车颜色，内置多套预设；每个主题各存一套"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h.8a1.4 1.4 0 0 0 1.4-1.4c0-.4-.15-.74-.38-1a1.05 1.05 0 0 1 .78-1.75h1.2A2.4 2.4 0 0 0 13.8 7.3 5.4 5.4 0 0 0 8 2.2Z"/><circle cx="5.4" cy="7.5" r=".75" fill="currentColor" stroke="none"/><circle cx="7.4" cy="5.2" r=".75" fill="currentColor" stroke="none"/><circle cx="10.2" cy="5.8" r=".75" fill="currentColor" stroke="none"/></svg></button>
           </div>
         </div>
       </div>
@@ -132,6 +123,14 @@
       </div>
       <select id="play-opponent" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika">Laika</option><option value="hybrid" selected>Hybrid</option><option value="killfield">Killfield</option></select>
     </div>
+    <div class="controller-picker play-speed-picker" id="play-speed-field" data-theme-picker data-select-id="play-speed" data-label-id="play-speed-label">
+      <span id="play-speed-label">Pace</span>
+      <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>25 FPS (1×)</span><i aria-hidden="true"></i></button>
+      <div class="controller-menu" role="listbox" aria-hidden="true"></div>
+      <select id="play-speed" class="native-controller-select" tabindex="-1" aria-hidden="true"></select>
+    </div>
+    <button id="play-fast-settle" type="button" aria-pressed="false" class="toggle play-settle-toggle" hidden>Fast settle: off</button>
+    <button id="play-fast-after-death" type="button" aria-pressed="false" class="toggle play-settle-toggle" hidden>Post-death 1×: off</button>
     <button id="instant-turn" type="button" aria-pressed="false" class="toggle">No turn-rate limit: off</button>
     <div class="controller-picker" id="reaction-delay-field" data-theme-picker data-select-id="reaction-delay" data-label-id="reaction-delay-label">
       <span id="reaction-delay-label">Opponent delay</span>
@@ -144,8 +143,11 @@
       </div>
       <select id="reaction-delay" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="0">0 frames</option><option value="1">1 frame</option><option value="2">2 frames</option><option value="3">3 frames</option></select>
     </div>
-    <label class="range-field"><span id="forward-alignment-label">Wheel forward region</span><input id="forward-alignment" type="range" min="0" max="360" step="2.8125" value="270"><output id="forward-alignment-value" for="forward-alignment">270°</output></label>
-    <label class="range-field" id="opening-delay-field"><span id="opening-delay-label">Opening pause</span><input id="opening-delay" type="range" min="0" max="3" step="0.1" value="0.5"><output id="opening-delay-value" for="opening-delay">0.5 s</output></label>
+    <div class="opening-delay-group" id="opening-delay-group">
+      <label class="range-field" id="opening-delay-field"><span id="opening-delay-label">Opening pause</span><input id="opening-delay" type="range" min="0" max="3" step="0.1" value="0.5"><output id="opening-delay-value" for="opening-delay">0.5 s</output></label>
+      <button id="opening-delay-fixed" type="button" aria-pressed="false" class="toggle opening-fixed-toggle">Fixed pause: off</button>
+    </div>
+    <label class="range-field" id="forward-alignment-field"><span id="forward-alignment-label">Wheel forward region</span><input id="forward-alignment" type="range" min="0" max="360" step="2.8125" value="270"><output id="forward-alignment-value" for="forward-alignment">270°</output></label>
   </section>
 
   <section class="stage" id="stage">
@@ -163,6 +165,10 @@
       </div>
       <div class="stage-hud-right" id="stage-hud-right">
         <div id="tas-ammo" class="tas-ammo" hidden></div>
+        <div id="play-step-hud" class="play-step-hud" hidden aria-live="polite">
+          <span class="play-step-badge" id="play-step-badge"></span>
+          <span class="play-step-keys" id="play-step-keys"></span>
+        </div>
         <div class="actions stage-match-actions">
           <button id="reroll" type="button" class="stage-action-btn" aria-keyshortcuts="R">New maze (R)</button>
           <button id="reset-score" type="button" class="stage-action-btn" aria-keyshortcuts="C">Reset score (C)</button>
@@ -193,6 +199,25 @@
         </div>
       </div>
     </div>
+    <section id="history-replay-bar" class="history-replay-bar" hidden aria-label="Match history replay controls">
+      <div class="history-replay-top">
+        <span class="history-replay-pill" id="history-replay-pill"></span>
+        <strong class="history-replay-title" id="history-replay-title"></strong>
+        <div class="history-replay-maps" id="history-replay-maps"></div>
+        <div class="history-replay-top-actions">
+          <button id="history-replay-open-tas" type="button" class="history-replay-tas-btn"></button>
+          <button id="history-replay-exit" type="button" class="history-replay-exit-btn"></button>
+        </div>
+      </div>
+      <div class="history-replay-transport">
+        <button id="history-replay-prev-map" type="button" class="history-replay-icon-btn" aria-label="Previous map">‹</button>
+        <button id="history-replay-play" type="button" class="history-replay-play-btn" aria-label="Play / Pause">▶</button>
+        <button id="history-replay-next-map" type="button" class="history-replay-icon-btn" aria-label="Next map">›</button>
+        <input id="history-replay-range" type="range" min="0" max="0" value="0" class="history-replay-range" aria-label="Replay frame">
+        <span id="history-replay-pos" class="history-replay-pos">0 / 0</span>
+        <button id="history-replay-speed" type="button" class="history-replay-speed-btn" aria-label="Replay speed">1×</button>
+      </div>
+    </section>
     <section id="tas-global" class="tas-global" data-tas-zone="global"></section>
     <div id="touch-controls" class="touch-controls" hidden>
       <div class="touch-left-control">
@@ -225,11 +250,100 @@
 
 <dialog id="help-dialog" class="tas-dialog help-dialog" aria-labelledby="help-title">
   <div class="tas-help-heading">
-    <h2 id="help-title">Keyboard shortcuts</h2>
-    <form method="dialog"><button type="submit" id="help-close" aria-label="Close shortcuts" autofocus>×</button></form>
+    <div class="tas-help-heading-left">
+      <h2 id="help-title">Keyboard shortcuts</h2>
+      <span id="help-custom-pill" class="tas-keys-custom-pill" hidden></span>
+    </div>
+    <div class="tas-help-heading-actions">
+      <button id="help-edit-toggle" type="button" class="tas-keys-mode-btn" aria-pressed="false"></button>
+      <form method="dialog"><button type="submit" id="help-close" aria-label="Close shortcuts" autofocus>×</button></form>
+    </div>
   </div>
   <div class="tas-help-sections" id="help-rows"></div>
 </dialog>
+
+<button id="model-load-pill" type="button" class="model-load-pill" role="status" aria-live="polite" hidden data-tip-head="模型后台加载中" data-tip-body="点击打开模型库查看详细进度；期间可继续操作或先使用其他模型">
+  <i class="model-load-pill-bar" aria-hidden="true"><i id="model-load-pill-fill"></i></i>
+  <span id="model-load-pill-text"></span>
+</button>
+
+<aside id="match-history-drawer" class="history-drawer" aria-labelledby="history-drawer-title" aria-hidden="true">
+  <div class="history-drawer-head">
+    <div class="history-drawer-title-group">
+      <h2 id="history-drawer-title"></h2>
+      <span id="history-drawer-live-badge" class="history-live-badge" hidden></span>
+    </div>
+    <div class="history-drawer-head-actions">
+      <button id="history-drawer-settings-btn" type="button" class="history-icon-btn" aria-expanded="false" aria-controls="history-drawer-settings"></button>
+      <button id="history-drawer-close" type="button" class="history-close-btn" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div id="history-drawer-settings" class="tas-collapse-box history-settings-collapse" data-collapsed="1">
+    <div class="tas-collapse-inner">
+      <div class="history-settings-card">
+        <div class="history-setting-row">
+          <div class="history-setting-copy">
+            <strong id="history-auto-record-title"></strong>
+            <span id="history-auto-record-desc"></span>
+          </div>
+          <label class="tas-switch"><input id="history-auto-record" type="checkbox" checked><span class="tas-switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="history-setting-row">
+          <div class="history-setting-copy">
+            <strong id="history-cleanup-title"></strong>
+            <span id="history-cleanup-desc"></span>
+          </div>
+          <label class="tas-switch"><input id="history-cleanup-enabled" type="checkbox"><span class="tas-switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div id="history-cleanup-options" class="history-cleanup-options" hidden>
+          <select id="history-cleanup-rule" aria-label="Auto-cleanup rule">
+            <option value="count:20">20</option>
+            <option value="count:50" selected>50</option>
+            <option value="count:100">100</option>
+            <option value="days:7">7d</option>
+            <option value="days:30">30d</option>
+          </select>
+          <button id="history-cleanup-now" type="button"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="history-drawer-toolbar">
+    <div id="history-drawer-filters" class="tas-segmented history-filters" role="tablist">
+      <button type="button" role="tab" data-history-filter="all" aria-selected="true"></button>
+      <button type="button" role="tab" data-history-filter="play" aria-selected="false"></button>
+      <button type="button" role="tab" data-history-filter="watch" aria-selected="false"></button>
+      <button type="button" role="tab" data-history-filter="favorites" aria-selected="false"></button>
+    </div>
+    <input id="history-drawer-search" type="search" class="history-search" autocomplete="off">
+  </div>
+  <div id="history-drawer-list" class="history-list" role="list"></div>
+  <p id="history-drawer-status" class="tas-note history-status" role="status"></p>
+  <div class="history-drawer-footer">
+    <button id="history-open-folder" type="button" hidden></button>
+    <button id="history-open-tas-library" type="button"></button>
+  </div>
+</aside>
+
+<div id="record-notice" class="record-notice" role="status" aria-live="polite" hidden>
+  <div class="record-notice-head">
+    <span id="record-notice-text" class="record-notice-text"></span>
+    <button id="record-notice-close" type="button" class="record-notice-close" aria-label="关闭提示">×</button>
+  </div>
+  <div class="record-notice-actions">
+    <button id="record-notice-open" type="button"></button>
+    <button id="record-notice-delete" type="button"></button>
+  </div>
+  <i id="record-notice-timer" class="record-notice-timer" aria-hidden="true"></i>
+</div>
+
+<div id="tas-eval-popover" class="tas-eval-popover" popover="manual" role="tooltip" aria-hidden="true">
+  <div class="tas-eval-pop-title">
+    <strong id="tas-eval-pop-head"></strong>
+    <span id="tas-eval-pop-keys" class="tas-tip-keys" hidden></span>
+  </div>
+  <span id="tas-eval-pop-body"></span>
+</div>
 
 <div id="boot-overlay" class="boot-overlay" role="status" aria-live="polite">
   <div class="boot-card">
@@ -240,6 +354,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=tas-release-20261208a"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261215b"></script>
 </body>
 </html>

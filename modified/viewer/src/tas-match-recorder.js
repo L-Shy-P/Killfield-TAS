@@ -16,8 +16,8 @@
  * Frames are grouped into one map per engine round, exactly like TasProject:
  * the frame that reports NewRound is the last frame of the previous map.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, seatRolesValue } from './tas.js?v=tas-release-20261208a';
-import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=tas-release-20261208a';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, seatRolesValue } from './tas.js?v=tas-release-20261215b';
+import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=tas-release-20261215b';
 import { rankedAction } from './tas-ranked-replay.js?v=record-20261126';
 
 export const NO_ACTION = 255;
@@ -107,12 +107,14 @@ export class MatchRecorder {
         | (axes[2] > 0 ? 4 : 0) | (axes[3] > 0 ? 8 : 0) | (fire ? 16 : 0);
       const snap = human?.snap;
       const hasSnap = snap !== null && snap !== undefined;
-      // Always keep the analog control record, even for binary keyboard axes:
-      // replay must use the continuous input path, not the discrete ten-degree
-      // lattice an ordinary TAS pad frame uses. One missing detail array would
-      // make the replayed turn rate diverge from the live match.
-      inputs[2] = [...axes, ...edges];
-      this.usesStrengths = true;
+      if (!human?.discrete || edges.length || hasSnap) {
+        // Always keep the analog control record for continuous real-time play:
+        // replay must use the continuous input path, not the discrete ten-degree
+        // lattice an ordinary TAS pad frame uses. Discrete frame-by-frame Play
+        // matches use the exact TAS discrete path so they omit inputs[2].
+        inputs[2] = [...axes, ...edges];
+        this.usesStrengths = true;
+      }
       if (hasSnap) {
         inputs[3] = snap;
         this.hasSnap = true;
@@ -131,8 +133,8 @@ export class MatchRecorder {
     }
   }
 
-  finish() {
-    this.finished = true;
+  /** Build a portable TAS project object without ending the live recording. */
+  snapshot() {
     const maps = this.maps.map((map) => ({ ...map, inputs: map.inputs.map((input) => [...input]), frame: 0 }));
     while (maps.length > 1 && !maps[maps.length - 1].inputs.length) maps.pop();
     if (!maps.length || !maps.some((map) => map.inputs.length)) return null;
@@ -146,6 +148,11 @@ export class MatchRecorder {
       maps,
       slots: [],
     };
+  }
+
+  finish() {
+    this.finished = true;
+    return this.snapshot();
   }
 
   get replayEligible() {
