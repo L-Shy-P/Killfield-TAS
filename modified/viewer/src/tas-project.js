@@ -4,7 +4,7 @@
  */
 import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261222a';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261216a';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261224b';
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;

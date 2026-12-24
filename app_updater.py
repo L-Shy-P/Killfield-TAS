@@ -6,6 +6,7 @@ use Windows built-in `curl.exe` (Schannel TLS + HTTP Range resume).
 """
 from __future__ import annotations
 
+import concurrent.futures
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -1112,9 +1113,48 @@ class AppManager:
                 total_delta_bytes += expected_size
 
         has_update = (len(changed_files) > 0 and (is_newer_version(remote_version, self.active_version) or bool(manifest_override))) or shell_required
+        mirror_labels = {
+            "gitee": "Gitee",
+            "github": "GitHub",
+            "huggingface": "Hugging Face",
+            "hf-mirror": "HF-Mirror",
+            "custom": "Custom",
+        }
+        sources: list[str] = [mirror_labels.get(mirror_name, mirror_name)]
+        if not manifest_override:
+            settings = self.get_settings()
+            other_urls = [
+                (m, u) for m, u in self.build_manifest_urls(settings, None, probe=False)
+                if m != mirror_name
+            ]
+            seen_mirrors = {mirror_name}
+            unique_others = []
+            for m, u in other_urls:
+                if m not in seen_mirrors:
+                    seen_mirrors.add(m)
+                    unique_others.append((m, u))
+            def _probe_same_ver(item: tuple[str, str]) -> str | None:
+                m, u = item
+                bypass = bool(settings.get("bypassProxyForDomestic", True)) and _is_domestic_url(u)
+                try:
+                    raw = fetch_url_bytes(u, timeout=3.5, bypass_proxy=bypass, max_bytes=1024 * 1024)
+                    data = json.loads(raw.decode("utf-8"))
+                    if isinstance(data, dict) and str(data.get("version") or "") == remote_version:
+                        return mirror_labels.get(m, m)
+                except Exception:
+                    return None
+                return None
+            if unique_others:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(unique_others)) as pool:
+                    for label in pool.map(_probe_same_ver, unique_others):
+                        if label and label not in sources:
+                            sources.append(label)
+
         result = {
             "checkedAt": _utc_now(),
             "mirror": mirror_name,
+            "mirrorLabel": mirror_labels.get(mirror_name, mirror_name),
+            "sources": sources,
             "manifestUrl": manifest_url,
             "currentVersion": self.active_version,
             "baseVersion": self.base_version,

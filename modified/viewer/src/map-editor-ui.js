@@ -16,10 +16,10 @@ import {
   MAP_COLOR_PRESETS, TANKTROUBLE_MAZE_COLOURS, sanitizeColour, colourLuminance,
 } from './theme-palette.js?v=tas-release-20261222a';
 import {
-  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H,
+  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H, isMapOversizedForAi,
   createBlankMap, cloneMapData, sanitizeMapEntry, canonicalMapHash,
   analyseCustomMap, groupIdenticalMaps, computePoolProbabilities,
-} from './map-library.js?v=tas-release-20261222a';
+} from './map-library.js?v=tas-release-20261224a';
 import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261205';
 
 const ROLE_FILLS = {
@@ -91,6 +91,8 @@ function copyFor(lang) {
     warnDisconnected: zh ? '存在隔离区域' : 'Isolated tiles',
     warnSingleSpawn: zh ? '建议至少放置 2 个出生点' : 'Place ≥2 spawns',
     warnSpawns: zh ? '所有出生点须互相连通' : 'Spawns must connect',
+    warnOversizedAi: (w, h) => zh ? `超出 AI 范围（${w}×${h} > 12×10）· 无法运行 AI` : `Exceeds AI limit (${w}×${h} > 12×10) · No AI`,
+    oversizedTag: zh ? '超 AI 范围 · 无法运行 AI' : 'Too large · No AI',
     tabLibrary: zh ? '地图列表' : 'Library',
     tabRandom: zh ? '随机配置' : 'Random',
     newMap: zh ? '新建空白' : 'New map',
@@ -709,23 +711,52 @@ class MazeEditorSurface {
     return [x1, y1, x1, y1 + s];
   }
 
+  spawnBuildTileFX(gx, gy, color) {
+    const [x0, y0] = this.cellToPx(gx, gy);
+    const s = this.view.s;
+    const cx = x0 + s / 2, cy = y0 + s / 2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 28 + Math.random() * 34;
+      this.particles.push({
+        kind: 'wisp',
+        x: cx + Math.cos(a) * s * 0.28,
+        y: cy + Math.sin(a) * s * 0.28,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        size: 4 + Math.random() * 3,
+        seed: Math.random() * 100,
+        rot: Math.random() * Math.PI * 2,
+        vr: (Math.random() - 0.5) * 2.5,
+        t: 0, dur: 0.28 + Math.random() * 0.12, color,
+      });
+    }
+    this.particles.push({
+      kind: 'tile-burst',
+      x: cx, y: cy, vx: 0, vy: 0, size: s,
+      rot: 0, vr: 0, t: 0, dur: 0.26, color,
+    });
+    this.scheduleFrame();
+  }
+
   spawnWallDust(x1, y1, x2, y2, color) {
     const horizontal = Math.abs(y2 - y1) < 0.01;
     const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
     const len = Math.hypot(x2 - x1, y2 - y1);
-    for (let i = 0; i < 6; i++) {
-      const along = (i / 5 - 0.5) * len * 0.85;
+    for (let i = 0; i < 7; i++) {
+      const along = (i / 6 - 0.5) * len * 0.9;
       const side = i % 2 === 0 ? 1 : -1;
       this.particles.push({
-        kind: 'dust',
+        kind: 'wisp',
         x: midX + (horizontal ? along : 0),
         y: midY + (horizontal ? 0 : along),
-        vx: horizontal ? (Math.random() - 0.5) * 18 : side * (22 + Math.random() * 24),
-        vy: horizontal ? side * (22 + Math.random() * 24) : (Math.random() - 0.5) * 18,
-        size: 3.5 + Math.random() * 2.8,
+        vx: horizontal ? (Math.random() - 0.5) * 22 : side * (26 + Math.random() * 28),
+        vy: horizontal ? side * (26 + Math.random() * 28) : (Math.random() - 0.5) * 22,
+        size: 3.2 + Math.random() * 3.0,
+        seed: Math.random() * 100,
         rot: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 2,
-        t: 0, dur: 0.34 + Math.random() * 0.14, color,
+        vr: (Math.random() - 0.5) * 3.2,
+        t: 0, dur: 0.34 + Math.random() * 0.16, color,
       });
     }
     this.shake = Math.max(this.shake, 1.5);
@@ -733,81 +764,95 @@ class MazeEditorSurface {
   }
 
   spawnWallShatter(x1, y1, x2, y2, color) {
-    // Official TankTrouble-inspired slanted wall shards that burst sideways, bounce, settle & fade!
+    // Rich angular masonry shards + jagged smoke wisps matching the broken wall color!
     const horizontal = Math.abs(y2 - y1) < 0.01;
     const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
     const len = Math.hypot(x2 - x1, y2 - y1);
-    const thick = Math.max(4, this.view.s / 11);
-    const pieces = 4 + Math.floor(Math.random() * 3);
+    const thick = Math.max(4.5, this.view.s / 10);
+    const pieces = 6 + Math.floor(Math.random() * 3);
     for (let i = 0; i < pieces; i++) {
-      const f0 = i / pieces - 0.5;
-      const f1 = (i + 1) / pieces - 0.5;
-      const fc = (f0 + f1) / 2;
+      const fc = (i + 0.5) / pieces - 0.5;
       const side = i % 2 === 0 ? 1 : -1;
-      const slant = (Math.random() - 0.5) * 0.25;
+      const slant = (Math.random() - 0.5) * 0.45;
       this.particles.push({
         kind: 'wall-shard',
         x: midX + (horizontal ? fc * len : 0),
         y: midY + (horizontal ? 0 : fc * len),
-        vx: (horizontal ? fc * 30 : side * (42 + Math.random() * 38)) + (Math.random() - 0.5) * 16,
-        vy: (horizontal ? side * (42 + Math.random() * 38) : fc * 30) - 18,
-        z: 0, vz: 0.75 + Math.random() * 0.6, gravityZ: 5.5,
-        w: Math.max(5, len / pieces + 2), h: thick, slant,
-        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 4.5,
-        rest: 0, maxRest: 0.42 + Math.random() * 0.2, lands: true,
-        t: 0, dur: 1.15, color,
+        vx: (horizontal ? fc * 42 : side * (50 + Math.random() * 48)) + (Math.random() - 0.5) * 20,
+        vy: (horizontal ? side * (50 + Math.random() * 48) : fc * 42) - 16,
+        z: 0, vz: 0.85 + Math.random() * 0.75, gravityZ: 5.8,
+        w: Math.max(5.5, len / pieces + 2.5), h: thick * (0.75 + Math.random() * 0.5), slant,
+        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 8.5,
+        rest: 0, maxRest: 0.45 + Math.random() * 0.22, lands: true,
+        t: 0, dur: 1.2, color,
+      });
+    }
+    for (let i = 0; i < 6; i++) {
+      const fc = (Math.random() - 0.5) * 0.9;
+      const side = Math.random() < 0.5 ? 1 : -1;
+      this.particles.push({
+        kind: 'gravel',
+        x: midX + (horizontal ? fc * len : 0),
+        y: midY + (horizontal ? 0 : fc * len),
+        vx: horizontal ? (Math.random() - 0.5) * 45 : side * (62 + Math.random() * 55),
+        vy: horizontal ? side * (62 + Math.random() * 55) : (Math.random() - 0.5) * 45,
+        z: 0, vz: 1.1 + Math.random() * 0.8, gravityZ: 6.2,
+        w: 2.5 + Math.random() * 2.5, h: 2.5 + Math.random() * 2.5,
+        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 16,
+        t: 0, dur: 0.46 + Math.random() * 0.18, color,
       });
     }
     this.spawnWallDust(x1, y1, x2, y2, color);
-    this.shake = Math.max(this.shake, 2.8);
+    this.shake = Math.max(this.shake, 3.0);
   }
 
   spawnTileCrumble(gx, gy, color) {
     const [x0, y0] = this.cellToPx(gx, gy);
     const s = this.view.s;
     const cx = x0 + s / 2, cy = y0 + s / 2;
-    const wedges = 5 + Math.floor(Math.random() * 3);
+    const wedges = 6 + Math.floor(Math.random() * 2);
     for (let i = 0; i < wedges; i++) {
       const a0 = (i / wedges) * Math.PI * 2;
       const a1 = ((i + 1) / wedges) * Math.PI * 2;
       const am = (a0 + a1) / 2;
-      const spd = 22 + Math.random() * 36;
+      const spd = 28 + Math.random() * 44;
       this.particles.push({
         kind: 'slab',
-        x: cx + Math.cos(am) * s * 0.14, y: cy + Math.sin(am) * s * 0.14,
+        x: cx + Math.cos(am) * s * 0.16, y: cy + Math.sin(am) * s * 0.16,
         vx: Math.cos(am) * spd, vy: Math.sin(am) * spd,
-        z: 0, vz: 0.2 + Math.random() * 0.35, gravityZ: 4.5,
-        r0: s * (0.28 + Math.random() * 0.12), aSpan: a1 - a0,
-        rot: am, vr: (Math.random() - 0.5) * 2.2,
-        t: 0, dur: 0.52 + Math.random() * 0.16, color, darken: true,
-      });
-    }
-    for (let i = 0; i < 8; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = 48 + Math.random() * 75;
-      this.particles.push({
-        kind: 'gravel',
-        x: cx + Math.cos(a) * s * 0.12, y: cy + Math.sin(a) * s * 0.12,
-        vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
-        z: 0, vz: 0.9 + Math.random() * 0.9, gravityZ: 5.0,
-        w: 3 + Math.random() * 3.5, h: 3 + Math.random() * 3.5,
-        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 12,
-        t: 0, dur: 0.44 + Math.random() * 0.18, color, darken: true,
+        z: 0, vz: 0.35 + Math.random() * 0.42, gravityZ: 4.8,
+        r0: s * (0.28 + Math.random() * 0.14), aSpan: a1 - a0,
+        rot: am, vr: (Math.random() - 0.5) * 3.8,
+        t: 0, dur: 0.56 + Math.random() * 0.16, color, darken: true,
       });
     }
     for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 52 + Math.random() * 82;
       this.particles.push({
-        kind: 'dust',
-        x: cx + Math.cos(a) * s * 0.2, y: cy + Math.sin(a) * s * 0.2,
-        vx: Math.cos(a) * (24 + Math.random() * 28),
-        vy: Math.sin(a) * (24 + Math.random() * 28),
-        size: 4.5 + Math.random() * 4.5,
-        rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 1.5,
-        t: 0, dur: 0.55 + Math.random() * 0.2, color,
+        kind: 'gravel',
+        x: cx + Math.cos(a) * s * 0.14, y: cy + Math.sin(a) * s * 0.14,
+        vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+        z: 0, vz: 0.9 + Math.random() * 0.95, gravityZ: 5.2,
+        w: 3 + Math.random() * 3.8, h: 2.5 + Math.random() * 3.5,
+        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 14,
+        t: 0, dur: 0.48 + Math.random() * 0.2, color, darken: true,
       });
     }
-    this.shake = Math.max(this.shake, 4.2);
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      this.particles.push({
+        kind: 'wisp',
+        x: cx + Math.cos(a) * s * 0.22, y: cy + Math.sin(a) * s * 0.22,
+        vx: Math.cos(a) * (24 + Math.random() * 32),
+        vy: Math.sin(a) * (24 + Math.random() * 32),
+        size: 4.5 + Math.random() * 4.5,
+        seed: Math.random() * 100,
+        rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 2.2,
+        t: 0, dur: 0.52 + Math.random() * 0.22, color,
+      });
+    }
+    this.shake = Math.max(this.shake, 4.4);
     this.scheduleFrame();
   }
 
@@ -1207,10 +1252,12 @@ class MazeEditorSurface {
       : analyseCustomMap(data);
     const pill = this.root.querySelector('[data-kme-status]');
     if (pill) {
-      pill.dataset.ok = analysis.ok ? '1' : '0';
+      const oversized = Boolean(analysis.oversizedAi);
+      pill.dataset.ok = analysis.ok ? (oversized ? 'warn' : '1') : '0';
       if (analysis.warnings.includes('too_small')) pill.textContent = c.warnSmall;
       else if (analysis.warnings.includes('enclosed_spawn')) pill.textContent = c.warnEnclosed;
       else if (analysis.warnings.includes('spawns_disconnected')) pill.textContent = c.warnSpawns;
+      else if (oversized) pill.textContent = c.warnOversizedAi(data.width, data.height);
       else if (analysis.warnings.includes('single_spawn')) pill.textContent = c.warnSingleSpawn;
       else if (analysis.warnings.includes('disconnected_tiles')) pill.textContent = `${c.warnDisconnected} · ${analysis.reachableCount}/${analysis.solidCount}`;
       else pill.textContent = c.okLabel(analysis.solidCount, analysis.spawnCount);
@@ -1661,6 +1708,7 @@ class MazeEditorSurface {
             }
             this.dragVisited.add(`t:${tx},${ty}`);
             this.triggerPop(`t:${tx},${ty}`, 'tile');
+            this.spawnBuildTileFX(tx, ty, this.paintColourChosen ? this.paintColour : floorDef);
           }
           return true;
         }
@@ -2023,6 +2071,12 @@ class MazeEditorSurface {
         const x0 = ox + tx * s, y0 = oy + ty * s;
         if (this.tool === 'build') {
           const exists = this.model.hasTile(tx, ty);
+          // Match hover preview strictly to the active drag stroke action!
+          if (this.dragState?.kind === 'wall') continue;
+          if (this.dragState?.kind === 'tile') {
+            if (this.dragState.value === 1 && exists) continue;
+            if (this.dragState.value === 0 && !exists) continue;
+          }
           if (!exists && !this.model.canAddTiles(targets)) continue;
           if (exists) {
             ctx.save();
@@ -2190,11 +2244,16 @@ class MazeEditorSurface {
         for (const [ori, ex, ey] of pairs) {
           const ok = this.tool === 'paint' ? this.model.canPaintEdge(ori, ex, ey) : this.model.canEditEdge(ori, ex, ey);
           if (!ok) continue;
+          const isBreak = this.tool === 'build' && this.model.isEdgeSet(ori, ex, ey);
+          if (this.tool === 'build' && this.dragState) {
+            if (this.dragState.kind === 'tile') continue;
+            if (this.dragState.kind === 'wall' && this.dragState.value === 1 && isBreak) continue;
+            if (this.dragState.kind === 'wall' && this.dragState.value === 0 && !isBreak) continue;
+          }
           const x1 = ox + ex * s;
           const y1 = oy + (ori === 'h' ? (ey + 1) * s : ey * s);
           const x2 = ori === 'h' ? x1 + s : x1;
           const y2 = ori === 'h' ? y1 : y1 + s;
-          const isBreak = this.tool === 'build' && this.model.isEdgeSet(ori, ex, ey);
           ctx.save();
           if (this.tool === 'paint') {
             ctx.strokeStyle = this.paintColour;
@@ -2242,9 +2301,26 @@ class MazeEditorSurface {
       }
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(zScale, zScale);
       ctx.globalAlpha = alpha;
-      if (p.kind === 'dust') {
-        ctx.fillStyle = isDark ? 'rgba(205,212,222,0.5)' : 'rgba(130,124,116,0.42)';
-        ctx.beginPath(); ctx.arc(0, 0, p.size * (1 + prog * 1.4), 0, Math.PI * 2); ctx.fill();
+      if (p.kind === 'tile-burst') {
+        const r = p.size * (0.48 + prog * 0.22);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(1.2, (1 - prog) * 3.5);
+        ctx.globalAlpha = (1 - prog) * 0.72;
+        ctx.strokeRect(-r, -r, r * 2, r * 2);
+      } else if (p.kind === 'wisp' || p.kind === 'dust') {
+        // Irregular angular smoke wisp (never a plain smooth circle!).
+        const r = p.size * (0.85 + prog * 1.15);
+        const sides = 7;
+        ctx.fillStyle = isDark ? 'rgba(205,212,222,0.44)' : 'rgba(116,110,102,0.36)';
+        ctx.beginPath();
+        for (let si = 0; si < sides; si++) {
+          const a = (si / sides) * Math.PI * 2;
+          const rad = r * (0.68 + 0.42 * Math.abs(Math.sin((p.seed ?? 1) + si * 2.13)));
+          const px = Math.cos(a) * rad, py = Math.sin(a) * rad;
+          if (si === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
       } else if (p.kind === 'wall-shard') {
         ctx.fillStyle = p.color;
         ctx.beginPath();
@@ -2252,13 +2328,17 @@ class MazeEditorSurface {
         ctx.lineTo(p.w / 2 + p.slant * p.h, -p.h / 2);
         ctx.lineTo(p.w / 2 - p.slant * p.h, p.h / 2);
         ctx.lineTo(-p.w / 2 + p.slant * p.h, p.h / 2);
-        ctx.closePath(); ctx.fill();
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
       } else if (p.kind === 'slab') {
         ctx.fillStyle = p.color;
         ctx.beginPath(); ctx.moveTo(0, 0);
         ctx.arc(0, 0, p.r0, -p.aSpan / 2, p.aSpan / 2);
         ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.strokeStyle = 'rgba(0,0,0,0.30)'; ctx.lineWidth = 1.2; ctx.stroke();
       } else {
         ctx.fillStyle = p.color; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
       }
@@ -2596,6 +2676,7 @@ export function mountMapsWorkspace(container, {
             <strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong>
             ${g.count > 1 ? `<span class="mw-count-badge">${c.copyCount(g.count)}</span>` : ''}
             ${m.group ? `<span class="mw-group-tag">${escapeHtml(m.group)}</span>` : ''}
+            ${isMapOversizedForAi(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnOversizedAi(m.width, m.height))}">${escapeHtml(c.oversizedTag)}</span>` : ''}
           </div>
           <div class="mw-card-meta">
             <span>${m.width}×${m.height}</span>

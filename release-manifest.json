@@ -1,15 +1,42 @@
 {
   "format": "killfield-tas-release-manifest",
   "schema": 1,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "minShellVersion": "0.2.0",
-  "releasedAt": "2026-12-24T03:10:56Z",
+  "releasedAt": "2026-12-24T07:08:55Z",
   "changelog": [
-    "统一左红右黑居中比分板与最左侧局数，TAS 渲染视频新增右上角 TAS 标识",
-    "全屏对战新增 8 项零封/连胜统计开关（默认开启 4 项零封，平局保留零封但重置连胜）与按钮提示卡片",
-    "地图编辑器重构：外置紧凑单工具喷漆栏、镜像与隐藏右半动画、无加减号虚化提示、左键放置/移除出生点、右键编辑",
-    "配色、快捷键、模型库与更新弹窗全面统一（固定高度防跳动、主题化下拉选择器、去除选中勾号与多余确认弹窗）",
-    "修复桌面端 OTA 根路径 release-manifest.json 发现、多显示器工作区尺寸适配与窄窗口布局抖动"
+    {
+      "type": "ux",
+      "text": "更新弹窗复刻模型库柔和青色按钮与分类标签，精简标题与版本说明，来源按规范大小写完整列出"
+    },
+    {
+      "type": "ux",
+      "text": "红黑编辑方切换按钮并入播放/删除工具栏，释放时间轴纵向空间，并补充「结算后输入已保留」悬浮说明"
+    },
+    {
+      "type": "feat",
+      "text": "对战「统计」改为常驻下拉菜单并添加平滑展开动画，支持窗口与全屏随时配置"
+    },
+    {
+      "type": "fix",
+      "text": "修复对战全屏拖动标题栏导致退出全屏、窗口化顶栏重叠与「隐藏触控」文案"
+    },
+    {
+      "type": "ux",
+      "text": "地图编辑器新增建造动效、多边形碎裂烟雾与砖块碎屑，统一拖动预览与实际操作，优化新建/保存按钮配色"
+    },
+    {
+      "type": "feat",
+      "text": "放开自定义地图至 16×10，超出 12×10 时在编辑器、地图库、TAS 与对战界面常驻提示无法运行 AI"
+    },
+    {
+      "type": "fix",
+      "text": "捕获并汉化模型 unreachable 异常，统一全模块中英文模型名称，修复「自定义地图」字体与截断"
+    },
+    {
+      "type": "fix",
+      "text": "去除深色观战红黑选择器底框，实时评估关闭时胜率条置灰"
+    }
   ],
   "fileBaseUrls": {
     "gitee": "https://gitee.com/L_Shy_P/killfield-tas/raw/main/modified/viewer",
@@ -144,7 +171,7 @@
     },
     "index.html": {
       "size": 26868,
-      "sha256": "e02ce22a4c6ea4fc5f902f0475e379d4aaf9e897a89c72dbdcae5a71b621f505"
+      "sha256": "c4743a8fd2a100fcff6d6a094a2bc6d1d5634824c10a42ff2220362ba84a801c"
     },
     "kf_engine.wasm": {
       "size": 284868,
@@ -156,7 +183,7 @@
     },
     "src/advisory-worker.js": {
       "size": 14153,
-      "sha256": "d0e21d47a87767778730274696a31a3c0fc7fbec7da2d07fbbf658b32211b13d"
+      "sha256": "c402a65c79d7ef20638f6a9eb8e8a17cdbe985887b7ba9b89b133941c91d935f"
     },
     "src/audio.js": {
       "size": 5734,
@@ -167,12 +194,12 @@
       "sha256": "84bd0139eea62d03712802a4df9e7cc3f89f9d21a245dcbe876ef6d0bf4638f2"
     },
     "src/controllers.js": {
-      "size": 26973,
-      "sha256": "3414569d55b7ee3af605df8c19415dce2169c747fa0e4ab715ca5da481f4dbea"
+      "size": 27658,
+      "sha256": "0897e46c5fabfeb02894e5c3b0ba18199be4d383c06c812f63c2df26342fb2d4"
     },
     "src/desktop-app.js": {
-      "size": 43582,
-      "sha256": "f459d18e43ddf7ad7e9b86a636f6803ef4063051c49f42f98410ca21c613da1b"
+      "size": 44398,
+      "sha256": "13a4ef2762cb856e03814219a6502da7e80c10054c8fbbb00676f3a4fdd935f1"
     },
     "src/duel-common.js": {
       "size": 9946,
@@ -187,8 +214,8 @@
       "sha256": "e9a94ee2309085995315b443f0d9abfa3bbce3e94427dd14389673f74bbe3738"
     },
     "src/i18n.js": {
-      "size": 15728,
-      "sha256": "5fbc3a35b08cea8f8b8ede2fd794edcba72a3c5c141b5d4719a56cb14dfe52f6"
+      "size": 15752,
+      "sha256": "86bc370cfbf08f8ed2667974a9a728d5b09221af5bef9536070037a62cb8ecf5"
     },
     "src/input.js": {
       "size": 22037,
@@ -199,12 +226,12 @@
       "sha256": "b34220f64b6bc2fa5dbc53e42a445651136efa51219c9c8cccb03ebe59883f3a"
     },
     "src/map-editor-ui.js": {
-      "size": 128553,
-      "sha256": "592b6470460985345eff9aae15c09e7362e09d303e99fd44c3066e36baf28b0e"
+      "size": 132393,
+      "sha256": "c947314d94d83a594d16b3cc4ad424a4db388e6f522addcf1557139a811f724b"
     },
     "src/map-library.js": {
-      "size": 29458,
-      "sha256": "c02d938287aa52de563db0e7beffde27f032281715f210a671683d5529f02411"
+      "size": 29966,
+      "sha256": "0c3639076060cb800798c10efb8499cbea84b380f0975300fc2afa882fb4a55f"
     },
     "src/play-pace.js": {
       "size": 11924,
@@ -223,8 +250,8 @@
       "sha256": "21d004e50e4024555669a5f773a4edbf557d95ac17c023fc26780610080882a3"
     },
     "src/r21.js": {
-      "size": 33089,
-      "sha256": "65f86d1e28045a8b92b2337295ba226f9d423fb0fc064931057dd246715a4b95"
+      "size": 34984,
+      "sha256": "bc92ba2758c0ab6351fad7c7645166ab3ae9d8b4e3937961b6c2161f4ca16937"
     },
     "src/ranked-replay-codec.js": {
       "size": 8302,
@@ -236,7 +263,7 @@
     },
     "src/stateful-controllers.js": {
       "size": 5189,
-      "sha256": "6927fcb4fabfadc514c7f185568970855d44c8fc617cf91205d1fab68a3ccf1f"
+      "sha256": "d920457775d24ec49949caab6f6b634fd4050db64fc8efd4de29761c025e0bdc"
     },
     "src/tas-drafts.js": {
       "size": 13293,
@@ -260,7 +287,7 @@
     },
     "src/tas-project.js": {
       "size": 124240,
-      "sha256": "27008060a5de6999ae0fc8f86dc4db8fbd6e2aae2816bc8c9dec6e9252fb4a0b"
+      "sha256": "17adf927096476c6acd31b672709401d6af9e26d7f026d40e9e97debe985081d"
     },
     "src/tas-ranked-replay.js": {
       "size": 8233,
@@ -268,11 +295,11 @@
     },
     "src/tas-scoring.js": {
       "size": 19465,
-      "sha256": "8b8f6e211ad626f92cf9b006e1a2db5025ac07fbc13363959c574d995c0832c4"
+      "sha256": "80aabe1cd64ceb0fe66e2187cd590e0942c04cd6f9714f10c51cc302e50e5eb6"
     },
     "src/tas-ui.js": {
-      "size": 548283,
-      "sha256": "901972d540f50068c4954b82feaee16ed7d15aacc964c823b0451168c7e8673f"
+      "size": 550192,
+      "sha256": "9ee1a58308f773587dd8cd5ec8ab6cc0fcbd0ea15eebd8c8606907b38340bbda"
     },
     "src/tas-video.js": {
       "size": 21639,
@@ -280,7 +307,7 @@
     },
     "src/tas.js": {
       "size": 28260,
-      "sha256": "d3e40eb48a967daccfca303901360ec41b2f1b9c2e9d08e2409ad2fdb5425398"
+      "sha256": "13f6cac0a92fd7b7e37e1adc098ca27006b3b46345bba8555e1bff56cdd79b1d"
     },
     "src/theme-palette.js": {
       "size": 20590,
@@ -323,16 +350,16 @@
       "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
     },
     "style.css": {
-      "size": 329858,
-      "sha256": "6a26c006ffbdae870df771ce7f5a2593321072822046d9982ea4f6378825e913"
+      "size": 337385,
+      "sha256": "b45b668b2f94c38ccbec37b3e8a0f7ee1317862f87639b22be8fb1c661a57944"
     },
     "theme.css": {
-      "size": 65580,
-      "sha256": "8183cb88a07322c52da3ffbadbc0cb5cc414e37ead778b0f507b063423404532"
+      "size": 65849,
+      "sha256": "8a8eeaf1397f98f191115b98437a08ee3b415bee045c54edb2c90100e1d39d21"
     },
     "viewer.js": {
-      "size": 398542,
-      "sha256": "2dcab7f0b3024511a0f7994f0005e163e2e6d9e0bdcc61258148234e9909feca"
+      "size": 400359,
+      "sha256": "cd58aa37f7fe565e4ec8b95c076e7eb655f23f0a5e84645cff121e5143196355"
     }
   }
 }

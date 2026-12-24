@@ -3,7 +3,7 @@ import { FABLE_IMPLEMENTATION } from './fable.js?v=fable-20261118';
 import { HybridPolicy as PrismHybridPolicy } from './prism-hybrid.js?v=t05-perf-20261128';
 import { loadPrism2 } from './prism2.js?v=t05-perf2-20261128';
 import { loadV4, getV4WasmBytes, unloadV4 } from './v4bot.js?v=ux9-perf-20261203';
-import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261216a';
+import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261224b';
 import { loadV7, unloadV7 } from './v7.js?v=tas-release-20261208a';
 import { HybridPolicy } from './hybrid.js?v=t05-perf-20261128';
 import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
@@ -13,13 +13,13 @@ import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
  * 内置搜索引擎 Killfield 倒数第二、Laika 最后。
  */
 const BASE_CONTROLLERS = [
-  { id: 't10', name: 'T1.0 网络', kind: 'policy', stateful: 't10', hasEval: true, parameterEstimate: 115497000 },
-  { id: 't08r2', name: 'T0.8r2 网络', kind: 'policy', stateful: 't08r2', hasEval: true, parameterEstimate: 129500000 },
-  { id: 't05', name: 'T0.5 网络', kind: 'policy', stateful: 't05', hasEval: true, parameterEstimate: 115400000 },
-  { id: 'r21', name: 'R2.1 网络', kind: 'policy', stateful: 'r21', parameterCount: 12207025 },
+  { id: 't10', name: 'T1.0 网络', nameZh: 'T1.0 网络', nameEn: 'T1.0 Net', kind: 'policy', stateful: 't10', hasEval: true, parameterEstimate: 115497000 },
+  { id: 't08r2', name: 'T0.8r2 网络', nameZh: 'T0.8r2 网络', nameEn: 'T0.8r2 Net', kind: 'policy', stateful: 't08r2', hasEval: true, parameterEstimate: 129500000 },
+  { id: 't05', name: 'T0.5 网络', nameZh: 'T0.5 网络', nameEn: 'T0.5 Net', kind: 'policy', stateful: 't05', hasEval: true, parameterEstimate: 115400000 },
+  { id: 'r21', name: 'R2.1 网络', nameZh: 'R2.1 网络', nameEn: 'R2.1 Net', kind: 'policy', stateful: 'r21', parameterCount: 12207025 },
   { id: 'v71', name: 'V7.1 (9.25B)', kind: 'v7', tas: false, engine: 'kfv7', parameterCount: 11645399 },
   { id: 'neon3', name: 'Neon 3', kind: 'policy', stateful: 'neon', neonKind: 3, parameterEstimate: 2410000 },
-  { id: 'neon3agg', name: 'Neon 3激进版', kind: 'policy', stateful: 'neon', neonKind: 4, parameterEstimate: 2410000 },
+  { id: 'neon3agg', name: 'Neon 3激进版', nameZh: 'Neon 3 激进版', nameEn: 'Neon 3 Aggro', kind: 'policy', stateful: 'neon', neonKind: 4, parameterEstimate: 2410000 },
   { id: 'neon2', name: 'Neon 2', kind: 'policy', stateful: 'neon', neonKind: 2, parameterEstimate: 1766000 },
   { id: 'prism2', name: 'Prism 2', kind: 'policy', stateful: 'prism2', parameterCount: 791671 },
   { id: 'neon15', name: 'Neon 1.5', kind: 'policy', stateful: 'neon', neonKind: 1, parameterEstimate: 496000 },
@@ -28,7 +28,7 @@ const BASE_CONTROLLERS = [
   { id: 'fable', name: 'Fable 5.2', kind: 'policy', manifest: 'assets/fable_hybrid.json', weights: 'assets/fable_hybrid.bin', parameterCount: 261501 },
   { id: 'hybridnight2', name: 'HybridNight 2', kind: 'policy', manifest: 'assets/hybrid_night2.json', weights: 'assets/hybrid_night2.bin', parameterCount: 261501, upstream: true },
   { id: 'anchor2', name: 'Anchor2', kind: 'policy', manifest: 'assets/anchor2.json', weights: 'assets/anchor2.bin', parameterCount: 261501 },
-  { id: 'hybrid_src', name: 'Hybrid (源版)', kind: 'policy', manifest: 'assets/fable_hybrid.json', weights: 'assets/fable_hybrid.bin', parameterCount: 261501, upstream: true },
+  { id: 'hybrid_src', name: 'Hybrid (源版)', nameZh: 'Hybrid (源版)', nameEn: 'Hybrid (Upstream)', kind: 'policy', manifest: 'assets/fable_hybrid.json', weights: 'assets/fable_hybrid.bin', parameterCount: 261501, upstream: true },
   { id: 'hybridnight', name: 'HybridNight', kind: 'policy', manifest: 'assets/hybrid_night.json', weights: 'assets/hybrid_night.bin', parameterCount: 261501 },
   { id: 'anchor', name: 'Anchor', kind: 'policy', manifest: 'assets/anchor.json', weights: 'assets/anchor.bin', parameterCount: 261501 },
   { id: 'hybrid', name: 'Hybrid', kind: 'policy', manifest: 'assets/hybrid.json', weights: 'assets/hybrid.bin', parameterCount: 228280 },
@@ -44,6 +44,16 @@ export const DEFAULT_AUTO_LOAD_MODELS = Object.freeze(['anchor3', 'hybridnight2'
 /** 可变的注册表；导入模型时按参数量级插入合适位置，引用方无需重新导入模块。 */
 export const AI_CONTROLLERS = BASE_CONTROLLERS.map((spec) => ({ ...spec }));
 export const CONTROLLER_NAMES = Object.create(null);
+
+export function syncControllerLanguage(language = 'zh') {
+  const en = language === 'en';
+  for (const spec of AI_CONTROLLERS) {
+    if (en && spec.nameEn) spec.name = spec.nameEn;
+    else if (!en && spec.nameZh) spec.name = spec.nameZh;
+  }
+  for (const key of Object.keys(CONTROLLER_NAMES)) delete CONTROLLER_NAMES[key];
+  for (const { id, name } of AI_CONTROLLERS) CONTROLLER_NAMES[id] = name;
+}
 export const TAS_CONTROLLER_IDS = ['manual'];
 export const LEGACY_TAS_CONTROLLER_IDS = Object.freeze(['manual', 'hybrid', 'laika', 'killfield']);
 export const POLICY_CONTROLLERS = [];

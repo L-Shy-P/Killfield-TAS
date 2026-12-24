@@ -1,6 +1,6 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
 import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261205';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261216a';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261224b';
 import { mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261216a';
 import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261216a';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=record-20261126';
@@ -8,7 +8,7 @@ import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
 } from './tas-scoring.js?v=tas-release-20261216a';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261216a';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261224b';
 import {
   TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isPhysicalCode, isReservedNumpadCode,
 } from './tas-keymap.js?v=tas-release-20261215a';
@@ -905,12 +905,6 @@ export class TasUI {
           </div>
           <div class="tas-deck-header-right">
             <button id="tas-override" type="button" class="tas-resume-ai" hidden data-tip-head="${w.resumeAi}" data-tip-body="${zh ? '取消当前帧人工接管，交还给原 AI 控制' : 'Release manual override and return this frame to AI'}"></button>
-            <div class="tas-seat-select tas-segmented tas-button-group" role="group" aria-label="${zh ? '编辑方' : 'Editing seat'}">
-              ${[0, 1].map(seat => {
-                const name = this.seatRoleName(seat);
-                return `<button type="button" data-seat-select="${seat}" data-seat-role="${this.seatRole(seat)}" aria-keyshortcuts="X" aria-pressed="false" data-tip-head="${editSide}" data-tip-keys="X" data-tip-body="${zh ? `切换操作面板与键盘编辑目标为${name}` : `Edit and inspect ${name} in the deck and timeline`}">${name}</button>`;
-              }).join('')}
-            </div>
           </div>
         </div>
         <div id="tas-deck-collapse" class="tas-collapse-box tas-deck-collapse" data-collapsed="${this.deckOpen === false ? '1' : '0'}">
@@ -983,6 +977,12 @@ export class TasUI {
           <div id="tas-milestones" class="tas-milestones"></div>
         </div>
         <div class="tas-round-actions" id="tas-round-actions">
+          <div class="tas-seat-select tas-segmented tas-button-group" role="group" aria-label="${zh ? '编辑方' : 'Editing seat'}">
+            ${[0, 1].map(seat => {
+              const name = this.seatRoleName(seat);
+              return `<button type="button" data-seat-select="${seat}" data-seat-role="${this.seatRole(seat)}" aria-keyshortcuts="X" aria-pressed="false" data-tip-head="${editSide}" data-tip-keys="X" data-tip-body="${zh ? `切换操作面板与键盘编辑目标为${name}` : `Edit and inspect ${name} in the deck and timeline`}">${name}</button>`;
+            }).join('')}
+          </div>
           <!-- One fixed slot holds both delete affordances. Swapping between
                them cross-fades inside the slot and animates the slot's own
                width, so neither the quick-advance button nor the delete button
@@ -2919,8 +2919,18 @@ export class TasUI {
   async run(action) {
     if (this.busy || this.dialogOpen) return;
     this._skipTrailingRefresh = false;
+    const formatErr = (error) => {
+      const raw = String(error?.message ?? error ?? '');
+      const zh = this.language === 'zh';
+      if (raw.includes('unreachable') && raw.length < 48) {
+        return zh
+          ? '模型或引擎发生内部异常（unreachable）：当前自定义地图若含空洞/异形边界或超出 12×10，神经网络 AI（T1.0 / T0.5 / T0.8r2 / R2.1）可能无法解析；可补全空洞或改用 Hybrid / Killfield / Laika。'
+          : 'Internal WASM trap (unreachable): neural models (T1.0 / T0.5 / T0.8r2 / R2.1) may fail on non-rectangular maps with holes or maps over 12×10. Try filling holes or switching to Hybrid / Killfield / Laika.';
+      }
+      return raw;
+    };
     try { await action(); if (!this._skipTrailingRefresh) this.refresh(); }
-    catch (error) { console.error('TAS operation failed', error); const msg = error?.message ?? String(error); try { this.stopRecording(); } catch {} this.status(msg, true); try { this.refresh(); } catch {} }
+    catch (error) { console.error('TAS operation failed', error); const msg = formatErr(error); try { this.stopRecording(); } catch {} this.status(msg, true); try { this.refresh(); } catch {} }
     finally { this._skipTrailingRefresh = false; }
   }
 
@@ -9526,11 +9536,12 @@ export class TasUI {
     if (isCustom) {
       seedField.value = zh ? '自定义地图' : 'Custom map';
       seedField.disabled = true;
-      if (seedField.dataset) seedField.dataset.mapSeed = `${current}/custom`;
+      if (seedField.dataset) { seedField.dataset.mapSeed = `${current}/custom`; seedField.dataset.custom = '1'; }
       if (copyBtn) copyBtn.disabled = true;
       if (applyBtn) { applyBtn.disabled = true; applyBtn.hidden = true; }
     } else {
       seedField.disabled = false;
+      if (seedField.dataset) delete seedField.dataset.custom;
       if (copyBtn) copyBtn.disabled = false;
       const fieldKey = `${current}/${seeds[current] ?? ''}`;
       if (seedField.dataset && seedField.dataset.mapSeed !== fieldKey) {
@@ -9549,8 +9560,27 @@ export class TasUI {
       : ` · ${trimmed} old undo entries trimmed (drafts kept)`) : '';
     const end = active.markers?.settlement ?? active.endFrame;
     const unused = end == null ? 0 : Math.max(0, (active.length ?? 0) - end);
-    const unusedNotice = unused ? (zh ? ` · ${unused} 帧结算后输入已保留` : ` · ${unused} unused inputs kept`) : '';
-    this.$('tas-map-info').textContent = `${clampNotice}${trimNotice}${unusedNotice}`.replace(/^ · /, '');
+    const oversizedAi = Boolean(this.hooks.isActiveMapOversizedAi?.(current));
+    const aiWarn = oversizedAi
+      ? (zh ? '超出 AI 范围（最大 12×10）· 无法运行 AI' : 'Exceeds AI limit (12×10) · AI disabled')
+      : '';
+    const unusedNotice = unused ? (zh ? ` · ${unused} 帧结算后输入已保留` : ` · ${unused} post-settlement inputs kept`) : '';
+    const mapInfoEl = this.$('tas-map-info');
+    if (mapInfoEl) {
+      mapInfoEl.textContent = `${aiWarn ? `⚠ ${aiWarn}` : ''}${clampNotice}${trimNotice}${unusedNotice}`.replace(/^ · /, '');
+      if (mapInfoEl.dataset) {
+        mapInfoEl.dataset.warn = oversizedAi ? '1' : '0';
+        if (unused > 0) {
+          mapInfoEl.dataset.tipHead = zh ? '结算后输入已保留' : 'Post-settlement inputs kept';
+          mapInfoEl.dataset.tipBody = zh
+            ? '本局在较早帧已进入结算，其后的已录按键暂时不会被执行，但仍为你完整保留。若你在前面改招导致回合延长，这些输入会自动重新生效；也可点击「删除」转为灰色残影。'
+            : 'This round settled earlier, so inputs after settlement are inactive for now but preserved in case earlier edits extend the round.';
+        } else {
+          delete mapInfoEl.dataset.tipHead;
+          delete mapInfoEl.dataset.tipBody;
+        }
+      }
+    }
   }
 
   roundMarkers() {

@@ -248,7 +248,17 @@ export class R21Instance {
       else throw new Error(`${this.label} 墙体笔画异常`);
     }
     this.publicFrame(ctx);
-    if (!this.wasm.kf_new_round(w, h)) throw new Error(`${this.label} 回合几何无效`);
+    try {
+      if (!this.wasm.kf_new_round(w, h)) {
+        throw new Error(`${this.label} 无法初始化该地图（${w}×${h}）：可能包含空洞或异形边界，建议补全为矩形网格或改用 Hybrid / Killfield`);
+      }
+    } catch (error) {
+      if (String(error?.message ?? error).includes("unreachable")) {
+        console.error(`[${this.label}] WASM unreachable in kf_new_round`, { w, h, wallCount: ctx.walls?.length, frame: ctx.frame, round: ctx.round, error });
+        throw new Error(`${this.label} 运行出错（unreachable）：当前 ${w}×${h} 自定义地图可能包含空洞或异形边界，该模型仅支持完整矩形迷宫；可补全空洞或切换为 Hybrid / Killfield / Laika`);
+      }
+      throw error;
+    }
     this.lastFrame = ctx.frame;
     this.lastRound = ctx.round;
     this.executed = 8;
@@ -262,10 +272,18 @@ export class R21Instance {
   observe(ctx) {
     if (this.lastRound !== ctx.round) this.newRound(ctx);
     if (ctx.frame === this.lastFrame) return;
-    if (ctx.frame !== this.lastFrame + 1) throw new Error(`${this.label} 漏掉了公开帧`);
+    if (ctx.frame !== this.lastFrame + 1) throw new Error(`${this.label} 漏掉了公开帧（期望第 ${this.lastFrame + 1} 帧，实际第 ${ctx.frame} 帧）`);
     this.publicFrame(ctx);
-    if (this.wasm.kf_observe(this.executed, ctx.bullets.length) < 0) {
-      throw new Error(`${this.label} 观测无效`);
+    try {
+      if (this.wasm.kf_observe(this.executed, ctx.bullets.length) < 0) {
+        throw new Error(`${this.label} 观测无效（第 ${ctx.round} 回合第 ${ctx.frame} 帧）`);
+      }
+    } catch (error) {
+      if (String(error?.message ?? error).includes("unreachable")) {
+        console.error(`[${this.label}] WASM unreachable in kf_observe`, { frame: ctx.frame, round: ctx.round, maze: `${ctx.mazeW}x${ctx.mazeH}`, error });
+        throw new Error(`${this.label} 观测异常（unreachable）：第 ${ctx.round} 回合第 ${ctx.frame} 帧（地图 ${ctx.mazeW}×${ctx.mazeH}，可能含空洞/异形边界或模型状态失步，建议重置回合或改用 Hybrid / Killfield）`);
+      }
+      throw error;
     }
     this.lastFrame = ctx.frame;
   }
@@ -285,9 +303,17 @@ export class R21Instance {
     if (this.matrix && typeof this.wasm.kf_matrix_start === "function") {
       this.wasm.kf_matrix_start(this.deterministicClock ? 0 : performance.now());
     }
-    this.executed = this.hasConfigure
-      ? this.wasm.kf_decide(0)
-      : this.wasm.kf_decide(this.argmax ? 1 : 0);
+    try {
+      this.executed = this.hasConfigure
+        ? this.wasm.kf_decide(0)
+        : this.wasm.kf_decide(this.argmax ? 1 : 0);
+    } catch (error) {
+      if (String(error?.message ?? error).includes("unreachable")) {
+        console.error(`[${this.label}] WASM unreachable in kf_decide`, { frame: ctx.frame, round: ctx.round, maze: `${ctx.mazeW}x${ctx.mazeH}`, error });
+        throw new Error(`${this.label} 推理异常（unreachable）：第 ${ctx.round} 回合第 ${ctx.frame} 帧（地图 ${ctx.mazeW}×${ctx.mazeH} 可能含空洞/异形边界，该模型仅支持完整矩形迷宫；可改用 Hybrid / Killfield / Laika）`);
+      }
+      throw error;
+    }
     if (typeof this.wasm.kf_decision === "function") {
       const dec = new Float64Array(this.wasm.memory.buffer, this.wasm.kf_decision(), 2);
       const active = dec[0] === 1;

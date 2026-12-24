@@ -7,7 +7,7 @@ import { StatefulControllers } from '../src/stateful-controllers.js';
 import { DraftRepository } from '../src/tas-drafts.js';
 import { TasUI } from '../src/tas-ui.js';
 import { preserveFrozenBullets, FrozenBulletTracker } from '../src/tas-video.js';
-import { registerAiController, unregisterAiController } from '../src/controllers.js?v=tas-release-20261216a';
+import { registerAiController, unregisterAiController } from '../src/controllers.js?v=tas-release-20261224b';
 
 const engineBytes = fs.readFileSync(new URL('../kf_engine.wasm', import.meta.url));
 

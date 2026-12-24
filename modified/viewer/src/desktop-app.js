@@ -112,11 +112,11 @@ export function createDesktopAppController({
       : (zh ? `本地服务与更新 · ${verLabel}` : `Local App & Updates · ${verLabel}`);
     button.dataset.tipBody = hasUpdate
       ? (zh
-        ? `发现新版本 v${lastCheck.remoteVersion}（增量仅 ${formatBytes(lastCheck.deltaBytes)}），点击查看并一键热更新`
-        : `Update v${lastCheck.remoteVersion} available (${formatBytes(lastCheck.deltaBytes)} delta). Click to apply`)
+        ? `发现新版本 v${lastCheck.remoteVersion}（${formatBytes(lastCheck.deltaBytes)}），点击查看并更新`
+        : `Update v${lastCheck.remoteVersion} available (${formatBytes(lastCheck.deltaBytes)}). Click to update`)
       : (zh
-        ? "管理桌面端增量热更新、大模型国内下载源与本地数据目录"
-        : "Manage incremental updates, model download mirrors, and local data folder");
+        ? "管理更新、下载源与文件路径"
+        : "Manage updates, download sources, and folder paths");
   }
 
   async function refreshInfo() {
@@ -417,45 +417,91 @@ export function createDesktopAppController({
     return dialog;
   }
 
+  function normalizeMirrorLabel(name) {
+    const map = {
+      gitee: "Gitee",
+      github: "GitHub",
+      huggingface: "Hugging Face",
+      "hf-mirror": "HF-Mirror",
+      modelscope: "ModelScope",
+      cnb: "CNB",
+      custom: "Custom",
+    };
+    const key = String(name || "").trim().toLowerCase();
+    return map[key] || String(name || "");
+  }
+
+  function classifyChangelogEntry(entry, zh) {
+    if (entry && typeof entry === "object" && entry.text) {
+      const k = String(entry.type || "ux").toLowerCase();
+      const map = {
+        feat: { key: "feat", label: zh ? "新增" : "New" },
+        ux: { key: "ux", label: zh ? "优化" : "UX" },
+        fix: { key: "fix", label: zh ? "修复" : "Fix" },
+        perf: { key: "perf", label: zh ? "性能" : "Perf" },
+      };
+      return { ...(map[k] || map.ux), text: String(entry.text) };
+    }
+    const text = String(entry || "").trim();
+    if (/^(新增|添加|支持|上线|引入)/.test(text) || /新增/.test(text.slice(0, 12))) return { key: "feat", label: zh ? "新增" : "New", text };
+    if (/^(修复|解决|修正|清除|消除)/.test(text) || /修复/.test(text.slice(0, 12))) return { key: "fix", label: zh ? "修复" : "Fix", text };
+    if (/^(性能|提速|加速|降低耗时)/.test(text) || /性能/.test(text.slice(0, 10))) return { key: "perf", label: zh ? "性能" : "Perf", text };
+    return { key: "ux", label: zh ? "优化" : "UX", text };
+  }
+
+  function formatSources(checkObj) {
+    const raw = Array.isArray(checkObj?.sources) && checkObj.sources.length
+      ? checkObj.sources
+      : (checkObj?.mirrorLabel ? [checkObj.mirrorLabel] : (checkObj?.mirror ? [normalizeMirrorLabel(checkObj.mirror)] : []));
+    return [...new Set(raw.filter(Boolean))].join(" / ");
+  }
+
   function renderOverviewTab(zh, s) {
     const regionLabel = info.detectedRegion === "cn"
-      ? (zh ? "中国大陆优先" : "China CN")
-      : (zh ? "海外节点优先" : "Global");
-    const verMeta = info.hasOverlay
-      ? (zh ? `热更新自 v${escapeHtml(info.baseVersion)}` : `Overlay over v${escapeHtml(info.baseVersion)}`)
-      : (zh ? "基线完整版本" : "Baseline release");
+      ? (zh ? "国内节点" : "CN")
+      : (zh ? "海外节点" : "Global");
+    const sourcesText = lastCheck ? formatSources(lastCheck) : "";
 
     let statusBadge = "";
     let updateExpand = "";
     if (checking) {
-      statusBadge = `<span class="dt-pill dt-pill-muted">${zh ? "正在检查更新…" : "Checking…"}</span>`;
+      statusBadge = `<span class="dt-pill dt-pill-muted">${zh ? "检查中…" : "Checking…"}</span>`;
     } else if (applying) {
-      statusBadge = `<span class="dt-pill dt-pill-accent">${zh ? "正在下载增量文件并校验 SHA-256…" : "Applying delta update…"}</span>`;
+      statusBadge = `<span class="dt-pill dt-pill-accent">${zh ? "正在更新并校验…" : "Updating…"}</span>`;
     } else if (lastCheck?.applyError) {
       statusBadge = `<span class="dt-pill dt-pill-err">${zh ? "更新失败" : "Failed"}</span>`;
       updateExpand = `<div class="dt-callout is-error">${escapeHtml(lastCheck.applyError)}</div>`;
     } else if (lastCheck?.error) {
-      statusBadge = `<span class="dt-pill dt-pill-muted">${zh ? "暂未发现云端清单" : "Manifest unavailable"}</span>`;
-      updateExpand = `<div class="dt-callout">${zh ? "当前云端尚未发布此实验分支的更新清单，正式推送后即可自动检测。" : escapeHtml(lastCheck.error)}</div>`;
+      statusBadge = `<span class="dt-pill dt-pill-muted">${zh ? "未获取到清单" : "Unavailable"}</span>`;
+      updateExpand = `<div class="dt-callout">${escapeHtml(lastCheck.error)}</div>`;
     } else if (lastCheck?.hasUpdate) {
-      const notes = (lastCheck.changelog || []).map((line) => `<li>${escapeHtml(line)}</li>`).join("");
-      statusBadge = `<span class="dt-pill dt-pill-warn">${zh ? `可更新至 v${escapeHtml(lastCheck.remoteVersion)}` : `v${escapeHtml(lastCheck.remoteVersion)} ready`}</span>`;
+      const notes = (lastCheck.changelog || []).map((line) => {
+        const item = classifyChangelogEntry(line, zh);
+        return `<li><span class="dt-chg-tag" data-kind="${item.key}">${escapeHtml(item.label)}</span><span>${escapeHtml(item.text)}</span></li>`;
+      }).join("");
+      const metaBits = [formatBytes(lastCheck.deltaBytes)];
+      if (sourcesText) metaBits.push(sourcesText);
+      statusBadge = `<span class="dt-pill dt-pill-warn">${zh ? `v${escapeHtml(lastCheck.remoteVersion)} 可更新` : `v${escapeHtml(lastCheck.remoteVersion)} available`}</span>`;
       updateExpand = `
         <div class="dt-update-card">
           <div class="dt-update-top">
             <div>
-              <strong>${zh ? `新版本 v${escapeHtml(lastCheck.remoteVersion)}` : `Version v${escapeHtml(lastCheck.remoteVersion)}`}</strong>
-              <span>${zh ? `仅需增量下载 ${lastCheck.changedCount} 个文件 · ${formatBytes(lastCheck.deltaBytes)}（${escapeHtml(lastCheck.mirror)}）` : `${lastCheck.changedCount} files · ${formatBytes(lastCheck.deltaBytes)} (${escapeHtml(lastCheck.mirror)})`}</span>
+              <strong>v${escapeHtml(lastCheck.remoteVersion)}</strong>
+              <span>${escapeHtml(metaBits.join(" · "))}</span>
             </div>
             ${lastCheck.shellUpdateRequired
-              ? `<span class="dt-pill dt-pill-err">${zh ? `需安装包升级至 v${escapeHtml(lastCheck.minShellVersion)}` : `Installer v${escapeHtml(lastCheck.minShellVersion)} required`}</span>`
-              : `<button type="button" class="dt-btn dt-btn-primary" id="desktop-apply-update">${zh ? "一键热更新并刷新" : "Update & Reload"}</button>`}
+              ? `<span class="dt-pill dt-pill-err">${zh ? `需安装包 v${escapeHtml(lastCheck.minShellVersion)}` : `Installer v${escapeHtml(lastCheck.minShellVersion)}`}</span>`
+              : `<button type="button" class="dt-btn dt-btn-accent" id="desktop-apply-update">${zh ? "立即更新" : "Update"}</button>`}
           </div>
           ${notes ? `<ul class="dt-update-notes">${notes}</ul>` : ""}
         </div>`;
     } else if (lastCheck) {
-      statusBadge = `<span class="dt-pill dt-pill-ok">${zh ? `已是最新 · ${escapeHtml(lastCheck.mirror)}` : `Up to date · ${escapeHtml(lastCheck.mirror)}`}</span>`;
+      statusBadge = `<span class="dt-pill dt-pill-ok">${zh ? "已是最新" : "Up to date"}</span>`;
     }
+
+    const heroMeta = lastCheck && sourcesText
+      ? (zh ? `来源：${sourcesText}` : `Source: ${sourcesText}`)
+      : (zh ? `当前版本 v${info.version}` : `Version v${info.version}`);
 
     return `
       <div class="dt-hero">
@@ -464,15 +510,11 @@ export function createDesktopAppController({
             <strong>v${escapeHtml(info.version)}</strong>
             ${statusBadge}
           </div>
-          <div class="dt-hero-meta">
-            <span>${verMeta}</span>
-            <span class="dt-dot-sep">·</span>
-            <span>${zh ? `自动测速：${regionLabel}` : `Auto probe: ${regionLabel}`}</span>
-          </div>
+          <div class="dt-hero-meta">${escapeHtml(heroMeta)}</div>
         </div>
         <div class="dt-hero-actions">
-          ${info.canRollback ? `<button type="button" class="dt-btn" id="desktop-rollback">${zh ? "回滚" : "Rollback"}</button>` : ""}
-          <button type="button" class="dt-btn dt-btn-primary" id="desktop-check-update" ${checking || applying ? "disabled" : ""}>${checking ? (zh ? "检查中…" : "Checking…") : (zh ? "检查更新" : "Check Updates")}</button>
+          ${info.canRollback ? `<button type="button" class="dt-btn" id="desktop-rollback">${zh ? "回退版本" : "Rollback"}</button>` : ""}
+          <button type="button" class="dt-btn dt-btn-accent" id="desktop-check-update" ${checking || applying ? "disabled" : ""}>${checking ? (zh ? "检查中…" : "Checking…") : (zh ? "检查更新" : "Check Updates")}</button>
         </div>
       </div>
       ${updateExpand}
@@ -480,8 +522,8 @@ export function createDesktopAppController({
       <div class="dt-group">
         <div class="dt-row">
           <div class="dt-row-text">
-            <strong>${zh ? "启动时静默检查更新" : "Check for updates on startup"}</strong>
-            <span>${zh ? "后台轻量拉取清单，不打断对局与编辑" : "Runs silently in background without interrupting play"}</span>
+            <strong>${zh ? "启动时检查更新" : "Check on startup"}</strong>
+            <span>${zh ? "后台静默检查新版本" : "Check quietly when launched"}</span>
           </div>
           <button type="button" role="switch" id="desktop-auto-check" class="dt-switch" aria-checked="${s.autoCheckUpdates ? "true" : "false"}">
             <span class="dt-switch-thumb"></span>
@@ -489,8 +531,8 @@ export function createDesktopAppController({
         </div>
         <div class="dt-row">
           <div class="dt-row-text">
-            <strong>${zh ? "代码热更新源" : "App update mirror"}</strong>
-            <span>${zh ? "按所在地区自动测速择优，也可手动锁定节点" : "Auto-selects fastest mirror by region or pin one"}</span>
+            <strong>${zh ? "更新来源" : "Update mirror"}</strong>
+            <span>${zh ? "自动选择较快节点" : "Auto-pick fastest source"}</span>
           </div>
           ${pickerMarkup({
             id: "desktop-update-mirror",
@@ -500,7 +542,7 @@ export function createDesktopAppController({
             options: [
               { value: "auto", label: zh ? `自动（${regionLabel}）` : `Auto (${regionLabel})` },
               { value: "gitee", label: "Gitee" },
-              { value: "hf-mirror", label: "hf-mirror.com" },
+              { value: "hf-mirror", label: "HF-Mirror" },
               { value: "huggingface", label: "Hugging Face" },
               { value: "github", label: "GitHub" },
             ],
@@ -512,12 +554,12 @@ export function createDesktopAppController({
         <div class="dt-row dt-row-stack">
           <div class="dt-row-head">
             <div class="dt-row-text">
-              <strong>${zh ? "用户数据与模型缓存目录" : "User data & model cache"}</strong>
-              <span>${zh ? "工程存档、对战记录与大权重均存放于此，覆盖更新时完整保留" : "Projects, match history, and models are preserved across updates"}</span>
+              <strong>${zh ? "数据目录" : "Data folder"}</strong>
+              <span>${zh ? "工程、记录与模型缓存位置，更新时保留" : "Projects, history & cached models"}</span>
             </div>
             <div class="dt-btn-pair">
-              <button type="button" class="dt-btn" id="desktop-copy-data">${pathCopied ? (zh ? "已复制" : "Copied") : (zh ? "复制路径" : "Copy")}</button>
-              <button type="button" class="dt-btn" id="desktop-open-data">${zh ? "打开目录" : "Open"}</button>
+              <button type="button" class="dt-btn" id="desktop-copy-data">${pathCopied ? (zh ? "已复制" : "Copied") : (zh ? "复制" : "Copy")}</button>
+              <button type="button" class="dt-btn" id="desktop-open-data">${zh ? "打开" : "Open"}</button>
             </div>
           </div>
           <code class="dt-path-code" title="${escapeAttr(info.dataDir)}">${escapeHtml(info.dataDir)}</code>
@@ -689,28 +731,24 @@ export function createDesktopAppController({
   function renderDialog() {
     const dlg = buildDialog();
     const zh = isZh();
-    dlg.querySelector("#desktop-app-title").textContent = zh
-      ? (info?.desktop ? "桌面端与更新" : "本地服务与更新")
-      : (info?.desktop ? "Desktop & Updates" : "Local App & Updates");
+    dlg.querySelector("#desktop-app-title").textContent = zh ? "更新与设置" : "Updates & Settings";
 
     const subEl = dlg.querySelector("#desktop-app-subtitle");
     if (subEl && info) {
-      const modeTag = info.desktop ? (zh ? "桌面端" : "Desktop") : (zh ? "本地服务" : "Local");
-      const storageTag = info.portable ? (zh ? "便携模式" : "Portable") : (zh ? "独立安装" : "Installed");
-      subEl.textContent = `${modeTag} · ${storageTag}`;
+      subEl.textContent = info.desktop ? (zh ? "桌面版" : "Desktop") : (zh ? "本地版" : "Local");
     }
 
     const tabs = dlg.querySelectorAll(".desktop-tab");
     if (tabs[0]) {
-      tabs[0].textContent = zh ? "概览与更新" : "Overview";
+      tabs[0].textContent = zh ? "更新" : "Updates";
       tabs[0].setAttribute("aria-selected", activeTab === "overview" ? "true" : "false");
     }
     if (tabs[1]) {
-      tabs[1].textContent = zh ? "下载源与缓存" : "Mirrors & Cache";
+      tabs[1].textContent = zh ? "下载源" : "Sources";
       tabs[1].setAttribute("aria-selected", activeTab === "models" ? "true" : "false");
     }
     if (tabs[2]) {
-      tabs[2].textContent = zh ? "文件与路径" : "Files & Paths";
+      tabs[2].textContent = zh ? "文件路径" : "Paths";
       tabs[2].setAttribute("aria-selected", activeTab === "paths" ? "true" : "false");
     }
 
@@ -923,6 +961,7 @@ export function createDesktopAppController({
     const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="button"], [role="listbox"], [role="option"], .controller-picker, .mode-switch, .theme-toggle, .tas-scrub-track, .desktop-win-controls';
     toolbar.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0) return;
+      if (document.documentElement.classList.contains("is-stage-fullscreen")) return;
       if (ev.target?.closest?.(INTERACTIVE_SEL)) return;
       ev.preventDefault();
       if (ev.detail === 2) {

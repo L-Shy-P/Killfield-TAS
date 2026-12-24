@@ -25,11 +25,11 @@
  */
 
 import * as C from "./src/constants.js?v=t10-ux7-20261130";
-import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261224a";
+import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261224b";
 import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261215a";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
-import { createDesktopAppController } from "./src/desktop-app.js?v=desktop-exp-20261224a";
+import { createDesktopAppController } from "./src/desktop-app.js?v=desktop-exp-20261224b";
 import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
 import {
   PLAY_PACE_OPTIONS, PLAY_PACE_STORAGE_KEY, PLAY_FAST_SETTLE_STORAGE_KEY,
@@ -42,14 +42,15 @@ import {
 import { HybridPolicy } from "./src/hybrid.js?v=t05-perf-20261128";
 import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
+  syncControllerLanguage,
   controllerSpec, isPolicyController, isStatefulController, isObserverController,
   hasEvalHeadController, isV7Controller, loadCorePolicies, ensurePolicyLoaded,
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=tas-release-20261216a";
+} from "./src/controllers.js?v=tas-release-20261224b";
 import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261216a";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261224b";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
 import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261216a";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
@@ -58,9 +59,9 @@ import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCance
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261216a";
 import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261214c";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261224b";
-import { MapLibrary, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261223a";
-import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261224a";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261224d";
+import { MapLibrary, isMapOversizedForAi, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261224a";
+import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261224b";
 import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261216a";
 import { TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isReservedNumpadCode } from "./src/tas-keymap.js?v=tas-release-20261215a";
 import {
@@ -3730,6 +3731,8 @@ function syncModeUrl(next) {  try {
 
 function applyLanguage() {
   const s = t();
+  syncControllerLanguage(lang);
+  refreshWatchPickers();
   document.documentElement.lang = s.htmlLang;
   langToggle.textContent = s.langToggleLabel;
   langToggle.setAttribute("aria-label", s.langToggleAria);
@@ -3771,6 +3774,8 @@ function applyLanguage() {
   syncThemeToggleLabels();
   syncPaletteDialog();
   tasUI?.setLanguage(lang);
+  tasUI?.refresh?.();
+  if (modelDialog?.open) renderModelDialog();
   mapsWorkspaceController?.setLanguage?.();
 }
 
@@ -5559,6 +5564,10 @@ function updateWatchEvalCard(force = false) {
   lastWatchEvalStamp = stamp;
   watchEvalTitle.textContent = title;
   watchEvalSource.textContent = srcText;
+  const evalBar = watchEvalRed?.parentElement;
+  if (evalBar) evalBar.dataset.off = watchEvalEnabled ? "0" : "1";
+  const evalCard = evalBar?.closest?.(".watch-eval-card");
+  if (evalCard) evalCard.dataset.off = watchEvalEnabled ? "0" : "1";
   watchEvalRed.style.width = `${rPct}%`;
   watchEvalDraw.style.width = `${dPct}%`;
   watchEvalBlack.style.width = `${bPct}%`;
@@ -5697,7 +5706,8 @@ function syncFsStatsMenu() {
   if (!fsStatsMenu || !fsStatsToggle) return;
   const zh = lang === "zh";
   fsStatsToggle.textContent = zh ? "统计" : "Stats";
-  fsStatsToggle.dataset.tipHead = zh ? "全屏统计显示" : "Fullscreen stat badges";
+  fsStatsToggle.innerHTML = `<span>${zh ? "统计" : "Stats"}</span><svg class="fs-stats-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  fsStatsToggle.dataset.tipHead = zh ? "对局统计显示" : "Match stat badges";
   fsStatsToggle.dataset.tipBody = zh
     ? "开关左红、右黑下方显示的零封与连胜数据（零封允许同归于尽，连胜会在平局清零）。"
     : "Toggle per-side shutout & win-streak counters (draws preserve shutout but reset win streak).";
@@ -6119,7 +6129,7 @@ function updateScoreboard() {
   syncTeamColors();
   const s = t();
   const displaySeats = matchDisplaySeats();
-  const showSideStats = matchIsFullscreen() && mode !== "tas";
+  const showSideStats = mode !== "tas" && (matchIsFullscreen() || mode === "play");
   displaySeats.forEach((seat, slot) => {
     const label = seatDisplayName(seat);
     if (nameLabels[slot].textContent !== label) nameLabels[slot].textContent = label;
@@ -6134,6 +6144,11 @@ function updateScoreboard() {
     }
   });
   let text = frozen ? s.roundOver(currentRound) : s.round(currentRound);
+  if (mode === "play" && playCustomMap && isMapOversizedForAi(playCustomMap)) {
+    text += lang === "zh"
+      ? ` · ⚠ 超出 AI 范围（${playCustomMap.width}×${playCustomMap.height} > 12×10）· 无法运行 AI`
+      : ` · ⚠ Exceeds AI limit (${playCustomMap.width}×${playCustomMap.height} > 12×10) · No AI`;
+  }
   const formatOpeningWait = () => {
     const wallSecs = openingDelayWallSeconds(killfieldDelayFrames, playPace);
     return wallSecs === null
@@ -8330,6 +8345,9 @@ function bindMatchFullscreenChrome() {
 
 function syncFullscreenButton() {
   const active = fullscreenElement() === stage || stage.classList.contains("pseudo-fullscreen");
+  document.documentElement.classList.toggle("is-stage-fullscreen", active);
+  const toolbarEl = document.querySelector(".viewer-toolbar");
+  if (toolbarEl) toolbarEl.setAttribute("data-tauri-drag-region", active ? "false" : "deep");
   fullscreenButton.textContent = active ? "⤢" : "⛶";
   fullscreenButton.setAttribute("aria-label", active ? t().fullscreenExit : t().fullscreenEnter);
   mountRecordControls(active);
@@ -8339,7 +8357,7 @@ function syncFullscreenButton() {
   tasUI?.restoreFullscreenEditor?.();
   matchChromeHover = false;
   setMatchChromeVisible(true, { keepOpen: !active });
-  if (fsStatsMenu && !active) fsStatsMenu.hidden = true;
+  if (fsStatsMenu && !active) { fsStatsMenu.dataset.open = "0"; fsStatsMenu.hidden = true; }
   if (fsStatsToggle) fsStatsToggle.setAttribute("aria-expanded", "false");
   syncStageButtonTooltips();
   updateScoreboard();
@@ -8742,6 +8760,7 @@ async function boot() {
     openMapEditor: openActiveTasMapEditor,
     rollRandomMap: rollRandomTasMap,
     isCustomMapActive: (idx) => !!activeCustomMapForSlot(idx),
+    isActiveMapOversizedAi: (idx) => isMapOversizedForAi(activeCustomMapForSlot(idx)),
     clearCustomMapForActive: () => {
       tasCustomMapsByKey.delete(activeTasMapKey());
       wasm?.kf_tas_clear_custom_maze?.(handle);
@@ -8913,10 +8932,19 @@ async function boot() {
   fsStatsToggle?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (!fsStatsMenu) return;
-    const open = fsStatsMenu.hidden;
-    fsStatsMenu.hidden = !open;
-    fsStatsToggle.setAttribute("aria-expanded", String(open));
-    if (open) { syncFsStatsMenu(); setMatchChromeVisible(true, { keepOpen: true }); }
+    const isOpen = fsStatsMenu.dataset.open === "1";
+    const next = !isOpen;
+    if (next) {
+      syncFsStatsMenu();
+      fsStatsMenu.hidden = false;
+      void fsStatsMenu.offsetWidth;
+      fsStatsMenu.dataset.open = "1";
+      setMatchChromeVisible(true, { keepOpen: true });
+    } else {
+      fsStatsMenu.dataset.open = "0";
+      setTimeout(() => { if (fsStatsMenu.dataset.open !== "1") fsStatsMenu.hidden = true; }, 190);
+    }
+    fsStatsToggle.setAttribute("aria-expanded", String(next));
   });
   fsStatsMenu?.addEventListener("change", (ev) => {
     const key = ev.target?.dataset?.statKey;
@@ -8926,8 +8954,9 @@ async function boot() {
     updateScoreboard();
   });
   document.addEventListener("click", (ev) => {
-    if (fsStatsMenu && !fsStatsMenu.hidden && !ev.target?.closest?.("#fs-stats-wrap")) {
-      fsStatsMenu.hidden = true;
+    if (fsStatsMenu && fsStatsMenu.dataset.open === "1" && !ev.target?.closest?.("#fs-stats-wrap")) {
+      fsStatsMenu.dataset.open = "0";
+      setTimeout(() => { if (fsStatsMenu.dataset.open !== "1") fsStatsMenu.hidden = true; }, 190);
       fsStatsToggle?.setAttribute("aria-expanded", "false");
     }
   });

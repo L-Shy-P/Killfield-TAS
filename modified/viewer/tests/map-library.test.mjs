@@ -33,20 +33,24 @@ test('blank map analysis validates connectivity and catches enclosed spawns', ()
   assert.ok(res.warnings.includes('enclosed_spawn'));
 });
 
-test('oversized legacy 16x10 maps crop safely to AI-compatible 12x10 bounds', () => {
+test('oversized 16x10 maps stay intact and surface persistent oversized_ai warning', () => {
   const cells = Array.from({ length: 16 * 10 }, (_, idx) => [1, 0, idx === 20 ? 1 : 0]);
   const sanitized = sanitizeMapEntry({
-    width: 16, height: 10, name: 'LegacyWide', cells,
+    width: 16, height: 10, name: 'WideArena', cells,
     tankSpawns: [{ x: 1, y: 1, role: 'red' }, { x: 14, y: 2, role: 'black' }],
     colours: { defaultFloor: '#ffffff', defaultWall: '#333333', floorCells: { '1,1': '#00ccaa', '15,5': '#ff0000' } },
   });
-  assert.equal(sanitized.width, 12);
+  assert.equal(sanitized.width, 16);
   assert.equal(sanitized.height, 10);
-  assert.equal(sanitized.cells.length, 120);
+  assert.equal(sanitized.cells.length, 160);
   assert.equal(sanitized.cells[20][2], 1);
-  assert.equal(sanitized.tankSpawns.length, 1);
+  assert.equal(sanitized.tankSpawns.length, 2);
   assert.equal(sanitized.colours.floorCells['1,1'], '#00ccaa');
-  assert.equal(sanitized.colours.floorCells['15,5'], undefined);
+  assert.equal(sanitized.colours.floorCells['15,5'], '#ff0000');
+  const analysis = analyseCustomMap(sanitized);
+  assert.equal(analysis.ok, true);
+  assert.equal(analysis.oversizedAi, true);
+  assert.ok(analysis.warnings.includes('oversized_ai'));
 });
 
 test('identical maps merge into xN badge with combined probability', () => {

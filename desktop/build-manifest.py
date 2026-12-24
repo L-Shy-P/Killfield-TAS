@@ -80,14 +80,26 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build release-manifest.json for Killfield TAS incremental updates")
     parser.add_argument("--version", default=None)
     parser.add_argument("--min-shell-version", default=None)
-    parser.add_argument("--changelog", action="append", default=None, help="Changelog line (repeatable)")
+    parser.add_argument("--changelog", action="append", default=None, help="Changelog line or 'type:text' (feat|ux|fix|perf)")
+    parser.add_argument("--changelog-json", default=None, help="Path to JSON file containing changelog array")
     parser.add_argument("--output", default=str(ROOT / "desktop" / "release-manifest.json"))
     parser.add_argument("--also-root", action="store_true", help="Also write repo-root release-manifest.json for OTA discovery")
     args = parser.parse_args()
+    parsed_log = None
+    if args.changelog_json:
+        parsed_log = json.loads(Path(args.changelog_json).read_text(encoding="utf-8"))
+    elif args.changelog:
+        parsed_log = []
+        for entry in args.changelog:
+            if ":" in entry and entry.split(":", 1)[0].strip().lower() in ("feat", "ux", "fix", "perf"):
+                kind, text = entry.split(":", 1)
+                parsed_log.append({"type": kind.strip().lower(), "text": text.strip()})
+            else:
+                parsed_log.append(entry)
     manifest = build_manifest(
         version=args.version,
         min_shell_version=args.min_shell_version,
-        changelog=args.changelog,
+        changelog=parsed_log,
         output=Path(args.output),
     )
     total_bytes = sum(v["size"] for v in manifest["files"].values())

@@ -11,10 +11,24 @@ import { sanitizeColour, MAP_DEFAULTS } from './theme-palette.js?v=tas-release-2
 
 export const MAP_LIBRARY_STORAGE_KEY = 'killfield-map-library-v1';
 export const MAP_LIBRARY_VERSION = 1;
-export const MAX_CUSTOM_MAP_W = 12;
+export const MAX_CUSTOM_MAP_W = 16;
 export const MAX_CUSTOM_MAP_H = 10;
+export const AI_MAX_MAP_W = 12;
+export const AI_MAX_MAP_H = 10;
 export const MIN_CUSTOM_MAP_W = 2;
 export const MIN_CUSTOM_MAP_H = 2;
+
+export function isMapOversizedForAi(map) {
+  return Boolean(map && (map.width > AI_MAX_MAP_W || map.height > AI_MAX_MAP_H));
+}
+
+export function hasMapHoles(map) {
+  if (!map?.cells || !map.width || !map.height) return false;
+  for (let i = 0; i < map.width * map.height; i++) {
+    if (!map.cells[i]?.[0]) return true;
+  }
+  return false;
+}
 
 export const DEFAULT_RANDOM_CONFIG = Object.freeze({
   enabled: false,
@@ -307,9 +321,10 @@ export function analyseCustomMap(map) {
   if (spawnAreas.size === 0 && reachableCount < 2) warnings.push('too_small');
   if (spawnAreas.size > 0 && reachableCount < solidCount) warnings.push('disconnected_tiles');
   if (spawns.length === 1) warnings.push('single_spawn');
+  if (isMapOversizedForAi(map)) warnings.push('oversized_ai');
 
   const fatal = warnings.includes('too_small') || warnings.includes('enclosed_spawn') || warnings.includes('spawns_disconnected');
-  return { ok: !fatal, solidCount, reachableCount, spawnCount: spawns.length, areaCount: areas.length, warnings };
+  return { ok: !fatal, solidCount, reachableCount, spawnCount: spawns.length, areaCount: areas.length, oversizedAi: isMapOversizedForAi(map), warnings };
 }
 
 /** Deterministically pick 2 distinct valid spawn candidates for (seat0, seat1)

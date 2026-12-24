@@ -92,11 +92,20 @@ html[data-theme-fallback="1"] .tas-dialog {
   border-color: var(--line);
   color: var(--ink);
 }
+:root[data-theme="dark"] .watch-pickers .controller-picker {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
 :root[data-theme="dark"] .controller-trigger {
   color: var(--ink);
 }
 :root[data-theme="dark"] .role-red .controller-trigger {
   color: var(--red);
+}
+:root[data-theme="dark"] .watch-eval-bar[data-off="1"] > i {
+  background: rgba(231, 229, 224, .24) !important;
+  opacity: .75;
 }
 :root[data-theme="dark"] .picker-compact .controller-trigger:hover {
   background: var(--tas-control-hover);
