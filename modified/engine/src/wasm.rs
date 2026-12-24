@@ -16,6 +16,7 @@ use crate::duel_obs::{
     DODGE_DIM, DODGE_OFFSET, OBS_DIM as DUEL_OBS_DIM, OBS_SCHEMA_VERSION,
 };
 use crate::game::{Event, Game};
+use crate::maze::{calc_reachable, CustomMazeSpec, Maze, MazeConstraints};
 use crate::laika::LaikaAI;
 use crate::reward::{
     RewardConfig, RewardTracker, CH_STYLE, CH_TERMINAL, REWARD_CHANNELS, REWARD_INFO_LEN,
@@ -549,6 +550,172 @@ pub unsafe extern "C" fn kf_tas_round_tail(h: *const Handle) -> i32 {
     if !game.frozen { return -1; }
     if game.reset_count >= 0 { return game.reset_count; }
     game.end_count + crate::constants::NUMBEROFFRAMESBEFORERESET - 1
+}
+
+/// Static 512-byte transfer buffer for custom maze cells (max 16x10x3 = 480 bytes).
+static mut MAZE_SCRATCH: [u8; 512] = [0; 512];
+
+/// Pointer to the 512-byte static custom maze cell transfer buffer.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_maze_scratch_ptr() -> *mut u8 {
+    &raw mut MAZE_SCRATCH as *mut u8
+}
+
+/// Number of bytes required to read the active maze's `[ground, bottom, left]` cells.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_maze_cells_len(h: *const Handle) -> u32 {
+    if h.is_null() { return 0; }
+    let maze = &(*h).game.maze;
+    (maze.w * maze.h * 3) as u32
+}
+
+/// Copy the active maze cells (column-major `x * h + y`, 3 bytes per cell) into `out`.
+/// Returns bytes written.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_read_maze_cells(h: *const Handle, out: *mut u8, max_len: u32) -> u32 {
+    if h.is_null() || out.is_null() { return 0; }
+    let maze = &(*h).game.maze;
+    let needed = maze.w * maze.h * 3;
+    if (max_len as usize) < needed { return 0; }
+    let dst = std::slice::from_raw_parts_mut(out, needed);
+    for (i, c) in maze.cells.iter().enumerate() {
+        let base = i * 3;
+        dst[base] = c[0];
+        dst[base + 1] = c[1];
+        dst[base + 2] = c[2];
+    }
+    needed as u32
+}
+
+/// Set optional `(base_deg, spread_deg)` spawn angle ranges used by the next `kf_tas_set_custom_maze`.
+/// A `spread_deg >= 360` keeps full 360-degree random spawn orientation.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_set_custom_spawn_angles(
+    h: *mut Handle,
+    base0_deg: i32,
+    spread0_deg: i32,
+    base1_deg: i32,
+    spread1_deg: i32,
+) {
+    if h.is_null() { return; }
+    (*h).game.pending_spawn_angles = [
+        Some((base0_deg, spread0_deg.clamp(0, 360))),
+        Some((base1_deg, spread1_deg.clamp(0, 360))),
+    ];
+}
+
+/// Set a custom maze spec (with optional holes and fixed spawns).
+/// Returns 1 on success, 0 if dimensions/data/connectivity are invalid.
+/// When `apply_now != 0`, resets the current round immediately onto the custom maze.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_set_custom_maze(
+    h: *mut Handle,
+    w: u32,
+    h_rows: u32,
+    cells_ptr: *const u8,
+    cells_len: u32,
+    spawn0_x: i32,
+    spawn0_y: i32,
+    spawn1_x: i32,
+    spawn1_y: i32,
+    apply_now: u32,
+) -> u32 {
+    if h.is_null() || cells_ptr.is_null() { return 0; }
+    let w = w as usize;
+    let h_rows = h_rows as usize;
+    if !(2..=16).contains(&w) || !(2..=10).contains(&h_rows) { return 0; }
+    let needed = w * h_rows * 3;
+    if (cells_len as usize) < needed { return 0; }
+    let src = std::slice::from_raw_parts(cells_ptr, needed);
+    let mut cells = Vec::with_capacity(w * h_rows);
+    for i in 0..(w * h_rows) {
+        let base = i * 3;
+        cells.push([
+            if src[base] != 0 { 1 } else { 0 },
+            if src[base + 1] != 0 { 1 } else { 0 },
+            if src[base + 2] != 0 { 1 } else { 0 },
+        ]);
+    }
+    let maze = Maze { w, h: h_rows, cells };
+    let parse_spawn = |sx: i32, sy: i32| -> Option<(usize, usize)> {
+        if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h_rows {
+            let coord = (sx as usize, sy as usize);
+            if maze.has_ground(sx as i64, sy as i64) { Some(coord) } else { None }
+        } else {
+            None
+        }
+    };
+    let s0 = parse_spawn(spawn0_x, spawn0_y);
+    let s1 = parse_spawn(spawn1_x, spawn1_y);
+    let start = s0.or_else(|| {
+        (0..w).flat_map(|x| (0..h_rows).map(move |y| (x, y)))
+            .find(|&(x, y)| maze.has_ground(x as i64, y as i64))
+    });
+    let Some(start) = start else { return 0; };
+    let reach = calc_reachable(&maze, start.0, start.1);
+    if reach.cells.len() < 2 { return 0; }
+    if let Some((sx, sy)) = s1 {
+        if reach.index[sx * h_rows + sy] == usize::MAX { return 0; }
+    }
+    let handle = &mut *h;
+    let spawn_angles = std::mem::replace(&mut handle.game.pending_spawn_angles, [None, None]);
+    handle.game.custom_maze = Some(CustomMazeSpec { maze, spawns: [s0, s1], spawn_angles });
+    if apply_now != 0 {
+        handle.game.round_number = (handle.game.round_number - 1).max(0);
+        handle.game.frozen = false;
+        handle.game.end_count = crate::constants::NUMBEROFFRAMESBEFOREEND + crate::constants::NUMBEROFFRAMESFROZEN;
+        handle.game.reset_count = -1;
+        handle.game.shake = 0.0;
+        handle.game.setup_battle();
+        handle.hybrid_history = [SeatHistory::default(), SeatHistory::default()];
+        handle.hybrid_prev_pose = tank_poses(&handle.game);
+        handle.hybrid_boxes = inflated_boxes(&handle.game);
+        for queue in &mut handle.agent_queue { queue.clear(); }
+        build_render(handle);
+    }
+    1
+}
+
+/// Clear any pending custom maze override so subsequent rounds use normal generation.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_clear_custom_maze(h: *mut Handle) {
+    if h.is_null() { return; }
+    (*h).game.custom_maze = None;
+}
+
+/// Enable or disable constrained random maze generation for subsequent rounds.
+#[no_mangle]
+pub unsafe extern "C" fn kf_tas_set_maze_constraints(
+    h: *mut Handle,
+    enabled: u32,
+    min_w: u32,
+    max_w: u32,
+    min_h: u32,
+    max_h: u32,
+    wall_density_pct: u32,
+    min_spawn_dist: u32,
+    remove_dead_ends_pct: u32,
+    symmetric: u32,
+) {
+    if h.is_null() { return; }
+    (*h).game.maze_constraints = if enabled != 0 {
+        let min_w = min_w.clamp(3, 16) as usize;
+        let max_w = max_w.clamp(min_w as u32, 16) as usize;
+        let min_h = min_h.clamp(3, 10) as usize;
+        let max_h = max_h.clamp(min_h as u32, 10) as usize;
+        Some(MazeConstraints {
+            min_w,
+            max_w,
+            min_h,
+            max_h,
+            wall_density_pct: wall_density_pct.min(100),
+            min_spawn_dist: min_spawn_dist.min(26),
+            remove_dead_ends_pct: remove_dead_ends_pct.min(100),
+            symmetric: symmetric != 0,
+        })
+    } else {
+        None
+    };
 }
 
 fn step_handle(h: &mut Handle, next_round_seed: Option<u32>, tas_overrides: [Option<u8>; 2]) -> u32 {

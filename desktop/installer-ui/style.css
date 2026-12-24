@@ -1,0 +1,424 @@
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --tray: #f5f6f8;
+  --ink: #1a1b1e;
+  --muted: #6e7179;
+  --line: #e5e7eb;
+  --input-bg: #ffffff;
+  --input-border: #d1d5db;
+  --brand: #1c6b70;
+  --brand-hover: #15565a;
+  --brand-active: #104549;
+  --danger: #c6363d;
+  --danger-hover: #ab2b32;
+  --hover-bg: rgba(0, 0, 0, 0.055);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #1e2024;
+    --tray: #181a1e;
+    --ink: #f1f2f4;
+    --muted: #989ca6;
+    --line: #2e3138;
+    --input-bg: #15171a;
+    --input-border: #3a3e47;
+    --brand: #237f85;
+    --brand-hover: #299097;
+    --brand-active: #1d6c71;
+    --danger: #d4444b;
+    --danger-hover: #e0535a;
+    --hover-bg: rgba(255, 255, 255, 0.07);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.5 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  user-select: none;
+}
+
+button, input {
+  font: inherit;
+  color: inherit;
+}
+
+.win {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.win::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  border: 1px solid var(--line);
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* Native Windows 11 style flush caption bar */
+.caption {
+  height: 32px;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  flex: none;
+}
+
+.caption-drag {
+  flex: 1;
+}
+
+.cap-btn {
+  width: 44px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.cap-btn:hover {
+  background: var(--hover-bg);
+  color: var(--ink);
+}
+
+.cap-btn.is-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* Main centered body */
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen {
+  flex: 1;
+  display: none;
+  flex-direction: column;
+}
+
+.screen.is-active {
+  display: flex;
+}
+
+.center-stage {
+  flex: 1;
+  padding: 6px 36px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+#view-config .center-stage {
+  flex: none;
+  height: 242px;
+}
+
+.app-icon {
+  width: 68px;
+  height: 68px;
+  display: block;
+  object-fit: contain;
+  margin-bottom: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .app-icon {
+    width: 70px;
+    height: 70px;
+    padding: 5px;
+    border-radius: 14px;
+    background: #f3f1eb;
+  }
+}
+
+.app-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.app-ver {
+  margin: 3px 0 22px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.primary-btn {
+  min-width: 196px;
+  height: 38px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+
+.primary-btn:active:not(:disabled) {
+  background: var(--brand-active);
+}
+
+.primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.primary-btn.is-danger {
+  background: var(--danger);
+}
+
+.primary-btn.is-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+
+.secondary-btn {
+  min-width: 96px;
+  height: 36px;
+  padding: 0 18px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  background: var(--hover-bg);
+}
+
+.row-btns {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.text-link {
+  margin-top: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+
+.text-link:hover {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+
+/* Bottom custom options disclosure */
+.bottom-bar {
+  height: 36px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.custom-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.custom-toggle:hover {
+  color: var(--ink);
+}
+
+/* Native flat Win11 options tray (pre-painted below fold to prevent resize flash) */
+.custom-tray {
+  height: 94px;
+  background: var(--tray);
+  border-top: 1px solid var(--line);
+  padding: 12px 24px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  flex: none;
+}
+
+.path-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.path-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.path-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.path-input:focus {
+  border-color: var(--brand);
+}
+
+.browse-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  background: var(--bg);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browse-btn:hover {
+  background: var(--hover-bg);
+}
+
+.tray-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.checks-inline {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chk input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.disk-text {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.disk-text.is-warn {
+  color: var(--danger);
+}
+
+/* Progress screen */
+.prog-bar {
+  width: 310px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 4px 0 10px;
+}
+
+.prog-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--brand);
+  transition: width 0.15s linear;
+}
+
+.prog-detail {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Uninstall / Error helpers */
+.uninst-chk {
+  margin: 4px 0 20px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.uninst-chk input {
+  accent-color: var(--danger);
+}
+
+.err-msg {
+  width: 100%;
+  max-height: 92px;
+  overflow: auto;
+  margin: 6px 0 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--tray);
+  color: var(--danger);
+  font: 11.5px/1.45 Consolas, monospace;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}

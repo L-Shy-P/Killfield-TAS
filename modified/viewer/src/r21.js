@@ -230,6 +230,9 @@ export class R21Instance {
 
   newRound(ctx) {
     const { mazeW: w, mazeH: h } = ctx;
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || w > 12 || h < 1 || h > 10) {
+      throw new Error(`${this.label} 仅支持 12×10 以内地图（当前 ${w}×${h}）`);
+    }
     const scale = Math.min(400 / (h + 0.125), 692 / (w + 0.125));
     const xs = Array.from({ length: w + 1 }, (_, i) => Math.floor(i * scale));
     const ys = Array.from({ length: h + 1 }, (_, i) => Math.floor(i * scale));

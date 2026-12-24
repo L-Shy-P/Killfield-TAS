@@ -1,0 +1,22 @@
+[package]
+name = "killfield-tas-setup-stub"
+version = "0.2.0"
+description = "Killfield TAS self-extracting installer bootstrapper"
+authors = ["L-Shy-P"]
+license = "MIT"
+edition = "2021"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

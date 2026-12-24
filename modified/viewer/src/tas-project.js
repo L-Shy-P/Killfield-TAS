@@ -2,9 +2,9 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261215b';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261222a';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController } from './controllers.js?v=tas-release-20261208a';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261216a';
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;
@@ -155,7 +155,7 @@ function applySyncMask(packed, syncMask) {
   }
   return (value & 0xffff) === 0xffff ? undefined : value;
 }
-function projectVersion({ config, maps, slots = [] }) {
+export function projectVersion({ config, maps, slots = [] }) {
   if (maps.some(map => map.generators || map.inputs.some(input => (input[0] | input[1]) & TAS_RANKED_EDIT_BIT))
       || slots.some(({ project }) => project.version === GENERATOR_PROJECT_VERSION)) return GENERATOR_PROJECT_VERSION;
   if (config.ranked) return RANKED_REPLAY_PROJECT_VERSION;
@@ -242,6 +242,13 @@ export class TasProject {
   }
 
   get config() { return this._core.config; }
+  /** Keep both the outer project identity and the inner core validator's
+   *  identity synchronized whenever models are lazily loaded, imported, or removed. */
+  syncIdentity(identity) {
+    const next = copy(identity);
+    this.identity = next;
+    if (this._core) this._core.identity = copy(next);
+  }
   /** Display role (red / black) each seat wears. Presentation metadata only —
    *  the engine's spawn cells and random draws stay keyed by seat index, so a
    *  recorded match can never be replayed with its seats swapped. */
@@ -331,15 +338,17 @@ export class TasProject {
    *  and actual executed actions, matching continuous Operation Assist bit-for-bit. */
   _ensureStatefulPrimed(mapIndex, localFrame, controllers) {
     if (localFrame <= 0 || !controllers || !this.adapter.hasStatefulSeat || !this.adapter.observePrimeSeat) return;
+    if (this.adapter.roundEnded?.()) return;
     const item = this.maps[mapIndex];
     const mapStart = this._starts[mapIndex];
     if (!item || mapStart === undefined) return;
+    const expectedLastAbsFrame = mapStart + localFrame - 1;
     const needed = [];
     for (let seat = 0; seat < 2; seat++) {
       const controller = controllers[seat];
       if (!isStatefulController(controller)) continue;
       if (this._primingSeats.has(seat)) continue;
-      if (this.adapter.hasStatefulSeat(seat, controller, localFrame - 1)) continue;
+      if (this.adapter.hasStatefulSeat(seat, controller, expectedLastAbsFrame)) continue;
       const cacheKey = `${item.id}:${seat}:${controller}:${localFrame}`;
       const cached = this._primeCache.get(cacheKey);
       if (cached) {
@@ -1451,15 +1460,25 @@ export class TasProject {
   }
 
   _attachActionCache(maps, config, actionCache) {
+    this.actionCacheHitCount = 0;
     if (!actionCache || actionCache.version !== 2 || !Array.isArray(actionCache.maps)) return;
-    const keys = mapActionCacheKeys(this.identity, config, maps);
+    const keySets = [mapActionCacheKeys(this.identity, config, maps)];
+    const compat = this.options?.compatibleEngines;
+    if (Array.isArray(compat)) {
+      for (const eng of compat) {
+        if (typeof eng === 'string' && eng && eng !== this.identity.engine) {
+          keySets.push(mapActionCacheKeys({ ...this.identity, engine: eng }, config, maps));
+        }
+      }
+    }
     const limit = Math.min(maps.length, actionCache.maps.length);
     for (let i = 0; i < limit; i++) {
       const entry = actionCache.maps[i];
-      if (!entry || entry.key !== keys[i]) continue;
+      if (!entry || !keySets.some((keys) => entry.key === keys[i])) continue;
       const decoded = decodeActionCache(entry.data, entry.frames);
       if (!decoded) continue;
       maps[i]._cachedActions = decoded;
+      this.actionCacheHitCount++;
       if (Array.isArray(entry.sync)) {
         for (const pairEntry of entry.sync) {
           if (Array.isArray(pairEntry) && Number.isInteger(pairEntry[0]) && Number.isInteger(pairEntry[1])) {
@@ -1700,6 +1719,58 @@ export class TasProject {
     this.maps[index].frame = Math.min(this.maps[index].frame, localFrame);
   }
 
+  /** Re-anchor the currently active map onto the live engine state (e.g. after
+   *  applying a custom maze), clearing stale checkpoints, rewind cache, inputs,
+   *  AI history, and advisory caches so frame navigation & AI stay 100% synced. */
+  resetActiveMapFromCurrentState({ clearInputs = true } = {}) {
+    this._ready();
+    const index = this.activeMapIndex;
+    const mapStart = this._starts[index] ?? 0;
+    const current = this.maps[index];
+    if (!current) return;
+    this.actionPreview = null;
+    this._clearPrimeCache(index, 0);
+    this._mapCacheRevision = (this._mapCacheRevision ?? 0) + 1;
+    this._mapCacheKeys?.clear();
+    this._invalidateIntents(index, 0);
+    for (const seat of [0, 1]) {
+      this._releaseAdvisoryCheckpoints(seat, current.id, 0);
+      if (this._advisoryState[seat]?.mapId === current.id) this._advisoryState[seat] = null;
+      this.adapter.resetAdvisorySeat?.(seat);
+    }
+    this._core._clearRewindCache?.();
+    for (const [f, entry] of [...this._core.checkpoints.entries()]) {
+      if (f >= mapStart) {
+        this._core.adapter.release(entry.snapshot);
+        this._core.checkpoints.delete(f);
+      }
+    }
+    this._core.checkpoints.set(mapStart, { snapshot: this.adapter.capture(), bookmark: index > 0 });
+    if (index > 0) this._core.pinMapStart?.(mapStart);
+    this._core.frame = mapStart;
+    this._core.inputs.length = mapStart;
+    this._core.warmCheckpointFrame = null;
+    if (index === 0) this._core.pinnedMapStart = null;
+    this.rolloutManualAnchor = null;
+    this._starts.length = index + 1;
+    for (let i = index; i < this.maps.length; i++) {
+      if (i === index && clearInputs) this.maps[i].inputs.length = 0;
+      this.maps[i].actions.length = 0;
+      this.maps[i]._cachedActions = null;
+      this.maps[i]._syncMasks.clear();
+      this.maps[i].completed = false;
+      this.maps[i].endFrame = null;
+      this.maps[i].paddingFrames = 0;
+      this.maps[i].frame = 0;
+      this.maps[i].markers.deaths = [null, null];
+      this.maps[i].markers.settlement = null;
+      this.maps[i].markers.end = null;
+    }
+    this.cursorClamped = null;
+    this.resetHistory();
+    this.adapter.syncPresentation?.();
+  }
+
   _advance(input, silent = true, padding = false, background = false, cachedAction = undefined) {
     const index = this.activeMapIndex;
     const current = this.maps[index];
@@ -1854,15 +1925,29 @@ export class TasProject {
     });
   }
 
-  replayStep({ roundOnly = false } = {}) {
+  replayStep({ roundOnly = false, settleLastMap = false } = {}) {
     this._ready();
     const current = this.maps[this.activeMapIndex];
     if (roundOnly && (this.roundEnded ||
         (current.completed && this.frame >= current.endFrame - 1))) return false;
     const padding = this.frame >= this.length;
-    if (this.activeMapIndex + 1 >= this.maps.length &&
-        (this._recordedTail(this.activeMapIndex) && padding ||
-         (current.markers.end === null ? padding : this.frame >= current.markers.end))) return false;
+    if (this.activeMapIndex + 1 >= this.maps.length) {
+      if (settleLastMap) {
+        if (current.markers.end === null && this.roundEnded) {
+          const tail = this.adapter.roundTail?.();
+          if (tail > 0) current.markers.end = this.frame + tail - 1;
+        }
+        if (current.markers.end !== null) {
+          if (this.frame >= current.markers.end) return false;
+        } else if (padding) {
+          const settling = this.roundEnded || (this.adapter.deadSeats?.().length ?? 0) > 0;
+          if (!settling || this.frame - this.length >= 220) return false;
+        }
+      } else if (this._recordedTail(this.activeMapIndex) && padding ||
+          (current.markers.end === null ? padding : this.frame >= current.markers.end)) {
+        return false;
+      }
+    }
     if (padding && this.frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，请检查本图操作。');
     this._advance(this._replayInput(), false, padding);
     return true;
@@ -2136,7 +2221,9 @@ export class TasProject {
     const ranked = !!data?.config?.ranked;
     const recorded = data?.version === RECORDED_PROJECT_VERSION;
     const allowOverrides = generators || ranked || data?.version === TAS_PROJECT_VERSION || recorded;
-    const allowStrengths = ranked || recorded;
+    // Recorded matches (input.length > 2) that later add mid-round generator switches
+    // serialize as GENERATOR_PROJECT_VERSION (6), so version 6 must accept strengths too.
+    const allowStrengths = ranked || recorded || generators;
     if (!data || data.format !== TAS_FORMAT || !MAP_VERSIONS.includes(data.version)
         || (!generators && (data.version === RANKED_REPLAY_PROJECT_VERSION) !== ranked)
         || (!allowOverrides && (data.version === SEEDED_MAP_VERSION) !== Array.isArray(data.config?.mapSeeds))
@@ -2159,15 +2246,28 @@ export class TasProject {
       if (endFrame !== null && (!Number.isInteger(endFrame) || endFrame < 1 || endFrame > TAS_MAX_FRAMES)) throw new Error('Invalid map boundary');
       if (!Number.isInteger(paddingFrames) || paddingFrames < 0 || paddingFrames > TAS_MAX_FRAMES) throw new Error('Invalid map padding count');
       if (m.frame > m.inputs.length + paddingFrames) throw new Error('Invalid map cursor');
-      if (m.generators !== undefined && (!generators || !Array.isArray(m.generators) || m.generators.length !== 2 ||
-          !m.generators.every(track => Array.isArray(track) && track.length <= TAS_MAX_FRAMES && track.every((entry, i) =>
-            Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && entry[0] >= 0 &&
-            entry[0] <= TAS_MAX_FRAMES && (!i || entry[0] > track[i - 1][0]) &&
-            TAS_CONTROLLER_IDS.includes(entry[1]) && (!isPolicyController(entry[1]) || data.identity[entry[1]]))))) {
-        throw new Error('Invalid TAS generator switches');
+      let normalizedGenerators;
+      if (m.generators !== undefined) {
+        if (!generators || !Array.isArray(m.generators) || m.generators.length !== 2) {
+          throw new Error('Invalid TAS generator switches');
+        }
+        normalizedGenerators = m.generators.map(track => {
+          if (!Array.isArray(track) || track.length > TAS_MAX_FRAMES) throw new Error('Invalid TAS generator switches');
+          return track.map((entry, i) => {
+            if (!Array.isArray(entry) || entry.length !== 2 || !Number.isInteger(entry[0]) || entry[0] < 0 ||
+                entry[0] > TAS_MAX_FRAMES || (i > 0 && entry[0] <= track[i - 1][0])) {
+              throw new Error('Invalid TAS generator switches');
+            }
+            const ctrl = normalizeControllerId(entry[1]);
+            if (!TAS_CONTROLLER_IDS.includes(ctrl) || (isPolicyController(ctrl) && !data.identity[ctrl])) {
+              throw new Error('Invalid TAS generator switches');
+            }
+            return [entry[0], ctrl];
+          });
+        });
       }
-      return Object.assign(map(index), { id: m.id, frame: m.frame, ...(m.generators && { generators: copy(m.generators) }),
-        inputs: m.inputs.map(input => inputValue(input, generators ? TAS_GENERATOR_INPUT_MASK : TAS_INPUT_MASK, ranked, allowStrengths)),
+      return Object.assign(map(index), { id: m.id, frame: m.frame, ...(normalizedGenerators && { generators: normalizedGenerators }),
+        inputs: m.inputs.map(input => inputValue(input, generators ? TAS_GENERATOR_INPUT_MASK : TAS_INPUT_MASK, ranked || allowStrengths, allowStrengths)),
         completed: m.completed === true, endFrame, paddingFrames });
     });
     const slots = new Map();
@@ -2205,7 +2305,7 @@ export class TasProject {
           onProgress(frame, goal);
         }
         throwIfSeekCancelled(signal);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await yieldToHost();
         throwIfSeekCancelled(signal);
         batchStart = performance.now();
       }
@@ -2264,7 +2364,12 @@ export class TasProject {
         break;
       }
     }
-    return commonAbs > 0 ? { map: commonMap, local: commonLocal, abs: commonAbs } : null;
+    // Returning commonAbs === 0 (when checkpoint 0 exists and config matches)
+    // keeps the live TasSession & custom maze intact across frame-0 undo/redo
+    // instead of tearing down and re-creating WASM + AI runtimes!
+    return (commonAbs > 0 || (commonAbs === 0 && this._core.checkpoints.has(0)))
+      ? { map: commonMap, local: commonLocal, abs: commonAbs }
+      : null;
   }
 
   async _stage(fn) {
@@ -2389,11 +2494,14 @@ export class TasProject {
         this.maps = [map(0)]; this.activeMapIndex = 0; this._starts = [0]; this._slots = new Map();
         let batchStart = performance.now();
         for (let i = 0; i < legacy.inputs.length; i++) {
+          throwIfSeekCancelled(options?.signal);
           this.inputs.push(legacy.inputs[i]);
           this._advance(legacy.inputs[i], true);
           if (performance.now() - batchStart >= 12) {
             options?.onProgress?.(i + 1, legacy.inputs.length);
-            await new Promise(resolve => setTimeout(resolve, 0));
+            throwIfSeekCancelled(options?.signal);
+            await yieldToHost();
+            throwIfSeekCancelled(options?.signal);
             batchStart = performance.now();
           }
         }
@@ -2408,12 +2516,14 @@ export class TasProject {
       const actionCache = options?.actionCache ?? this.exportActionCache();
       const data = this._data(); data.config = copy(config);
       data.version = projectVersion(data);
-      data.maps.forEach(m => {
+      const seekToStart = !!options?.seekToStart;
+      data.maps.forEach((m, i) => {
         m.completed = false;
         m.endFrame = null;
+        if (seekToStart && i === data.activeMapIndex) m.frame = 0;
         // Recompute from scratch, retaining the neutral prefix needed to
         // restore a physical cursor previously positioned in a transition.
-        m.paddingFrames = Math.max(0, m.frame - m.inputs.length);
+        m.paddingFrames = seekToStart && i === data.activeMapIndex ? 0 : Math.max(0, m.frame - m.inputs.length);
       });
       await this._applyData(data, { ...options, actionCache, forceRebuild: true });
     });

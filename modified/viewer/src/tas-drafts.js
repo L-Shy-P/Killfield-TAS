@@ -61,6 +61,18 @@ export class DraftRepository {
           return;
         } catch {}
       }
+      // Still tight (e.g. two huge multi-map projects in 5 MB localStorage):
+      // evict any other stale entries (including an older live draft) so the newest save succeeds.
+      const remainingOthers = Object.entries(catalog)
+        .filter(([id]) => id !== keepId)
+        .sort((a, b) => (a[1]?.updatedAt ?? '').localeCompare(b[1]?.updatedAt ?? ''));
+      for (const [oldId] of remainingOthers) {
+        delete catalog[oldId];
+        try {
+          this.storage.setItem(KEY, JSON.stringify(catalog));
+          return;
+        } catch {}
+      }
       throw firstError;
     }
   }
@@ -249,6 +261,7 @@ export class DraftRepository {
       : (Array.isArray(captured.config?.controllers) && captured.config.controllers.length === 2
         ? captured.config.controllers.map(c => String(c).slice(0, 64)) : null);
     const id = globalThis.crypto.randomUUID().replaceAll('-', '');
+    const updatedAt = new Date().toISOString();
     const payload = {
       id, archive: true, label, reason: '关闭页面前 / Before close', project: captured,
       ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
@@ -256,20 +269,24 @@ export class DraftRepository {
       ...(capturedCache ? { actionCache: capturedCache } : {}),
     };
     // A unique archive prevents a slower in-flight autosave overwriting it.
+    let savedLocally = false;
     try {
       if (this.storage) {
         const catalog = this._localRecords();
-        catalog[id] = { ...payload, updatedAt: new Date().toISOString(), mapCount: captured.maps?.length || 1,
+        catalog[id] = { ...payload, updatedAt, mapCount: captured.maps?.length || 1,
           frameCount: captured.maps?.reduce((n, map) => n + (map.inputs?.length ?? 0), 0) ?? captured.inputs?.length ?? 0 };
         this._pruneLocalArchives(catalog, id);
         this._writeLocalCatalog(catalog, id);
+        savedLocally = true;
       }
     } catch (error) { console.error('TAS close-time browser draft failed', error); }
-    if (this._serverUnavailable) return;
-    try {
-      if (sender && !sender('/api/tas/drafts', new Blob([JSON.stringify(payload)], { type: 'application/json' }))) {
-        console.error('TAS close-time disk draft could not be queued');
-      }
-    } catch (error) { console.error('TAS close-time disk draft failed', error); }
+    if (!this._serverUnavailable) {
+      try {
+        if (sender && !sender('/api/tas/drafts', new Blob([JSON.stringify(payload)], { type: 'application/json' }))) {
+          console.error('TAS close-time disk draft could not be queued');
+        }
+      } catch (error) { console.error('TAS close-time disk draft failed', error); }
+    }
+    return savedLocally ? { id, updatedAt } : null;
   }
 }

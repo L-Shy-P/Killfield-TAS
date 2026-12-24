@@ -222,6 +222,120 @@ class WebmVideo {
   }
 }
 
+const RENDER_HEADER_SLOTS = 18;
+const RENDER_PAINT_SLOTS = 12 * 10;
+const RENDER_HEADER = RENDER_HEADER_SLOTS + RENDER_PAINT_SLOTS;
+
+function frozenRoundKey(buf) {
+  if (!buf || buf.length < RENDER_HEADER) return "";
+  const nWalls = buf[5] | 0;
+  const nTanks = buf[6] | 0;
+  const tankBase = RENDER_HEADER + nWalls * 4;
+  if (nWalls < 0 || nTanks < 0 || buf.length < tankBase + nTanks * 6) return "";
+  // Across all 54 frozen frames of a round, maze walls, scores, round number
+  // and tank poses are bit-identical because tank_update() returns immediately
+  // while frozen. Hashing them uniquely identifies this exact frozen scene.
+  let h = 2166136261 >>> 0;
+  const mix = (v) => {
+    const q = Math.round((v || 0) * 100) | 0;
+    h ^= q & 0xff; h = Math.imul(h, 16777619) >>> 0;
+    h ^= (q >>> 8) & 0xff; h = Math.imul(h, 16777619) >>> 0;
+    h ^= (q >>> 16) & 0xff; h = Math.imul(h, 16777619) >>> 0;
+    h ^= (q >>> 24) & 0xff; h = Math.imul(h, 16777619) >>> 0;
+  };
+  mix(buf[0]); mix(buf[1]); mix(buf[2]); mix(nWalls); mix(nTanks);
+  mix(buf[9]); mix(buf[10]); mix(buf[11]); mix(buf[12]);
+  for (let i = 0; i < nWalls * 4; i++) mix(buf[RENDER_HEADER + i]);
+  for (let i = 0; i < nTanks * 6; i++) mix(buf[tankBase + i]);
+  return `${buf[9] | 0}:${nWalls}:${nTanks}:${h.toString(16)}`;
+}
+
+/** Tracks frozen bullets per round purely for visual rendering across ALL modes
+ *  (Watch, Play, Step Play, History Replay, TAS playback/scrubbing, Video Export).
+ *  Engine physics clears bullets at end_count == 0, four frozen frames (160 ms)
+ *  before NewRound; restoring them visually avoids premature bullet disappearance
+ *  without perturbing simulation determinism. */
+export class FrozenBulletTracker {
+  constructor(maxEntries = 128) {
+    this._maxEntries = Math.max(8, maxEntries | 0);
+    this._map = new Map();
+  }
+
+  clear() {
+    this._map.clear();
+  }
+
+  observe(buf) {
+    if (!buf || buf.length < RENDER_HEADER || buf[14] <= 0.5 || buf[13] <= 0.5) return;
+    const nWalls = buf[5] | 0;
+    const nTanks = buf[6] | 0;
+    const nBullets = buf[7] | 0;
+    const bulletBase = RENDER_HEADER + nWalls * 4 + nTanks * 6;
+    if (nWalls < 0 || nTanks < 0 || nBullets < 0 || buf.length < bulletBase + nBullets * 2) return;
+    const key = frozenRoundKey(buf);
+    if (!key) return;
+    if (nBullets === 0) {
+      this._map.delete(key);
+      return;
+    }
+    const bullets = buf.slice(bulletBase, bulletBase + nBullets * 2);
+    if (this._map.has(key)) this._map.delete(key);
+    this._map.set(key, bullets);
+    while (this._map.size > this._maxEntries) {
+      const oldest = this._map.keys().next().value;
+      this._map.delete(oldest);
+    }
+  }
+
+  apply(buf, fallbackPrev = null) {
+    if (!buf || buf.length < RENDER_HEADER || buf[14] <= 0.5) return buf;
+    if (buf[13] > 0.5) {
+      this.observe(buf);
+      return buf;
+    }
+    if ((buf[7] | 0) > 0) return buf;
+    const nWalls = buf[5] | 0;
+    const nTanks = buf[6] | 0;
+    const bulletBase = RENDER_HEADER + nWalls * 4 + nTanks * 6;
+    if (nWalls < 0 || nTanks < 0 || buf.length < bulletBase) return buf;
+    const key = frozenRoundKey(buf);
+    let bullets = key ? this._map.get(key) : null;
+    if ((!bullets || !bullets.length) && fallbackPrev?.frozen && fallbackPrev.round === buf[9] && fallbackPrev.bullets?.length > 0) {
+      bullets = new Float32Array(fallbackPrev.bullets.length * 2);
+      for (let i = 0; i < fallbackPrev.bullets.length; i++) {
+        bullets[i * 2] = fallbackPrev.bullets[i].x;
+        bullets[i * 2 + 1] = fallbackPrev.bullets[i].y;
+      }
+      if (key) {
+        this._map.set(key, bullets);
+        while (this._map.size > this._maxEntries) {
+          const oldest = this._map.keys().next().value;
+          this._map.delete(oldest);
+        }
+      }
+    }
+    if (!bullets || !bullets.length) return buf;
+    const out = new Float32Array(bulletBase + bullets.length);
+    out.set(buf.subarray(0, bulletBase), 0);
+    out[7] = bullets.length / 2;
+    out.set(bullets, bulletBase);
+    return out;
+  }
+}
+
+/** The engine clears bullets on end_count == 0, four frozen frames before
+ *  NewRound (NUMBEROFFRAMESBEFORERESET). Keep frozen bullets visible in the
+ *  exported video right up to the exact map transition frame. */
+export function preserveFrozenBullets(world, prevWorld) {
+  if (!prevWorld || world[14] <= 0.5 || prevWorld[14] <= 0.5) return world;
+  if (world[9] !== prevWorld[9] || world[7] > 0 || prevWorld[7] <= 0) return world;
+  const out = prevWorld.slice();
+  out[4] = world[4];
+  out[8] = world[8];
+  out[13] = world[13];
+  return out;
+}
+
 export async function createTasVideoEncoder({
   width, height, fps = 25, bitrate = Math.round(width * height * fps * 0.24), signal, audio = false,
 }) {

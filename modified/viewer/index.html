@@ -13,9 +13,9 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=tas-release-20261214c">
-<link rel="stylesheet" href="theme.css?v=tas-release-20261214c">
-<script>(function(){try{var t=localStorage.getItem('killfield-theme-v1');if(t==='page-dark'||t==='full-dark'){document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content='#131519';}}catch(e){}})();</script>
+<link rel="stylesheet" href="style.css?v=tas-release-20261224d">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261224a">
+<script>(function(){try{var p=localStorage.getItem('killfield-theme-v1');var sys=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var t=(p==='light')?'light':(p==='dark'||p==='page-dark'||p==='full-dark')?'dark':(sys?'dark':'light');document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#131519':'#f3f1eb';}catch(e){}})();</script>
 </head>
 <body>
 <main>
@@ -26,6 +26,7 @@
         <button id="mode-watch" type="button" class="mode-btn active">Watch</button>
         <button id="mode-play" type="button" class="mode-btn">Play</button>
         <button id="mode-tas" type="button" class="mode-btn">TAS</button>
+        <button id="mode-maps" type="button" class="mode-btn">Maps</button>
       </nav>
       <div class="viewer-utilities" id="viewer-utilities">
         <div class="record-group">
@@ -39,16 +40,17 @@
           </button>
         </div>
         <div class="utility-group">
+          <button id="desktop-app-btn" type="button" class="quiet desktop-app-btn" aria-haspopup="dialog" hidden></button>
           <button id="model-library" type="button" class="quiet" aria-haspopup="dialog"></button>
           <button id="help-toggle" type="button" class="quiet" aria-haspopup="dialog" aria-controls="help-dialog"></button>
           <button id="tas-help" type="button" class="quiet" aria-haspopup="dialog" hidden></button>
           <button id="lang-toggle" type="button" class="quiet" aria-label="Switch to Chinese">中文</button>
           <div id="theme-toggle" class="theme-toggle" role="group" aria-label="主题 / Theme">
-            <button type="button" data-theme-mode="light" aria-pressed="true" aria-label="浅色" data-tip-head="浅色" data-tip-body="经典浅纸配色界面"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg></button>
-            <button type="button" data-theme-mode="page-dark" aria-pressed="false" aria-label="页面深色" data-tip-head="页面深色" data-tip-body="界面转为深色，地图与战车保持浅色渲染，不影响手感"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="8" cy="8" r="5.3"/><path d="M8 2.7a5.3 5.3 0 0 0 0 10.6Z" fill="currentColor" stroke="none"/></svg></button>
-            <button type="button" data-theme-mode="full-dark" aria-pressed="false" aria-label="全屏深色" data-tip-head="全屏深色" data-tip-body="界面与竞技场一起转深色，黑方战车会自动提亮以保持可辨"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M12.7 9.8A5.2 5.2 0 0 1 6.2 3.3a5.4 5.4 0 1 0 6.5 6.5Z"/></svg></button>
+            <button type="button" data-theme-mode="system" aria-pressed="true" aria-label="跟随系统" data-tip-head="跟随系统" data-tip-body="自动同步操作系统深色 / 浅色外观设置"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8.4" rx="1.6"/><path d="M5.5 13.4h5M8 11v2.4"/></svg></button>
+            <button type="button" data-theme-mode="light" aria-pressed="false" aria-label="浅色" data-tip-head="浅色" data-tip-body="浅色界面与浅色默认地图；坦克与子弹色调保持不变"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg></button>
+            <button type="button" data-theme-mode="dark" aria-pressed="false" aria-label="深色" data-tip-head="深色" data-tip-body="深色界面与深色默认地图；坦克与子弹色调保持不变"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M12.7 9.8A5.2 5.2 0 0 1 6.2 3.3a5.4 5.4 0 1 0 6.5 6.5Z"/></svg></button>
             <span class="theme-toggle-sep" aria-hidden="true"></span>
-            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" aria-label="自定义配色" data-tip-head="自定义配色" data-tip-body="按分类调整界面、竞技场与战车颜色，内置多套预设；每个主题各存一套"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h.8a1.4 1.4 0 0 0 1.4-1.4c0-.4-.15-.74-.38-1a1.05 1.05 0 0 1 .78-1.75h1.2A2.4 2.4 0 0 0 13.8 7.3 5.4 5.4 0 0 0 8 2.2Z"/><circle cx="5.4" cy="7.5" r=".75" fill="currentColor" stroke="none"/><circle cx="7.4" cy="5.2" r=".75" fill="currentColor" stroke="none"/><circle cx="10.2" cy="5.8" r=".75" fill="currentColor" stroke="none"/></svg></button>
+            <button type="button" id="palette-open" class="palette-open" aria-haspopup="dialog" aria-label="自定义配色" data-tip-head="自定义配色" data-tip-body="独立调整界面、地图、红/黑方坦克与子弹色调"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h.8a1.4 1.4 0 0 0 1.4-1.4c0-.4-.15-.74-.38-1a1.05 1.05 0 0 1 .78-1.75h1.2A2.4 2.4 0 0 0 13.8 7.3 5.4 5.4 0 0 0 8 2.2Z"/><circle cx="5.4" cy="7.5" r=".75" fill="currentColor" stroke="none"/><circle cx="7.4" cy="5.2" r=".75" fill="currentColor" stroke="none"/><circle cx="10.2" cy="5.8" r=".75" fill="currentColor" stroke="none"/></svg></button>
           </div>
         </div>
       </div>
@@ -129,6 +131,15 @@
       <div class="controller-menu" role="listbox" aria-hidden="true"></div>
       <select id="play-speed" class="native-controller-select" tabindex="-1" aria-hidden="true"></select>
     </div>
+    <div class="play-map-group" id="play-map-group">
+      <div class="controller-picker play-map-picker" id="play-map-field" data-theme-picker data-select-id="play-map" data-label-id="play-map-label">
+        <span id="play-map-label">Map</span>
+        <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Random</span><i aria-hidden="true"></i></button>
+        <div class="controller-menu" role="listbox" aria-hidden="true"></div>
+        <select id="play-map" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="seed" selected>Random</option></select>
+      </div>
+      <button id="play-edit-map" type="button" class="toggle play-edit-map-btn">Edit</button>
+    </div>
     <button id="play-fast-settle" type="button" aria-pressed="false" class="toggle play-settle-toggle" hidden>Fast settle: off</button>
     <button id="play-fast-after-death" type="button" aria-pressed="false" class="toggle play-settle-toggle" hidden>Post-death 1×: off</button>
     <button id="instant-turn" type="button" aria-pressed="false" class="toggle">No turn-rate limit: off</button>
@@ -153,14 +164,20 @@
   <section class="stage" id="stage">
     <div class="stage-overlay">
       <div class="stage-hud-left">
+        <p class="roundline" id="roundline">round 1</p>
+        <p class="streakline" id="streakline">win streak 0 · best 0</p>
+      </div>
+      <div class="stage-hud-center" id="stage-hud-center">
         <div class="scoreboard">
-          <div class="side"><span class="swatch" id="swatch-0"></span><span class="side-name" id="name-0">Hybrid</span><strong class="side-score" id="score-0">0</strong></div>
+          <div class="side side-left">
+            <div class="side-main"><span class="swatch" id="swatch-0"></span><span class="side-name" id="name-0">Red</span><strong class="side-score" id="score-0">0</strong></div>
+            <span class="side-stats" id="stats-0" hidden></span>
+          </div>
           <span class="vs">vs</span>
-          <div class="side side-right"><strong class="side-score" id="score-1">0</strong><span class="side-name" id="name-1">Laika</span><span class="swatch" id="swatch-1"></span></div>
-        </div>
-        <div class="stage-meta-lines">
-          <p class="roundline" id="roundline">round 1</p>
-          <p class="streakline" id="streakline">win streak 0 · best 0</p>
+          <div class="side side-right">
+            <div class="side-main"><strong class="side-score" id="score-1">0</strong><span class="side-name" id="name-1">Black</span><span class="swatch" id="swatch-1"></span></div>
+            <span class="side-stats" id="stats-1" hidden></span>
+          </div>
         </div>
       </div>
       <div class="stage-hud-right" id="stage-hud-right">
@@ -172,11 +189,15 @@
         <div class="actions stage-match-actions">
           <button id="reroll" type="button" class="stage-action-btn" aria-keyshortcuts="R">New maze (R)</button>
           <button id="reset-score" type="button" class="stage-action-btn" aria-keyshortcuts="C">Reset score (C)</button>
+          <div class="fs-stats-wrap" id="fs-stats-wrap">
+            <button id="fs-stats-toggle" type="button" class="stage-action-btn fs-stats-btn" aria-haspopup="menu" aria-expanded="false">Stats</button>
+            <div id="fs-stats-menu" class="fs-stats-menu" role="menu" hidden></div>
+          </div>
         </div>
         <div class="stage-toolbar" aria-label="Game controls">
-          <button id="touch-visibility" type="button" class="icon-btn" aria-label="Hide touch controls" hidden>CTRL</button>
+          <button id="touch-visibility" type="button" class="icon-btn" aria-label="Toggle touch controls" hidden>Touch</button>
           <button id="sound" type="button" class="icon-btn" aria-label="Mute sound"></button>
-          <button id="pause" type="button" class="icon-btn" aria-label="Pause" aria-keyshortcuts="G"></button>
+          <button id="pause" type="button" class="icon-btn is-play-accent" aria-label="Pause" aria-keyshortcuts="G"></button>
           <button id="fullscreen" type="button" class="icon-btn" aria-label="Fullscreen" aria-keyshortcuts="F">⛶</button>
         </div>
       </div>
@@ -235,6 +256,7 @@
   </section>
 
   <section id="tas-panel" class="tas-panel" hidden aria-label="TAS editor"></section>
+  <section id="maps-workspace" class="maps-workspace" hidden aria-label="Map library and editor"></section>
 
   <footer class="site-footer">
     <span class="site-footer-credit">
@@ -354,6 +376,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=tas-release-20261215b"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261224c"></script>
 </body>
 </html>

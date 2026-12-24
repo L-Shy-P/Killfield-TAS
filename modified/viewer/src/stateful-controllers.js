@@ -1,4 +1,4 @@
-import { isStatefulController } from './controllers.js?v=tas-release-20261205d';
+import { isStatefulController } from './controllers.js?v=tas-release-20261216a';
 
 /** 单席位生命周期与 TAS 回档。上下文（种子等）由外部提供，
  *  让 R2.1 之类自带随机数的策略也能在 TAS 中复现。 */
@@ -45,7 +45,10 @@ export class StatefulControllers {
     if (expectedLastFrame !== null && inst && inst.lastFrame !== undefined) {
       const buf = this.readRender?.();
       const round = buf ? buf[9] : inst.lastRound;
-      return inst.lastFrame === expectedLastFrame && inst.lastRound === round;
+      // Engine frame buf[8] is cumulative across maps (not reset to 0 on Map 2+),
+      // matching what R21Controller / T0.5 / T0.8r2 / T1.0 record in inst.lastFrame.
+      const expected = buf ? (buf[8] - 1) : expectedLastFrame;
+      return inst.lastFrame === expected && inst.lastRound === round;
     }
     return true;
   }

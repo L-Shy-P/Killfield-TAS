@@ -92,6 +92,9 @@ pub fn make_sandbox(g: &Game, me: usize, opp_model: OppModel, rng_seed: u32) -> 
 
         ais: vec![None, None],
         ai_enabled: vec![false, false],
+        custom_maze: None,
+        pending_spawn_angles: [None, None],
+        maze_constraints: None,
     };
 
     if opp_model == OppModel::L2 {

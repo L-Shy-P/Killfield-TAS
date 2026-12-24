@@ -472,3 +472,44 @@ test('an invalid role mapping is rejected before any simulation runs', async () 
     } finally { f.close(); }
   }
 });
+
+test('resetActiveMapFromCurrentState clears non-writable actions/markers and re-anchors checkpoint 0', async () => {
+  const f = await fixture();
+  const { session } = f;
+  try {
+    session.step([16, 0], { silent: true });
+    session.step([8, 0], { silent: true });
+    assert.equal(session.maps[0].inputs.length, 2);
+    assert.equal(session.frame, 2);
+    // Simulate engine state mutation (e.g. applying a custom maze live).
+    const liveBefore = f.observe().buffer.slice();
+    session.resetActiveMapFromCurrentState({ clearInputs: true });
+    assert.equal(session.maps[0].inputs.length, 0);
+    assert.equal(session.maps[0].actions.length, 0);
+    assert.deepEqual(session.maps[0].markers, { deaths: [null, null], settlement: null, end: null });
+    assert.equal(session.frame, 0);
+    assert.equal(session.canUndo, false);
+    assert.deepEqual(f.observe().buffer, liveBefore);
+    session.step([4, 0], { silent: true });
+    await session.seekAsync(0);
+    assert.deepEqual(f.observe().buffer, liveBefore);
+  } finally { f.close(); }
+});
+
+test('undoing frame 0 reuses the live TasSession instead of resetting WASM', async () => {
+  const f = await fixture();
+  const { session } = f;
+  try {
+    const coreBefore = session._core;
+    session.step([16, 0], { silent: true });
+    assert.equal(session.frame, 1);
+    assert.equal(await session.undo(), true);
+    assert.equal(session.frame, 0);
+    assert.equal(session.length, 0);
+    assert.equal(session._core, coreBefore, 'frame-0 undo must reuse core so custom mazes & AI runtimes survive');
+    assert.equal(await session.redo(), true);
+    assert.equal(session.frame, 1);
+    assert.equal(session.length, 1);
+    assert.equal(session._core, coreBefore);
+  } finally { f.close(); }
+});

@@ -12,7 +12,8 @@
 use crate::constants as C;
 use crate::laika::{laika_step, LaikaAI};
 use crate::maze::{
-    build_wall_segments, calc_distances, calc_reachable, create_maze, find_dead_ends, Maze,
+    build_wall_segments, calc_distances, calc_reachable, create_maze,
+    create_maze_with_constraints, find_dead_ends, CustomMazeSpec, Maze, MazeConstraints,
     WallGrid,
 };
 use crate::rng::Rng;
@@ -508,6 +509,12 @@ pub struct Game {
     pub ais: Vec<Option<LaikaAI>>,
     /// Which tanks get a Laika. JS passed an `aiFactory` used only for tank 1.
     pub ai_enabled: Vec<bool>,
+    /// Optional one-shot custom maze override (consumed on the next `setup_battle`).
+    pub custom_maze: Option<CustomMazeSpec>,
+    /// Optional spawn angle ranges `(base_deg, spread_deg)` applied on the next custom `setup_battle`.
+    pub pending_spawn_angles: [Option<(i32, i32)>; 2],
+    /// Optional random maze generation constraints (None = exact legacy generator).
+    pub maze_constraints: Option<MazeConstraints>,
 }
 
 /// Height of each free-standing barrier, in cells. Two rows leaves the lanes
@@ -565,6 +572,9 @@ impl Game {
             round_shots_fired: vec![0; tanks],
             ais: (0..tanks).map(|_| None).collect(),
             ai_enabled: (0..tanks).map(|i| ai_tanks.contains(&i)).collect(),
+            custom_maze: None,
+            pending_spawn_angles: [None, None],
+            maze_constraints: None,
         };
         g.setup_battle();
         g
@@ -575,36 +585,138 @@ impl Game {
         self.round_start_frame = self.frame;
         let tanks_n = self.tanks_count;
 
-        // Reroll the whole maze until the start cell's connected component is
-        // big enough to hold everyone.
         let mut spawn_cells: Vec<(usize, usize)> = vec![(0, 0); tanks_n];
+        let mut custom_spawn_angles: [Option<(i32, i32)>; 2] = [None, None];
         self.reachable = Arc::new(Vec::new());
-        while self.reachable.len() < 2 * tanks_n {
-            let width = (self.rng.randrange(9) + 4) as usize; // 4..12
-            let height = (self.rng.randrange(7) + 4) as usize; // 4..10
+        if let Some(spec) = self.custom_maze.take() {
+            custom_spawn_angles = spec.spawn_angles;
+            let width = spec.maze.w;
+            let height = spec.maze.h;
             self.scale = f64::min(
                 (C::MOVIEHEIGHT - C::HEIGHTTOBOTTOM) / (height as f64 + 0.125),
                 C::MOVIEWIDTH / (width as f64 + 0.125),
             );
-            self.maze = Arc::new(create_maze(width, height, &mut self.rng));
-            spawn_cells[0] = (
-                (self.rng.random() * width as f64).floor() as usize,
-                (self.rng.random() * height as f64).floor() as usize,
-            );
-            let r = calc_reachable(&self.maze, spawn_cells[0].0, spawn_cells[0].1);
+            self.maze = Arc::new(spec.maze);
+            let fallback_start = (0..width)
+                .flat_map(|x| (0..height).map(move |y| (x, y)))
+                .find(|&(x, y)| self.maze.has_ground(x as i64, y as i64))
+                .unwrap_or((0, 0));
+            let start = spec.spawns[0]
+                .filter(|&(x, y)| self.maze.has_ground(x as i64, y as i64))
+                .unwrap_or(fallback_start);
+            let r = calc_reachable(&self.maze, start.0, start.1);
             self.reachable = Arc::new(r.cells);
             self.reachable_index = Arc::new(r.index);
-        }
+            if !self.reachable.is_empty() {
+                spawn_cells[0] = self.reachable[0];
+                let mut used = vec![false; self.reachable.len()];
+                used[0] = true;
+                for i in 1..tanks_n {
+                    if let Some((sx, sy)) = spec.spawns.get(i).copied().flatten() {
+                        if sx < width && sy < height {
+                            let idx = self.reachable_index[sx * height + sy];
+                            if idx != usize::MAX && !used[idx] {
+                                spawn_cells[i] = (sx, sy);
+                                used[idx] = true;
+                                continue;
+                            }
+                        }
+                    }
+                    let mut attempts = 0usize;
+                    loop {
+                        let k = (self.rng.random() * self.reachable.len() as f64).floor() as usize;
+                        if !used[k] || attempts >= self.reachable.len() * 4 {
+                            let idx = k.min(self.reachable.len() - 1);
+                            spawn_cells[i] = self.reachable[idx];
+                            used[idx] = true;
+                            break;
+                        }
+                        attempts += 1;
+                    }
+                }
+            }
+        } else if let Some(constraints) = self.maze_constraints.clone() {
+            let min_dist = constraints.min_spawn_dist as usize;
+            let mut tries = 0usize;
+            while tries < 24 {
+                tries += 1;
+                let maze = create_maze_with_constraints(&constraints, &mut self.rng);
+                let width = maze.w;
+                let height = maze.h;
+                let start = (
+                    (self.rng.random() * width as f64).floor() as usize,
+                    (self.rng.random() * height as f64).floor() as usize,
+                );
+                let r = calc_reachable(&maze, start.0, start.1);
+                if r.cells.len() >= 2 * tanks_n || tries == 24 {
+                    self.scale = f64::min(
+                        (C::MOVIEHEIGHT - C::HEIGHTTOBOTTOM) / (height as f64 + 0.125),
+                        C::MOVIEWIDTH / (width as f64 + 0.125),
+                    );
+                    self.maze = Arc::new(maze);
+                    self.reachable = Arc::new(r.cells);
+                    self.reachable_index = Arc::new(r.index);
+                    break;
+                }
+            }
+            if !self.reachable.is_empty() {
+                spawn_cells[0] = self.reachable[0];
+                let mut used = vec![false; self.reachable.len()];
+                used[0] = true;
+                for i in 1..tanks_n {
+                    let mut chosen = None;
+                    if min_dist > 0 {
+                        for _ in 0..self.reachable.len() * 3 {
+                            let k = (self.rng.random() * self.reachable.len() as f64).floor() as usize;
+                            if used[k] { continue; }
+                            let c = self.reachable[k];
+                            let d = c.0.abs_diff(spawn_cells[0].0) + c.1.abs_diff(spawn_cells[0].1);
+                            if d >= min_dist {
+                                chosen = Some(k);
+                                break;
+                            }
+                        }
+                    }
+                    let k = chosen.unwrap_or_else(|| {
+                        let mut pick = 0usize;
+                        for _ in 0..self.reachable.len() * 4 {
+                            let cand = (self.rng.random() * self.reachable.len() as f64).floor() as usize;
+                            if !used[cand] { pick = cand; break; }
+                        }
+                        pick
+                    });
+                    spawn_cells[i] = self.reachable[k];
+                    used[k] = true;
+                }
+            }
+        } else {
+            while self.reachable.len() < 2 * tanks_n {
+                let width = (self.rng.randrange(9) + 4) as usize; // 4..12
+                let height = (self.rng.randrange(7) + 4) as usize; // 4..10
+                self.scale = f64::min(
+                    (C::MOVIEHEIGHT - C::HEIGHTTOBOTTOM) / (height as f64 + 0.125),
+                    C::MOVIEWIDTH / (width as f64 + 0.125),
+                );
+                self.maze = Arc::new(create_maze(width, height, &mut self.rng));
+                spawn_cells[0] = (
+                    (self.rng.random() * width as f64).floor() as usize,
+                    (self.rng.random() * height as f64).floor() as usize,
+                );
+                let r = calc_reachable(&self.maze, spawn_cells[0].0, spawn_cells[0].1);
+                self.reachable = Arc::new(r.cells);
+                self.reachable_index = Arc::new(r.index);
+            }
 
-        let mut used = vec![false; self.reachable.len()];
-        used[0] = true;
-        let mut i = 1usize;
-        while i < tanks_n {
-            let k = (self.rng.random() * self.reachable.len() as f64).floor() as usize;
-            if !used[k] {
-                spawn_cells[i] = self.reachable[k];
-                used[k] = true;
-                i += 1;
+            let mut used = vec![false; self.reachable.len()];
+            used[0] = true;
+            let mut i = 1usize;
+            while i < tanks_n {
+                let k = (self.rng.random() * self.reachable.len() as f64).floor() as usize;
+                if !used[k] {
+                    spawn_cells[i] = self.reachable[k];
+                    used[k] = true;
+                    i += 1;
+                }
             }
         }
 
@@ -618,7 +730,15 @@ impl Game {
         self.bullet_depth = 0;
         self.round_shots_fired = vec![0; tanks_n];
         for n in 0..tanks_n {
-            let t = Tank::new(n, spawn_cells[n], self.scale, &mut self.rng);
+            let mut t = Tank::new(n, spawn_cells[n], self.scale, &mut self.rng);
+            if let Some((base_deg, spread_deg)) = custom_spawn_angles.get(n).copied().flatten() {
+                let spread = spread_deg.clamp(0, 360) as f64;
+                if spread < 360.0 {
+                    let offset = if spread == 0.0 { 0.0 } else { (self.rng.random() - 0.5) * spread };
+                    let raw = base_deg as f64 + offset;
+                    t.rotation = ((raw % 360.0) + 360.0) % 360.0;
+                }
+            }
             self.tanks.push(t);
         }
 

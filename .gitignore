@@ -13,3 +13,10 @@ scratch*
 # Rust build artifacts
 modified/engine/target/
 original/engine/target/
+
+# Desktop shell build artifacts & bundled resources (never commit)
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/resources/
+desktop/src-tauri/gen/
+runtime/

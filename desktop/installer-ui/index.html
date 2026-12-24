@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Killfield TAS 安装</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="win">
+    <div class="caption">
+      <div class="caption-drag" data-tauri-drag-region></div>
+      <button type="button" class="cap-btn" id="btn-min" aria-label="Minimize">
+        <svg width="10" height="10" viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+      <button type="button" class="cap-btn is-close" id="btn-close" aria-label="Close">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+    </div>
+
+    <div class="body">
+      <!-- 1. Install -->
+      <section class="screen is-active" id="view-config">
+        <div class="center-stage" data-tauri-drag-region>
+          <img class="app-icon" src="icon.png" alt="Killfield TAS" draggable="false">
+          <h1 class="app-name">Killfield TAS</h1>
+          <p class="app-ver" id="config-sub">版本 0.2.0</p>
+          <button type="button" class="primary-btn" id="btn-install">立即安装</button>
+        </div>
+
+        <div class="bottom-bar">
+          <button type="button" class="custom-toggle" id="btn-custom">
+            <span id="custom-label">自定义安装</span>
+            <span id="custom-arrow">▾</span>
+          </button>
+        </div>
+
+        <div class="custom-tray" id="custom-tray" inert>
+          <div class="path-line">
+            <span class="path-label" id="lbl-path">安装路径</span>
+            <input type="text" class="path-input" id="install-path" spellcheck="false" autocomplete="off">
+            <button type="button" class="browse-btn" id="btn-browse">更改</button>
+          </div>
+          <div class="tray-bottom">
+            <div class="checks-inline">
+              <label class="chk"><input type="checkbox" id="opt-desktop" checked><span id="lbl-desk">桌面图标</span></label>
+              <label class="chk"><input type="checkbox" id="opt-startmenu" checked><span id="lbl-menu">开始菜单</span></label>
+              <label class="chk"><input type="checkbox" id="opt-portable"><span id="lbl-port">便携模式</span></label>
+            </div>
+            <span class="disk-text" id="disk-meta"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Progress -->
+      <section class="screen" id="view-progress">
+        <div class="center-stage" data-tauri-drag-region>
+          <img class="app-icon" src="icon.png" alt="Killfield TAS" draggable="false">
+          <h1 class="app-name" id="progress-heading">正在安装 Killfield TAS</h1>
+          <p class="app-ver" id="progress-stage">请稍候…</p>
+          <div class="prog-bar">
+            <div class="prog-fill" id="bar-fill"></div>
+          </div>
+          <div class="prog-detail" id="progress-pct">0%</div>
+        </div>
+      </section>
+
+      <!-- 3. Complete -->
+      <section class="screen" id="view-done">
+        <div class="center-stage" data-tauri-drag-region>
+          <img class="app-icon" src="icon.png" alt="Killfield TAS" draggable="false">
+          <h1 class="app-name" id="done-heading">安装完成</h1>
+          <p class="app-ver" id="done-sub">Killfield TAS 已安装就绪</p>
+          <div class="row-btns">
+            <button type="button" class="primary-btn" id="btn-launch">立即启动</button>
+            <button type="button" class="secondary-btn" id="btn-finish-close" hidden>完成</button>
+          </div>
+          <button type="button" class="text-link" id="btn-open-install">打开安装目录</button>
+        </div>
+      </section>
+
+      <!-- 4. Uninstall -->
+      <section class="screen" id="view-uninstall">
+        <div class="center-stage" data-tauri-drag-region>
+          <img class="app-icon" src="icon.png" alt="Killfield TAS" draggable="false">
+          <h1 class="app-name" id="uninst-heading">卸载 Killfield TAS</h1>
+          <label class="chk uninst-chk">
+            <input type="checkbox" id="opt-remove-data">
+            <span id="lbl-rmdata">同时删除工程存档与已下载模型</span>
+          </label>
+          <div class="row-btns">
+            <button type="button" class="secondary-btn" id="btn-uninst-cancel">取消</button>
+            <button type="button" class="primary-btn is-danger" id="btn-uninst-go" style="min-width:120px;height:36px;font-size:13px">确认卸载</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Error -->
+      <section class="screen" id="view-error">
+        <div class="center-stage" data-tauri-drag-region>
+          <h1 class="app-name" id="err-heading" style="font-size:17px">操作未能完成</h1>
+          <div class="err-msg" id="error-detail"></div>
+          <div class="row-btns">
+            <button type="button" class="secondary-btn" id="btn-err-close">关闭</button>
+            <button type="button" class="primary-btn" id="btn-err-retry" style="min-width:110px;height:36px;font-size:13px">重试</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

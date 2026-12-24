@@ -21,12 +21,50 @@ const SQRT2: f64 = 1.4142135623730951;
 
 // ------------------------------------------------------------------ maze grid
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Maze {
     pub w: usize,
     pub h: usize,
     /// Flat, column-major: index = x * h + y.
     pub cells: Vec<[u8; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomMazeSpec {
+    pub maze: Maze,
+    pub spawns: [Option<(usize, usize)>; 2],
+    /// Optional `(base_deg, spread_deg)` per spawn slot (`spread >= 360` = full random).
+    pub spawn_angles: [Option<(i32, i32)>; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MazeConstraints {
+    pub min_w: usize,
+    pub max_w: usize,
+    pub min_h: usize,
+    pub max_h: usize,
+    /// 0..=100; 50 ≈ standard open/wall balance.
+    pub wall_density_pct: u32,
+    /// Minimum Manhattan cell distance between spawn 0 and spawn 1 (0 = unconstrained).
+    pub min_spawn_dist: u32,
+    /// 0..=100; percentage of dead-end walls randomly opened to reduce cul-de-sacs.
+    pub remove_dead_ends_pct: u32,
+    pub symmetric: bool,
+}
+
+impl Default for MazeConstraints {
+    fn default() -> Self {
+        Self {
+            min_w: 4,
+            max_w: 12,
+            min_h: 4,
+            max_h: 10,
+            wall_density_pct: 50,
+            min_spawn_dist: 0,
+            remove_dead_ends_pct: 0,
+            symmetric: false,
+        }
+    }
 }
 
 impl Maze {
@@ -40,21 +78,34 @@ impl Maze {
         self.cells[x * self.h + y]
     }
 
-    /// True when the cell's bottom edge is open. Out of bounds counts as walled.
     #[inline]
-    pub fn h_open(&self, x: i64, y: i64) -> bool {
+    pub fn has_ground(&self, x: i64, y: i64) -> bool {
         if x >= 0 && (x as usize) < self.w && y >= 0 && (y as usize) < self.h {
-            self.cells[x as usize * self.h + y as usize][1] == 0
+            self.cells[x as usize * self.h + y as usize][0] != 0
         } else {
             false
         }
     }
 
-    /// True when the cell's left edge is open. Out of bounds counts as walled.
+    /// True when the cell's bottom edge is open between two ground cells.
+    /// Out of bounds or hole boundaries always count as walled.
+    #[inline]
+    pub fn h_open(&self, x: i64, y: i64) -> bool {
+        if x >= 0 && (x as usize) < self.w && y >= 0 && (y as usize) < self.h {
+            let cur = self.cells[x as usize * self.h + y as usize];
+            cur[0] != 0 && cur[1] == 0 && self.has_ground(x, y + 1)
+        } else {
+            false
+        }
+    }
+
+    /// True when the cell's left edge is open between two ground cells.
+    /// Out of bounds or hole boundaries always count as walled.
     #[inline]
     pub fn v_open(&self, x: i64, y: i64) -> bool {
         if x >= 0 && (x as usize) < self.w && y >= 0 && (y as usize) < self.h {
-            self.cells[x as usize * self.h + y as usize][2] == 0
+            let cur = self.cells[x as usize * self.h + y as usize];
+            cur[0] != 0 && cur[2] == 0 && self.has_ground(x - 1, y)
         } else {
             false
         }
@@ -87,6 +138,82 @@ pub fn create_maze(xsize: usize, ysize: usize, rng: &mut crate::rng::Rng) -> Maz
     Maze { w: xsize, h: ysize, cells }
 }
 
+/// Generate a constrained random maze (used only when explicit constraints are active).
+pub fn create_maze_with_constraints(constraints: &MazeConstraints, rng: &mut crate::rng::Rng) -> Maze {
+    let min_w = constraints.min_w.clamp(3, 16);
+    let max_w = constraints.max_w.clamp(min_w, 16);
+    let min_h = constraints.min_h.clamp(3, 10);
+    let max_h = constraints.max_h.clamp(min_h, 10);
+    let w = min_w + rng.randrange((max_w - min_w + 1) as i32) as usize;
+    let h = min_h + rng.randrange((max_h - min_h + 1) as i32) as usize;
+    let density = (constraints.wall_density_pct.min(100) as f64) / 100.0;
+    // Classic template puts a wall on ~43.75% of interior edges (density≈0.50).
+    let edge_prob = (density * 0.86).clamp(0.0, 0.88);
+    let mut cells = vec![[1u8, 0u8, 0u8]; w * h];
+
+    let half_w = if constraints.symmetric { (w + 1) / 2 } else { w };
+    for x in 0..half_w {
+        for y in 0..h {
+            let has_h = if y + 1 < h { (rng.random() < edge_prob) as u8 } else { 0 };
+            let has_v = if x > 0 { (rng.random() < edge_prob) as u8 } else { 0 };
+            cells[x * h + y] = [1, has_h, has_v];
+            if constraints.symmetric {
+                let mx = w - 1 - x;
+                if mx != x {
+                    cells[mx * h + y][0] = 1;
+                    cells[mx * h + y][1] = has_h;
+                    // Mirror cell x's left edge (x|x-1) to mx+1's left edge (mx+1|mx).
+                    if x > 0 && mx + 1 < w {
+                        cells[(mx + 1) * h + y][2] = has_v;
+                    }
+                }
+            }
+        }
+    }
+
+    let prune_prob = (constraints.remove_dead_ends_pct.min(100) as f64) / 100.0;
+    if prune_prob > 0.0 {
+        for pass in 0..2 {
+            let _ = pass;
+            let mut to_open: Vec<(usize, usize, usize)> = Vec::new();
+            for x in 0..w {
+                for y in 0..h {
+                    let mut walls: Vec<(usize, usize, usize)> = Vec::new();
+                    let left_closed = x == 0 || cells[x * h + y][2] != 0;
+                    let right_closed = x + 1 >= w || cells[(x + 1) * h + y][2] != 0;
+                    let up_closed = y == 0 || cells[x * h + (y - 1)][1] != 0;
+                    let down_closed = y + 1 >= h || cells[x * h + y][1] != 0;
+                    if x > 0 && cells[x * h + y][2] != 0 { walls.push((x, y, 2)); }
+                    if x + 1 < w && cells[(x + 1) * h + y][2] != 0 { walls.push((x + 1, y, 2)); }
+                    if y > 0 && cells[x * h + (y - 1)][1] != 0 { walls.push((x, y - 1, 1)); }
+                    if y + 1 < h && cells[x * h + y][1] != 0 { walls.push((x, y, 1)); }
+                    let closed_n = left_closed as u8 + right_closed as u8 + up_closed as u8 + down_closed as u8;
+                    if closed_n >= 3 && !walls.is_empty() && rng.random() < prune_prob {
+                        let pick = walls[rng.randrange(walls.len() as i32) as usize];
+                        to_open.push(pick);
+                    }
+                }
+            }
+            for (ox, oy, edge) in to_open {
+                cells[ox * h + oy][edge] = 0;
+                if constraints.symmetric {
+                    if edge == 1 {
+                        let mx = w - 1 - ox;
+                        cells[mx * h + oy][1] = 0;
+                    } else if ox > 0 && ox < w {
+                        let mirror_x = w - ox;
+                        if mirror_x < w {
+                            cells[mirror_x * h + oy][2] = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Maze { w, h, cells }
+}
+
 // --------------------------------------------------------------- reachability
 
 pub struct Reachable {
@@ -104,6 +231,9 @@ pub fn calc_reachable(maze: &Maze, startx: usize, starty: usize) -> Reachable {
     let mut index = vec![usize::MAX; w * h];
     let mut visited = vec![false; w * h];
     let mut cells: Vec<(usize, usize)> = Vec::new();
+    if startx >= w || starty >= h || maze.cells[startx * h + starty][0] == 0 {
+        return Reachable { cells, index };
+    }
     let mut stack: Vec<(usize, usize)> = vec![(startx, starty)];
 
     while let Some((cx, cy)) = stack.pop() {
@@ -468,10 +598,73 @@ pub fn build_wall_segments(maze: &Maze, scale: f64) -> Vec<[f64; 4]> {
     let (w, h) = (maze.w, maze.h);
     let fl = f64::floor;
     let mut segs: Vec<[f64; 4]> = Vec::new();
+    let has_holes = maze.cells.iter().any(|c| c[0] == 0);
+    if !has_holes {
+        for x in 0..w {
+            for y in 0..h {
+                let c = maze.at(x, y);
+                if c[1] != 0 {
+                    segs.push([
+                        fl(x as f64 * scale),
+                        fl((y + 1) as f64 * scale),
+                        fl((x + 1) as f64 * scale),
+                        fl((y + 1) as f64 * scale),
+                    ]);
+                }
+                if c[2] != 0 {
+                    segs.push([
+                        fl(x as f64 * scale),
+                        fl(y as f64 * scale),
+                        fl(x as f64 * scale),
+                        fl((y + 1) as f64 * scale),
+                    ]);
+                }
+            }
+        }
+        for x in 0..w {
+            segs.push([fl(x as f64 * scale), 0.0, fl((x + 1) as f64 * scale), 0.0]);
+            segs.push([
+                fl(x as f64 * scale),
+                fl(h as f64 * scale),
+                fl((x + 1) as f64 * scale),
+                fl(h as f64 * scale),
+            ]);
+        }
+        for y in 0..h {
+            segs.push([0.0, fl((y + 1) as f64 * scale), 0.0, fl(y as f64 * scale)]);
+            segs.push([
+                fl(w as f64 * scale),
+                fl((y + 1) as f64 * scale),
+                fl(w as f64 * scale),
+                fl(y as f64 * scale),
+            ]);
+        }
+        return segs;
+    }
+
+    // Hole-aware perimeter + interior wall emission for TankTrouble-style custom shapes.
     for x in 0..w {
         for y in 0..h {
+            let ix = x as i64;
+            let iy = y as i64;
+            let here = maze.has_ground(ix, iy);
+            let below = maze.has_ground(ix, iy + 1);
+            let left = maze.has_ground(ix - 1, iy);
+            let right = maze.has_ground(ix + 1, iy);
+            let above = maze.has_ground(ix, iy - 1);
             let c = maze.at(x, y);
-            if c[1] != 0 {
+
+            // Top edge of cell (only needed when cell is solid and above is empty/OOB)
+            if here && !above {
+                segs.push([
+                    fl(x as f64 * scale),
+                    fl(y as f64 * scale),
+                    fl((x + 1) as f64 * scale),
+                    fl(y as f64 * scale),
+                ]);
+            }
+            // Bottom edge: solid vs empty/OOB OR interior wall between two solid cells
+            if (here && !below) || (here && below && c[1] != 0) {
                 segs.push([
                     fl(x as f64 * scale),
                     fl((y + 1) as f64 * scale),
@@ -479,7 +672,8 @@ pub fn build_wall_segments(maze: &Maze, scale: f64) -> Vec<[f64; 4]> {
                     fl((y + 1) as f64 * scale),
                 ]);
             }
-            if c[2] != 0 {
+            // Left edge: solid vs empty/OOB OR interior wall between two solid cells
+            if (here && !left) || (here && left && c[2] != 0) {
                 segs.push([
                     fl(x as f64 * scale),
                     fl(y as f64 * scale),
@@ -487,25 +681,16 @@ pub fn build_wall_segments(maze: &Maze, scale: f64) -> Vec<[f64; 4]> {
                     fl((y + 1) as f64 * scale),
                 ]);
             }
+            // Right edge: only when solid and right neighbor is empty/OOB
+            if here && !right {
+                segs.push([
+                    fl((x + 1) as f64 * scale),
+                    fl(y as f64 * scale),
+                    fl((x + 1) as f64 * scale),
+                    fl((y + 1) as f64 * scale),
+                ]);
+            }
         }
-    }
-    for x in 0..w {
-        segs.push([fl(x as f64 * scale), 0.0, fl((x + 1) as f64 * scale), 0.0]);
-        segs.push([
-            fl(x as f64 * scale),
-            fl(h as f64 * scale),
-            fl((x + 1) as f64 * scale),
-            fl(h as f64 * scale),
-        ]);
-    }
-    for y in 0..h {
-        segs.push([0.0, fl((y + 1) as f64 * scale), 0.0, fl(y as f64 * scale)]);
-        segs.push([
-            fl(w as f64 * scale),
-            fl((y + 1) as f64 * scale),
-            fl(w as f64 * scale),
-            fl(y as f64 * scale),
-        ]);
     }
     segs
 }

@@ -1,0 +1,338 @@
+{
+  "format": "killfield-tas-release-manifest",
+  "schema": 1,
+  "version": "0.2.1",
+  "minShellVersion": "0.2.0",
+  "releasedAt": "2026-12-24T03:10:56Z",
+  "changelog": [
+    "统一左红右黑居中比分板与最左侧局数，TAS 渲染视频新增右上角 TAS 标识",
+    "全屏对战新增 8 项零封/连胜统计开关（默认开启 4 项零封，平局保留零封但重置连胜）与按钮提示卡片",
+    "地图编辑器重构：外置紧凑单工具喷漆栏、镜像与隐藏右半动画、无加减号虚化提示、左键放置/移除出生点、右键编辑",
+    "配色、快捷键、模型库与更新弹窗全面统一（固定高度防跳动、主题化下拉选择器、去除选中勾号与多余确认弹窗）",
+    "修复桌面端 OTA 根路径 release-manifest.json 发现、多显示器工作区尺寸适配与窄窗口布局抖动"
+  ],
+  "fileBaseUrls": {
+    "gitee": "https://gitee.com/L_Shy_P/killfield-tas/raw/main/modified/viewer",
+    "hf-mirror": "https://hf-mirror.com/spaces/L-Shy-P/Killfield-TAS/resolve/main",
+    "huggingface": "https://huggingface.co/spaces/L-Shy-P/Killfield-TAS/resolve/main",
+    "github": "https://raw.githubusercontent.com/L-Shy-P/Killfield-TAS/main/modified/viewer"
+  },
+  "files": {
+    "assets/anchor.bin": {
+      "size": 1046004,
+      "sha256": "4e111e47bdd42807ad276d3cb8e33afd025839624e80263de5e83bf23bccfd49"
+    },
+    "assets/anchor.json": {
+      "size": 3632,
+      "sha256": "0b0ef45392d143a2dc50bb336f90d78ab80e345449dfab5c21267d43dfc0bc65"
+    },
+    "assets/anchor2.bin": {
+      "size": 1046004,
+      "sha256": "b5b899c1e20bdf7c45f751fa2505a4c75593ebfb2bbc5b4ae1f308fc69f8d014"
+    },
+    "assets/anchor2.json": {
+      "size": 3632,
+      "sha256": "11254aa4757e173bdc6d2744beb50c6e54c37b319afd63a2bab19cee5b692ad3"
+    },
+    "assets/anchor_v3.bin": {
+      "size": 1074676,
+      "sha256": "15d9e08949a11814598e9c72ca4efa6601ee39b72762eb73283fb2aff0993156"
+    },
+    "assets/anchor_v3.json": {
+      "size": 3673,
+      "sha256": "cda5955b47bf0e026f51b54f56be97f976271d1e63b2e9440b4f4eb222acf005"
+    },
+    "assets/audio/destroy-2.wav": {
+      "size": 360228,
+      "sha256": "ff3a0083b2492f1d589161dc7714537f97e26aed3e031f5984dbbb19d097c51a"
+    },
+    "assets/audio/destroy-3.wav": {
+      "size": 180516,
+      "sha256": "29fa6528495b9f973d309d93ad3a7044c025682b7b8c7682b13879ef3118a7f7"
+    },
+    "assets/audio/destroy.wav": {
+      "size": 189732,
+      "sha256": "5268187419d00570ac199dc98e1858c519877b2294c4fe0b8dd652e52c4ad55d"
+    },
+    "assets/audio/expire.wav": {
+      "size": 596,
+      "sha256": "aaf8071b3a5dfdbc9b7af36068dc259188c76f529009b445557061ab9b6c55e2"
+    },
+    "assets/audio/fire.wav": {
+      "size": 42276,
+      "sha256": "8a25f2bb9b452e6b4637066fca4fc008d7b26c6bebb39bfe3b84055ba413b649"
+    },
+    "assets/brand/apple-touch-icon.png": {
+      "size": 13187,
+      "sha256": "ebca53089a51c323ad7e97523d695570e3e0afc33ff668edc570bc22c39e3f1f"
+    },
+    "assets/brand/favicon-48.png": {
+      "size": 2865,
+      "sha256": "a92eead4563eda3d5c63d67f65f9d307d143d57adc58d958533bce337c15b4f5"
+    },
+    "assets/brand/icon-192.png": {
+      "size": 13984,
+      "sha256": "5d57941a7d8d808d3ea21a249b1ce77c149f7c8081e719af9b08d91f51de6a29"
+    },
+    "assets/brand/icon-512.png": {
+      "size": 37732,
+      "sha256": "1709dd3c6ee2f0eea6381ae65529c8d1c6fd03c6542c0033f97b0ed5c3ddfee0"
+    },
+    "assets/fable-hybrid-parity.json": {
+      "size": 20836,
+      "sha256": "405c7acc64a28b2eae5403a4816626ae8c45dc43062fad5dcc270a795716ccce"
+    },
+    "assets/fable_hybrid.bin": {
+      "size": 1046004,
+      "sha256": "96d48cdfcd9a86e6cdcb841af5f6da173f47aa7e26a7fd167b80292a11bad83c"
+    },
+    "assets/fable_hybrid.json": {
+      "size": 3431,
+      "sha256": "05e69111a975ce7df69ee52678eb46716f448171f3c620f09d0e182f4002952c"
+    },
+    "assets/hybrid-parity.json": {
+      "size": 20837,
+      "sha256": "9e353e47447065bd3688bcb941f9348f6257277d708a0164cbb3772ef7c68980"
+    },
+    "assets/hybrid.bin": {
+      "size": 913120,
+      "sha256": "a6919c8f41469595081520e23c2733b0aadb2093987b3964c3893c8efb9a5c2d"
+    },
+    "assets/hybrid.json": {
+      "size": 2623,
+      "sha256": "942cb5c900e6c7a9fea8672758d09282007e6f66b00220e03fb46f3524b8b631"
+    },
+    "assets/hybrid_night.bin": {
+      "size": 1046004,
+      "sha256": "d76e0ff8a66f4f401a32417d44efc5d529b983088a0c6672bc7bb53cc995703a"
+    },
+    "assets/hybrid_night.json": {
+      "size": 3646,
+      "sha256": "c0f7701b0c8906e30a69d68bae79796d4f0b0b8c6eff1a50c4b2bc96eb8b6500"
+    },
+    "assets/hybrid_night2.bin": {
+      "size": 1046004,
+      "sha256": "de3b1d7ecec51f933db3dcaff5f6911ff6b275410bafaaeb3a06150e62dad7a0"
+    },
+    "assets/hybrid_night2.json": {
+      "size": 3423,
+      "sha256": "b2c1a379e5b3507ac28eb6751ec5126a1d7099769c278b6c5c45869d14cb0c1d"
+    },
+    "assets/kfv7-runtime.wasm": {
+      "size": 3620821,
+      "sha256": "158b759a064357c125d87b395473fd3b92cb86ef8c9b6dc0cb055a21d04727c2"
+    },
+    "assets/prism2.wasm": {
+      "size": 139894,
+      "sha256": "897b32fde505fa3d60d52efed3383162e7219cf43d346a50e4e0d1c5fe18ca29"
+    },
+    "assets/r21/kfbot.wasm": {
+      "size": 225603,
+      "sha256": "1f1d85230e03cd185c5403ac5d8989280b813de6bf7dce8d018b8f091dba76fd"
+    },
+    "assets/t05/kfbot.wasm": {
+      "size": 390965,
+      "sha256": "b8605b8adbdf1f22e43f63526d32e9cd0e996aecd73ebdf78bb25cc3c2b74297"
+    },
+    "assets/t08r2/kfbot.wasm": {
+      "size": 423436,
+      "sha256": "0580591f09cf3a94958f87a5132f7fdeab282ca9855178aa2e9bb11e694b5404"
+    },
+    "assets/t10/kfbot.wasm": {
+      "size": 415718,
+      "sha256": "adb7c378309e912972cf88884c9361b651bc10db453f20c3dda9cf7a5b60c145"
+    },
+    "index.html": {
+      "size": 26868,
+      "sha256": "e02ce22a4c6ea4fc5f902f0475e379d4aaf9e897a89c72dbdcae5a71b621f505"
+    },
+    "kf_engine.wasm": {
+      "size": 284868,
+      "sha256": "201dd438a9653fd73583e067b96f28738413a5a9b4e3bb45f0a7e57637bae975"
+    },
+    "manifest.webmanifest": {
+      "size": 273,
+      "sha256": "7897299e3b105a1960191c5d6d7e626fed977b25974e5a692b63d1d4bcfcbe25"
+    },
+    "src/advisory-worker.js": {
+      "size": 14153,
+      "sha256": "d0e21d47a87767778730274696a31a3c0fc7fbec7da2d07fbbf658b32211b13d"
+    },
+    "src/audio.js": {
+      "size": 5734,
+      "sha256": "449ff659588fcc0423ebc6cb44cf69df4d8936f13ef201b6649acb90f77ab213"
+    },
+    "src/constants.js": {
+      "size": 1302,
+      "sha256": "84bd0139eea62d03712802a4df9e7cc3f89f9d21a245dcbe876ef6d0bf4638f2"
+    },
+    "src/controllers.js": {
+      "size": 26973,
+      "sha256": "3414569d55b7ee3af605df8c19415dce2169c747fa0e4ab715ca5da481f4dbea"
+    },
+    "src/desktop-app.js": {
+      "size": 43582,
+      "sha256": "f459d18e43ddf7ad7e9b86a636f6803ef4063051c49f42f98410ca21c613da1b"
+    },
+    "src/duel-common.js": {
+      "size": 9946,
+      "sha256": "46b95b26443327e30ce0e5b7bd1831302053cc54877ae672776581a7df9bca03"
+    },
+    "src/fable.js": {
+      "size": 2345,
+      "sha256": "a85b95b0c6a19d691a5970567273043d1b4089c3e7efb95b74609fdb98c7905b"
+    },
+    "src/hybrid.js": {
+      "size": 11867,
+      "sha256": "e9a94ee2309085995315b443f0d9abfa3bbce3e94427dd14389673f74bbe3738"
+    },
+    "src/i18n.js": {
+      "size": 15728,
+      "sha256": "5fbc3a35b08cea8f8b8ede2fd794edcba72a3c5c141b5d4719a56cb14dfe52f6"
+    },
+    "src/input.js": {
+      "size": 22037,
+      "sha256": "f21b344d102dbd20a6ec93fe95adc075dd41d0819cbd48bf1b230ab253db8ce5"
+    },
+    "src/low-latency.js": {
+      "size": 1996,
+      "sha256": "b34220f64b6bc2fa5dbc53e42a445651136efa51219c9c8cccb03ebe59883f3a"
+    },
+    "src/map-editor-ui.js": {
+      "size": 128553,
+      "sha256": "592b6470460985345eff9aae15c09e7362e09d303e99fd44c3066e36baf28b0e"
+    },
+    "src/map-library.js": {
+      "size": 29458,
+      "sha256": "c02d938287aa52de563db0e7beffde27f032281715f210a671683d5529f02411"
+    },
+    "src/play-pace.js": {
+      "size": 11924,
+      "sha256": "9ba531c5c8c9a71bb85e437cdc25df25beab8c02650adba17abd1591f0e3f358"
+    },
+    "src/portable-ai.js": {
+      "size": 22329,
+      "sha256": "2ae84b579df1e63917981c72a43a402dd5aef40653d91e5bfdfb08ba97e98384"
+    },
+    "src/prism-hybrid.js": {
+      "size": 13891,
+      "sha256": "cd42c985c8c0a8355107e8a684fe975ad6e31479ac5b082278b1a2b1f07ad970"
+    },
+    "src/prism2.js": {
+      "size": 7449,
+      "sha256": "21d004e50e4024555669a5f773a4edbf557d95ac17c023fc26780610080882a3"
+    },
+    "src/r21.js": {
+      "size": 33089,
+      "sha256": "65f86d1e28045a8b92b2337295ba226f9d423fb0fc064931057dd246715a4b95"
+    },
+    "src/ranked-replay-codec.js": {
+      "size": 8302,
+      "sha256": "9ab780380868024861207662728ebe262807787200dc73a29d8653bd3d33df9e"
+    },
+    "src/rng.js": {
+      "size": 1314,
+      "sha256": "729ab0fbee4b1bc872bf0748534463c3186aa841bb0f8a1c558d6814fd6cefa7"
+    },
+    "src/stateful-controllers.js": {
+      "size": 5189,
+      "sha256": "6927fcb4fabfadc514c7f185568970855d44c8fc617cf91205d1fab68a3ccf1f"
+    },
+    "src/tas-drafts.js": {
+      "size": 13293,
+      "sha256": "e760274b1b8f3981dbe1bd117515342ff070013926741867e8fe06765367cf52"
+    },
+    "src/tas-intent-cache.js": {
+      "size": 9152,
+      "sha256": "6a9db7c192b52aef3bdab3ac79b3a4ef2a64c59909a0269ca7ca364a8fe16de4"
+    },
+    "src/tas-keymap.js": {
+      "size": 15950,
+      "sha256": "4559b3789ab5d9980270266ddbfa5ea8f412d19b4a3adf396d039f5d2f03c3cb"
+    },
+    "src/tas-match-recorder.js": {
+      "size": 8344,
+      "sha256": "524c06907b2cd4512f4860fa73d98d84ebd6f17957d8bf7051839280a97cac57"
+    },
+    "src/tas-project-library.js": {
+      "size": 21107,
+      "sha256": "74ceb9b0e6d91febc347ded8938355637766a738142e29b2043bb235e433b9f1"
+    },
+    "src/tas-project.js": {
+      "size": 124240,
+      "sha256": "27008060a5de6999ae0fc8f86dc4db8fbd6e2aae2816bc8c9dec6e9252fb4a0b"
+    },
+    "src/tas-ranked-replay.js": {
+      "size": 8233,
+      "sha256": "3d16417f6a3c3c117f2d13bf70527cb54a3490859a8dd11785e5fc10f01a9a2a"
+    },
+    "src/tas-scoring.js": {
+      "size": 19465,
+      "sha256": "8b8f6e211ad626f92cf9b006e1a2db5025ac07fbc13363959c574d995c0832c4"
+    },
+    "src/tas-ui.js": {
+      "size": 548283,
+      "sha256": "901972d540f50068c4954b82feaee16ed7d15aacc964c823b0451168c7e8673f"
+    },
+    "src/tas-video.js": {
+      "size": 21639,
+      "sha256": "2b3fd25bb633f3d8252b7c55f47f472a65ab42031d2985a7f21d94cabe6b52e9"
+    },
+    "src/tas.js": {
+      "size": 28260,
+      "sha256": "d3e40eb48a967daccfca303901360ec41b2f1b9c2e9d08e2409ad2fdb5425398"
+    },
+    "src/theme-palette.js": {
+      "size": 20590,
+      "sha256": "d7ddc76129b579c18c323336ced0de8b477bd1cf2b0694af86aa2a66c8c0876d"
+    },
+    "src/themed-picker.js": {
+      "size": 11885,
+      "sha256": "29d4771e220c7f8cd43fe81bd96269cb03a47f02e373ba33b8d9c4c929b254ea"
+    },
+    "src/tuning.js": {
+      "size": 3321,
+      "sha256": "a577b586b997593b5fa9f9d9bc6a9b538429703d2360cc1e9e3a78ea6272b1be"
+    },
+    "src/v4bot.js": {
+      "size": 3121,
+      "sha256": "b697c35832b25257c95f906116fa2561d5044cfe15d4b3a132752678370b89ea"
+    },
+    "src/v4bot_core.js": {
+      "size": 59340,
+      "sha256": "ee0b8cc20eefed6c374f53930f895b75d10c215b52619bcc04c478a16d0424d1"
+    },
+    "src/v4bot_core.wasm": {
+      "size": 16741879,
+      "sha256": "e8330b68f25fc5fdf9f4721a8c56cdf8dd7366ac24041f9c3bfb1af9f01fad61"
+    },
+    "src/v7.js": {
+      "size": 2872,
+      "sha256": "5b26a95454cfae251b823b30e9dc27d7de70de8cef9ee63ed003e7ec4d2dbd4e"
+    },
+    "src/vendor/fable-brain.js": {
+      "size": 13658,
+      "sha256": "c580fe1cf93ebaa88e09938a2ac75df6028dd0f53e0d9e46e3db8fa9b76602ae"
+    },
+    "src/vendor/fable-hybrid.js": {
+      "size": 9681,
+      "sha256": "3493a5d9bd34531f3cb51d6aa430c15897c397219916d973e7aae69c390d3217"
+    },
+    "src/vendor/LICENSE-fable-killfield.txt": {
+      "size": 1709,
+      "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
+    },
+    "style.css": {
+      "size": 329858,
+      "sha256": "6a26c006ffbdae870df771ce7f5a2593321072822046d9982ea4f6378825e913"
+    },
+    "theme.css": {
+      "size": 65580,
+      "sha256": "8183cb88a07322c52da3ffbadbc0cb5cc414e37ead778b0f507b063423404532"
+    },
+    "viewer.js": {
+      "size": 398542,
+      "sha256": "2dcab7f0b3024511a0f7994f0005e163e2e6d9e0bdcc61258148234e9909feca"
+    }
+  }
+}

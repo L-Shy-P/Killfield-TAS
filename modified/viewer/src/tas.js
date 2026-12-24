@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController } from './controllers.js?v=tas-release-20261208a';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261216a';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;
@@ -30,6 +30,26 @@ export function throwIfSeekCancelled(signal) {
   if (signal?.aborted) throw new DOMException('TAS seek cancelled', 'AbortError');
 }
 
+/** Macro-task yield without Chromium's 4ms nested setTimeout clamping. */
+let _yieldChannel = null;
+const _yieldWaiters = [];
+export function yieldToHost() {
+  if (typeof window === 'undefined' || typeof MessageChannel !== 'function') {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (!_yieldChannel) {
+    _yieldChannel = new MessageChannel();
+    _yieldChannel.port1.onmessage = () => {
+      const next = _yieldWaiters.shift();
+      if (next) next();
+    };
+  }
+  return new Promise((resolve) => {
+    _yieldWaiters.push(resolve);
+    _yieldChannel.port2.postMessage(null);
+  });
+}
+
 export const DEFAULT_SEAT_ROLES = Object.freeze(['red', 'black']);
 
 /** Which display role (red / black) each seat wears. The engine derives spawn
@@ -48,12 +68,15 @@ export function seatRolesValue(roles) {
 }
 
 function configValue(config) {
+  const normalizedControllers = Array.isArray(config?.controllers)
+    ? config.controllers.map((c) => normalizeControllerId(c))
+    : null;
   if (!config || !Number.isInteger(config.seed) || config.seed < 0 || config.seed > 0xffffffff
-      || !Array.isArray(config.controllers) || config.controllers.length !== 2
-      || config.controllers.some((c) => !isKnownController(c))) {
+      || !normalizedControllers || normalizedControllers.length !== 2
+      || normalizedControllers.some((c) => !isKnownController(c))) {
     throw new Error("Invalid TAS seed or controllers / TAS 种子或控制器无效");
   }
-  const value = { seed: config.seed, controllers: [...config.controllers] };
+  const value = { seed: config.seed, controllers: normalizedControllers };
   if (config.ranked !== undefined) value.ranked = rankedReplaySettings(config.ranked);
   if (config.mapSeeds !== undefined) {
     if (!Array.isArray(config.mapSeeds) || config.mapSeeds.length > TAS_MAX_FRAMES ||
@@ -437,7 +460,7 @@ export class TasSession {
       if (performance.now() - batchStart >= 12) {
         onProgress?.(frame, target);
         throwIfSeekCancelled(signal);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await yieldToHost();
         throwIfSeekCancelled(signal);
         batchStart = performance.now();
       }
@@ -535,8 +558,12 @@ export class TasSession {
     const priorRelease = Object.keys(savedIdentity).length === priorKeys.length
       && priorKeys.every(key => savedIdentity[key] === this.identity[key])
       && config.controllers.every(controller => !isPolicyController(controller) || priorKeys.includes(controller));
-    const preT05Keys = [...priorKeys, 'prism2', 'r21', 'neon1', 'neon15', 'neon2', 'neon3', 'neon3agg'];
-    const compatibleRelease = preT05Keys.every(key => savedIdentity[key] === this.identity[key])
+    // Projects saved when only a subset of built-in models were registered (e.g.
+    // older auto-load builds or pre-T0.5/T1.0 releases) remain compatible as long
+    // as engine & hybrid match, every present known fingerprint matches without
+    // tampering, and every actually used policy controller carries its fingerprint.
+    const compatibleRelease = savedIdentity.engine === this.identity.engine
+      && savedIdentity.hybrid === this.identity.hybrid
       && Object.entries(savedIdentity).every(([key, value]) =>
         Object.hasOwn(this.identity, key)
           ? this.identity[key] === value

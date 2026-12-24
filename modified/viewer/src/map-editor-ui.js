@@ -1,0 +1,2801 @@
+/** TAS-native Animated Maze Editor UI (Compact Inline Modal + Full "Maps" Workspace).
+ *
+ *  Faithfully mirrors TankTrouble's MazeCreatorModel rules:
+ *  - Sparse auto-sizing grid (expands seamlessly with a 1-tile empty border ring
+ *    up to 16×10; trims empty outer rows/columns automatically — zero manual W/H inputs).
+ *  - Walls ONLY exist on tile boundaries: interior walls can only be placed/toggled
+ *    between two existing floor tiles; perimeter walls around holes appear automatically
+ *    and cannot float in empty space.
+ *  - Zero-flicker horizontal mirror mode with locked symmetry axis, dual-side ghost
+ *    previews, and an optional "Hide right half" curtain that keeps mirroring live.
+ *  - Authentic Killfield tank silhouettes (no letter badges!) with role (Any/Red/Black)
+ *    and angle-range sectors (default 360° random) + drag-to-rotate handle.
+ */
+import * as C from './constants.js?v=t10-ux7-20261130';
+import {
+  MAP_COLOR_PRESETS, TANKTROUBLE_MAZE_COLOURS, sanitizeColour, colourLuminance,
+} from './theme-palette.js?v=tas-release-20261222a';
+import {
+  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H,
+  createBlankMap, cloneMapData, sanitizeMapEntry, canonicalMapHash,
+  analyseCustomMap, groupIdenticalMaps, computePoolProbabilities,
+} from './map-library.js?v=tas-release-20261222a';
+import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261205';
+
+const ROLE_FILLS = {
+  red: { body: '#9e101b', turret: '#d82432', outline: '#08090b', accent: '#d82432', wedge: 'rgba(216,36,50,0.22)' },
+  black: { body: '#17191c', turret: '#35383d', outline: '#08090b', accent: '#6d7786', wedge: 'rgba(23,25,28,0.22)' },
+  auto: { body: '#315f62', turret: '#83b6b9', outline: '#1e3c3f', accent: '#4f9094', wedge: 'rgba(79,144,148,0.22)' },
+};
+
+const ICON_BUILD = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.6"/><path d="M8 2.2v6M8 8.2h5.8"/></svg>`;
+const ICON_SPAWN = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="8" height="9" rx="1"/><path d="M8 1.5v5"/><circle cx="8" cy="9" r="2.6" fill="currentColor" fill-opacity="0.22"/></svg>`;
+const ICON_PAINT = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2.5l3.9 3.9-6.6 6.6H3V9.1z"/><path d="M2.5 13.8h11"/></svg>`;
+const ICON_MIRROR = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12" stroke-dasharray="2 2"/><path d="M2.2 11.8L5.8 5v6.8z"/><path d="M13.8 11.8L10.2 5v6.8z"/></svg>`;
+const ICON_EYE_OFF = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z"/><path d="M2.5 2.5l11 11"/></svg>`;
+const ICON_EYE = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z"/><circle cx="8" cy="8" r="1.8"/></svg>`;
+const ICON_UNDO = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.8 6.5h6.7a4 4 0 0 1 0 8H7"/></svg>`;
+const ICON_REDO = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5l3 3-3 3"/><path d="M13.2 6.5H6.5a4 4 0 0 0 0 8H9"/></svg>`;
+const ICON_CLEAR = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M6.5 2.5h3M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>`;
+const ICON_RESET = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 8a5.2 5.2 0 1 1 1.5 3.7"/><path d="M2.8 4.4V8h3.6"/></svg>`;
+
+function copyFor(lang) {
+  const zh = lang === 'zh';
+  return {
+    zh,
+    build: zh ? '建造' : 'Build',
+    spawn: zh ? '出生点' : 'Spawns',
+    paint: zh ? '上色' : 'Paint',
+    undo: zh ? '撤销' : 'Undo',
+    redo: zh ? '重做' : 'Redo',
+    mirror: zh ? '镜像' : 'Mirror',
+    hideHalf: zh ? '隐藏右半' : 'Hide half',
+    showHalf: zh ? '显示全图' : 'Show all',
+    mirrorHiddenPill: zh ? '右半已隐藏 · 镜像实时同步' : 'Right half hidden · Live mirror',
+    axisLabel: zh ? '对称轴' : 'Axis',
+    autoSizeTip: zh ? '点击外圈空格自动扩展，删空外圈自动收缩（最大 16×10）' : 'Click border slots to auto-grow; remove outer tiles to shrink (max 16×10)',
+    clearWalls: zh ? '清空内墙' : 'Clear walls',
+    resetSeed: zh ? '还原' : 'Reset',
+    applyClean: zh ? '无更改' : 'No changes',
+    applyDirty: zh ? '应用更改' : 'Apply changes',
+    saveToLib: zh ? '保存到地图库' : 'Save to library',
+    saveAsNew: zh ? '另存为新图' : 'Save copy',
+    saveBtn: zh ? '保存更改' : 'Save',
+    saveClean: zh ? '已保存' : 'Saved',
+    applyToTas: zh ? '应用到 TAS' : 'Use in TAS',
+    applyShort: zh ? '应用' : 'Use',
+    close: zh ? '关闭' : 'Close',
+    cancel: zh ? '取消' : 'Cancel',
+    miniTitle: zh ? '编辑当前地图' : 'Edit current map',
+    miniSub: zh ? '点击外圈自动扩展尺寸；墙壁仅存在于相邻格子之间；开启镜像可按对称轴同步编辑。' : 'Click border slots to auto-size; walls only sit between solid tiles; Mirror syncs across the axis.',
+    fillFloor: zh ? '铺满地板' : 'Fill floor',
+    fillWall: zh ? '铺满墙体' : 'Fill walls',
+    customColor: zh ? '自定义' : 'Custom',
+    presets: zh ? '配色预设' : 'Color presets',
+    ttPalette: zh ? '喷漆色' : 'Paint',
+    spawnAuto: zh ? '通用' : 'Any',
+    spawnRed: zh ? '红方' : 'Red',
+    spawnBlack: zh ? '黑方' : 'Black',
+    angleBase: zh ? '朝向' : 'Heading',
+    angleSpread: zh ? '随机范围' : 'Spread',
+    angleFull: zh ? '360° 全随机' : '360° Random',
+    angleLocked: zh ? '固定' : 'Fixed',
+    hintBuild: zh ? '点外圈加格，拖出快速扩张；悬浮元素呈虚化提示即将移除，建造会自动沿用所选颜色；滚轮缩放，右键/中键平移。' : 'Drag outward to grow; hovered elements blur softly before removal; new builds inherit active paint color; wheel zoom, right/middle drag pan.',
+    hintSpawn: zh ? '左键放置或移除出生点；右键选中并编辑角色与角度范围；拖双圆点调扇区，拖菱形旋转。' : 'Left-click places or removes a spawn; right-click edits role & angle sector; drag dual dots for spread, diamond to rotate.',
+    hintPaint: zh ? '按住喷洒，首次触碰墙体或地板即锁定本次涂抹对象；滚轮缩放，双击空白处重置视野。' : 'Drag to spray; the first wall or floor touched locks this stroke target; wheel zoom, double-click backdrop to reset.',
+    removeSpawn: zh ? '移除出生点' : 'Remove',
+    resetView: zh ? '重置' : 'Reset',
+    okLabel: (n, s) => zh ? (s ? `可游玩 · ${n} 格 · ${s} 出生点` : `可游玩 · ${n} 格`) : (s ? `Playable · ${n} tiles · ${s} spawns` : `Playable · ${n} tiles`),
+    warnSmall: zh ? '可用地板不足 2 格' : 'Need ≥2 floor tiles',
+    warnEnclosed: zh ? '存在被封死的出生点' : 'Spawn enclosed',
+    warnDisconnected: zh ? '存在隔离区域' : 'Isolated tiles',
+    warnSingleSpawn: zh ? '建议至少放置 2 个出生点' : 'Place ≥2 spawns',
+    warnSpawns: zh ? '所有出生点须互相连通' : 'Spawns must connect',
+    tabLibrary: zh ? '地图列表' : 'Library',
+    tabRandom: zh ? '随机配置' : 'Random',
+    newMap: zh ? '新建空白' : 'New map',
+    importJson: zh ? '导入' : 'Import',
+    exportJson: zh ? '导出' : 'Export',
+    searchPlaceholder: zh ? '搜索地图名称或分组…' : 'Search name or group…',
+    allGroups: zh ? '全部分组' : 'All groups',
+    showArchived: zh ? '归档' : 'Archived',
+    untitled: zh ? '未命名地图' : 'Untitled map',
+    nameLabel: zh ? '地图名称' : 'Name',
+    groupLabel: zh ? '分组' : 'Group',
+    groupPlaceholder: zh ? '可选分组' : 'Optional group',
+    weightLabel: zh ? '权重' : 'Weight',
+    clone: zh ? '克隆' : 'Clone',
+    reduceCopy: zh ? '减一份' : '-1 copy',
+    edit: zh ? '编辑' : 'Edit',
+    archive: zh ? '归档' : 'Archive',
+    unarchive: zh ? '恢复' : 'Restore',
+    remove: zh ? '删除' : 'Delete',
+    emptyLib: zh ? '暂无自制地图。在右侧编辑保存，或在 TAS 页点击“编辑”直接修改当前地图。' : 'No custom maps yet. Save one here or click Edit in TAS.',
+    randomTitle: zh ? '随机地图预设与约束' : 'Random map presets & constraints',
+    includeInPool: zh ? '允许混入地图列表池' : 'Include in custom list pool',
+    randomWeight: zh ? '随机条目权重' : 'Random entry weight',
+    useThemeColors: zh ? '默认跟随深浅色地图色调' : 'Follow active theme map colours',
+    floorPool: zh ? '随机地板预设色' : 'Preset floor colours',
+    wallPool: zh ? '随机墙体预设色' : 'Preset wall colours',
+    addColor: zh ? '加入' : 'Add',
+    minW: zh ? '最小列数' : 'Min width',
+    maxW: zh ? '最大列数' : 'Max width',
+    minH: zh ? '最小行数' : 'Min height',
+    maxH: zh ? '最大行数' : 'Max height',
+    wallDensity: zh ? '墙体密度' : 'Wall density',
+    minSpawnDist: zh ? '最小出生距' : 'Min spawn dist',
+    deadEndPrune: zh ? '减少死胡同' : 'Prune dead ends',
+    symmetric: zh ? '左右对称生成' : 'Horizontal symmetry',
+    genModeLabel: zh ? 'TAS 地图生成方式' : 'TAS map generation',
+    modeSeed: zh ? '随机种子（默认）' : 'Random seed (default)',
+    modeListSeq: zh ? '自制列表 · 顺序' : 'Custom list · Sequential',
+    modeListRand: zh ? '自制列表 · 随机' : 'Custom list · Weighted',
+    mapSaved: (name) => zh ? `已保存「${name}」` : `Saved "${name}"`,
+    mapDeleted: zh ? '已删除地图' : 'Map deleted',
+    importedCount: (n) => zh ? `已导入 ${n} 张地图` : `Imported ${n} map(s)`,
+    importError: zh ? '导入失败：JSON 格式无效' : 'Import failed: invalid JSON',
+    poolChance: (pct) => zh ? `概率 ${pct.toFixed(pct >= 10 || pct === 0 ? 0 : 1)}%` : `${pct.toFixed(pct >= 10 || pct === 0 ? 0 : 1)}%`,
+    copyCount: (n) => `×${n}`,
+  };
+}
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function clampDeg(deg) {
+  return (((Math.round(deg) % 360) + 360) % 360);
+}
+
+const tk = (x, y) => `${x},${y}`;
+const pk = (key) => {
+  const i = key.indexOf(',');
+  return [Number(key.slice(0, i)), Number(key.slice(i + 1))];
+};
+
+/** Sparse auto-sizing maze model mirroring TankTrouble's `MazeCreatorModel`. */
+class SparseMazeModel {
+  constructor() {
+    this.meta = { id: '', name: '', group: '', archived: false, weight: 1, createdAt: Date.now() };
+    this.tiles = new Set();       // "x,y"
+    this.hWalls = new Set();      // "x,y" => bottom wall of (x,y) / top of (x,y+1) between 2 solid tiles
+    this.vWalls = new Set();      // "x,y" => left wall of (x,y) / right of (x-1,y) between 2 solid tiles
+    this.spawns = new Map();      // "x,y" => { role, baseAngle, angleSpread }
+    this.floorColors = new Map(); // "x,y" => hex
+    this.wallColors = new Map();  // "h:x:y" | "v:x:y" => hex
+    this.defaultFloor = '#efede8';
+    this.defaultWall = '#3f4550';
+    this.useThemeColors = false;
+  }
+
+  clone() {
+    const m = new SparseMazeModel();
+    m.meta = { ...this.meta };
+    m.tiles = new Set(this.tiles);
+    m.hWalls = new Set(this.hWalls);
+    m.vWalls = new Set(this.vWalls);
+    for (const [k, v] of this.spawns) m.spawns.set(k, { ...v });
+    m.floorColors = new Map(this.floorColors);
+    m.wallColors = new Map(this.wallColors);
+    m.defaultFloor = this.defaultFloor;
+    m.defaultWall = this.defaultWall;
+    m.useThemeColors = this.useThemeColors;
+    return m;
+  }
+
+  loadData(raw) {
+    const clean = sanitizeMapEntry(cloneMapData(raw)) ?? createBlankMap();
+    this.meta = {
+      id: clean.id,
+      name: clean.name,
+      group: clean.group,
+      archived: clean.archived,
+      weight: clean.weight,
+      createdAt: clean.createdAt,
+    };
+    this.tiles.clear();
+    this.hWalls.clear();
+    this.vWalls.clear();
+    this.spawns.clear();
+    this.floorColors.clear();
+    this.wallColors.clear();
+    this.defaultFloor = clean.colours?.defaultFloor ?? '#efede8';
+    this.defaultWall = clean.colours?.defaultWall ?? '#3f4550';
+    this.useThemeColors = Boolean(clean.useThemeColors);
+
+    const { width: w, height: h, cells } = clean;
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        if (cells[x * h + y]?.[0]) this.tiles.add(tk(x, y));
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        const c = cells[x * h + y];
+        if (this.hasTile(x, y) && this.hasTile(x, y + 1) && c?.[1]) this.hWalls.add(tk(x, y));
+        if (this.hasTile(x, y) && this.hasTile(x - 1, y) && c?.[2]) this.vWalls.add(tk(x, y));
+      }
+    }
+    for (const sp of clean.tankSpawns ?? []) {
+      if (this.hasTile(sp.x, sp.y)) {
+        this.spawns.set(tk(sp.x, sp.y), {
+          role: sp.role ?? 'auto',
+          baseAngle: clampDeg(sp.baseAngle ?? 0),
+          angleSpread: Math.max(0, Math.min(360, Math.round(sp.angleSpread ?? 360))),
+        });
+      }
+    }
+    for (const [k, v] of Object.entries(clean.colours?.floorCells ?? {})) {
+      if (this.tiles.has(k)) this.floorColors.set(k, v);
+    }
+    for (const [k, v] of Object.entries(clean.colours?.wallSegments ?? {})) {
+      this.wallColors.set(k, v);
+    }
+    this.prune();
+  }
+
+  hasTile(x, y) { return this.tiles.has(tk(x, y)); }
+
+  hasHWall(x, y) {
+    const here = this.hasTile(x, y);
+    const below = this.hasTile(x, y + 1);
+    if (here !== below) return true;
+    return here && below && this.hWalls.has(tk(x, y));
+  }
+
+  hasVWall(x, y) {
+    const here = this.hasTile(x, y);
+    const left = this.hasTile(x - 1, y);
+    if (here !== left) return true;
+    return here && left && this.vWalls.has(tk(x, y));
+  }
+
+  /** Strictly true ONLY between two solid floor tiles (never empty space or locked perimeter!). */
+  canEditEdge(ori, x, y) {
+    if (ori === 'h') return this.hasTile(x, y) && this.hasTile(x, y + 1);
+    return this.hasTile(x, y) && this.hasTile(x - 1, y);
+  }
+
+  /** Paint tool may paint either interior walls OR automatic perimeter walls — never empty air. */
+  canPaintEdge(ori, x, y) {
+    return ori === 'h' ? this.hasHWall(x, y) : this.hasVWall(x, y);
+  }
+
+  isEdgeSet(ori, x, y) {
+    return ori === 'h' ? this.hWalls.has(tk(x, y)) : this.vWalls.has(tk(x, y));
+  }
+
+  setEdge(ori, x, y, value) {
+    if (!this.canEditEdge(ori, x, y)) return false;
+    const set = ori === 'h' ? this.hWalls : this.vWalls;
+    const key = tk(x, y);
+    const had = set.has(key);
+    if (Boolean(value) === had) return false;
+    if (value) set.add(key);
+    else {
+      set.delete(key);
+      this.wallColors.delete(`${ori}:${x}:${y}`);
+    }
+    return true;
+  }
+
+  getTileBounds() {
+    if (!this.tiles.size) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const key of this.tiles) {
+      const [x, y] = pk(key);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return { minX, minY, maxX, maxY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  }
+
+  /** TankTrouble-style auto-expanding border ring around the current maze (up to 16×10). */
+  getShownBounds() {
+    const b = this.getTileBounds();
+    if (!b) return { minX: 0, minY: 0, maxX: 5, maxY: 3 };
+    let { minX, minY, maxX, maxY } = b;
+    if (b.w < MAX_CUSTOM_MAP_W) { minX -= 1; maxX += 1; }
+    if (b.h < MAX_CUSTOM_MAP_H) { minY -= 1; maxY += 1; }
+    return { minX, minY, maxX, maxY };
+  }
+
+  canAddTiles(coords) {
+    const b = this.getTileBounds();
+    let minX = b ? b.minX : Infinity;
+    let minY = b ? b.minY : Infinity;
+    let maxX = b ? b.maxX : -Infinity;
+    let maxY = b ? b.maxY : -Infinity;
+    for (const [x, y] of coords) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return (maxX - minX + 1) <= MAX_CUSTOM_MAP_W && (maxY - minY + 1) <= MAX_CUSTOM_MAP_H;
+  }
+
+  /** Drop any orphaned interior wall, spawn, or paint entry whose supporting tile vanished. */
+  prune() {
+    for (const key of [...this.hWalls]) {
+      const [x, y] = pk(key);
+      if (!this.hasTile(x, y) || !this.hasTile(x, y + 1)) this.hWalls.delete(key);
+    }
+    for (const key of [...this.vWalls]) {
+      const [x, y] = pk(key);
+      if (!this.hasTile(x, y) || !this.hasTile(x - 1, y)) this.vWalls.delete(key);
+    }
+    for (const key of [...this.spawns.keys()]) {
+      if (!this.tiles.has(key)) this.spawns.delete(key);
+    }
+    for (const key of [...this.floorColors.keys()]) {
+      if (!this.tiles.has(key)) this.floorColors.delete(key);
+    }
+    for (const key of [...this.wallColors.keys()]) {
+      const [ori, sx, sy] = key.split(':');
+      if (!this.canPaintEdge(ori, Number(sx), Number(sy))) this.wallColors.delete(key);
+    }
+  }
+
+  /** Compute reachable tile key set for live disconnected-tile hatching.
+   *  Isolation is defined strictly relative to placed tank spawns: when no
+   *  spawns are placed yet, return an empty set so zero hatch overlays render. */
+  reachableSet() {
+    const set = new Set();
+    if (!this.tiles.size || !this.spawns.size) return set;
+    const start = [...this.spawns.keys()][0];
+    if (!start || !this.tiles.has(start)) return set;
+    const stack = [start];
+    set.add(start);
+    while (stack.length) {
+      const curKey = stack.pop();
+      const [cx, cy] = pk(curKey);
+      const tryPush = (nx, ny) => {
+        const nk = tk(nx, ny);
+        if (this.tiles.has(nk) && !set.has(nk)) { set.add(nk); stack.push(nk); }
+      };
+      if (this.hasTile(cx - 1, cy) && !this.vWalls.has(tk(cx, cy))) tryPush(cx - 1, cy);
+      if (this.hasTile(cx + 1, cy) && !this.vWalls.has(tk(cx + 1, cy))) tryPush(cx + 1, cy);
+      if (this.hasTile(cx, cy - 1) && !this.hWalls.has(tk(cx, cy - 1))) tryPush(cx, cy - 1);
+      if (this.hasTile(cx, cy + 1) && !this.hWalls.has(tk(cx, cy))) tryPush(cx, cy + 1);
+    }
+    return set;
+  }
+
+  /** Export auto-trimmed canonical Killfield map data. */
+  toData() {
+    this.prune();
+    const b = this.getTileBounds();
+    if (!b) return createBlankMap({ width: 2, height: 2 });
+    const w = Math.max(2, b.w);
+    const h = Math.max(2, b.h);
+    const cells = Array.from({ length: w * h }, () => [0, 0, 0]);
+    for (let gx = 0; gx < b.w; gx++) {
+      for (let gy = 0; gy < b.h; gy++) {
+        const sx = b.minX + gx;
+        const sy = b.minY + gy;
+        const here = this.hasTile(sx, sy);
+        const hWall = here && this.hasTile(sx, sy + 1) && this.hWalls.has(tk(sx, sy));
+        const vWall = here && this.hasTile(sx - 1, sy) && this.vWalls.has(tk(sx, sy));
+        cells[gx * h + gy] = [here ? 1 : 0, hWall ? 1 : 0, vWall ? 1 : 0];
+      }
+    }
+    const tankSpawns = [];
+    for (const [key, sp] of [...this.spawns.entries()].sort(([a], [c]) => a.localeCompare(c))) {
+      const [sx, sy] = pk(key);
+      tankSpawns.push({
+        x: sx - b.minX,
+        y: sy - b.minY,
+        role: sp.role,
+        baseAngle: clampDeg(sp.baseAngle),
+        angleSpread: Math.max(0, Math.min(360, Math.round(sp.angleSpread))),
+      });
+    }
+    const floorCells = {};
+    for (const [key, col] of this.floorColors) {
+      const [sx, sy] = pk(key);
+      floorCells[`${sx - b.minX},${sy - b.minY}`] = col;
+    }
+    const wallSegments = {};
+    for (const [key, col] of this.wallColors) {
+      const [ori, sx, sy] = key.split(':');
+      const gx = Number(sx) - b.minX;
+      const gy = Number(sy) - b.minY;
+      if (gx >= 0 && gx < w && gy >= 0 && gy < h) wallSegments[`${ori}:${gx}:${gy}`] = col;
+    }
+    return {
+      ...this.meta,
+      updatedAt: Date.now(),
+      width: w,
+      height: h,
+      cells,
+      tankSpawns,
+      colours: {
+        defaultFloor: this.defaultFloor,
+        defaultWall: this.defaultWall,
+        floorCells,
+        wallSegments,
+      },
+      ...(this.useThemeColors ? { useThemeColors: true } : {}),
+    };
+  }
+}
+
+/** Exact Killfield top-down tank silhouette helper (zero letters!). */
+function drawEditorTank(ctx, x, y, deg, scale, role = 'auto', { alpha = 1, dashed = false } = {}) {
+  const pal = ROLE_FILLS[role] ?? ROLE_FILLS.auto;
+  const th = deg * C.DEG;
+  const c = Math.cos(th);
+  const sn = Math.sin(th);
+  const px = (lx, ly) => x + scale * (lx * c - ly * sn);
+  const py = (lx, ly) => y + scale * (lx * sn + ly * c);
+  const poly = (pts) => {
+    ctx.beginPath();
+    ctx.moveTo(px(pts[0][0], pts[0][1]), py(pts[0][0], pts[0][1]));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(px(pts[i][0], pts[i][1]), py(pts[i][0], pts[i][1]));
+    ctx.closePath();
+  };
+  const bw2 = C.TANK_BASE_WIDTH / 2;
+  const bh2 = C.TANK_BASE_HEIGHT / 2;
+  const hw = C.TANK_SHAPE_BARREL_HALF_WIDTH;
+  const tip = C.TANK_SHAPE_BARREL_TIP_Y;
+
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.lineJoin = 'round';
+  if (dashed) ctx.setLineDash([4, 3]);
+
+  poly([[-bw2, -bh2], [bw2, -bh2], [bw2, bh2], [-bw2, bh2]]);
+  ctx.fillStyle = pal.body;
+  ctx.fill();
+  ctx.strokeStyle = pal.outline;
+  ctx.lineWidth = Math.max(1, scale * 4.5);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.fillStyle = pal.outline;
+  for (const side of [-1, 1]) {
+    poly([
+      [side * bw2, -bh2], [side * bw2 * 0.62, -bh2],
+      [side * bw2 * 0.62, bh2], [side * bw2, bh2],
+    ]);
+    ctx.fill();
+  }
+
+  poly([[-hw, 0], [hw, 0], [hw, tip], [-hw, tip]]);
+  ctx.fillStyle = pal.turret;
+  ctx.fill();
+  ctx.strokeStyle = pal.outline;
+  ctx.lineWidth = Math.max(0.8, scale * 3.0);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(px(0, 0), py(0, 0), scale * 23.5, 0, Math.PI * 2);
+  ctx.fillStyle = pal.turret;
+  ctx.fill();
+  ctx.strokeStyle = pal.outline;
+  ctx.lineWidth = Math.max(1, scale * 4.5);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function miniTankSvg(role) {
+  const pal = ROLE_FILLS[role] ?? ROLE_FILLS.auto;
+  const dash = role === 'auto' ? ' stroke-dasharray="14 8"' : '';
+  return `<svg viewBox="-46 -64 92 114" width="14" height="17" aria-hidden="true">
+    <rect x="-30.5" y="-40.5" width="61" height="81" fill="${pal.body}" stroke="${pal.outline}" stroke-width="6"${dash}/>
+    <rect x="-30.5" y="-40.5" width="11.6" height="81" fill="${pal.outline}"/>
+    <rect x="18.9" y="-40.5" width="11.6" height="81" fill="${pal.outline}"/>
+    <rect x="-8.5" y="-55" width="17" height="55" fill="${pal.turret}" stroke="${pal.outline}" stroke-width="4.5"/>
+    <circle cx="0" cy="0" r="23.5" fill="${pal.turret}" stroke="${pal.outline}" stroke-width="6"/>
+  </svg>`;
+}
+
+/** Crisp library thumbnail renderer (real tank silhouettes, zero letters). */
+export function renderMapThumbnail(canvas, map, fallbackFloor = '#efede8', fallbackWall = '#3f4550') {
+  if (!canvas || !map) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const cw = canvas.width;
+  const ch = canvas.height;
+  ctx.clearRect(0, 0, cw, ch);
+  const { width: w, height: h, cells } = map;
+  const pad = 4;
+  const s = Math.min((cw - pad * 2) / w, (ch - pad * 2) / h);
+  const ox = (cw - w * s) / 2;
+  const oy = (ch - h * s) / 2;
+  const floorDef = map.useThemeColors ? fallbackFloor : (map.colours?.defaultFloor ?? fallbackFloor);
+  const wallDef = map.useThemeColors ? fallbackWall : (map.colours?.defaultWall ?? fallbackWall);
+  const floorCells = map.colours?.floorCells ?? {};
+  const wallSegs = map.colours?.wallSegments ?? {};
+  const hasGround = (gx, gy) => gx >= 0 && gx < w && gy >= 0 && gy < h && !!cells[gx * h + gy]?.[0];
+
+  for (let gx = 0; gx < w; gx++) {
+    for (let gy = 0; gy < h; gy++) {
+      if (!hasGround(gx, gy)) continue;
+      ctx.fillStyle = floorCells[`${gx},${gy}`] ?? floorDef;
+      ctx.fillRect(ox + gx * s, oy + gy * s, s + 0.5, s + 0.5);
+    }
+  }
+  ctx.lineWidth = Math.max(1.2, s * 0.13);
+  ctx.lineCap = 'square';
+  const strokeEdge = (x1, y1, x2, y2, color) => {
+    ctx.strokeStyle = color;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  };
+  for (let gx = 0; gx < w; gx++) {
+    for (let gy = 0; gy < h; gy++) {
+      if (!hasGround(gx, gy)) continue;
+      const cell = cells[gx * h + gy];
+      const x0 = ox + gx * s, y0 = oy + gy * s;
+      const x1 = ox + (gx + 1) * s, y1 = oy + (gy + 1) * s;
+      if (!hasGround(gx, gy - 1)) strokeEdge(x0, y0, x1, y0, wallDef);
+      if (!hasGround(gx, gy + 1) || cell[1]) strokeEdge(x0, y1, x1, y1, wallSegs[`h:${gx}:${gy}`] ?? wallDef);
+      if (!hasGround(gx - 1, gy) || cell[2]) strokeEdge(x0, y0, x0, y1, wallSegs[`v:${gx}:${gy}`] ?? wallDef);
+      if (!hasGround(gx + 1, gy)) strokeEdge(x1, y0, x1, y1, wallDef);
+    }
+  }
+  for (const sp of map.tankSpawns ?? []) {
+    if (!hasGround(sp.x, sp.y)) continue;
+    drawEditorTank(ctx, ox + (sp.x + 0.5) * s, oy + (sp.y + 0.5) * s, sp.baseAngle ?? 0, s / 150, sp.role ?? 'auto', {
+      dashed: sp.role === 'auto',
+    });
+  }
+}
+
+/** Smooth animated auto-sizing Canvas2D maze editor widget. */
+class MazeEditorSurface {
+  constructor(root, {
+    getLang = () => 'zh',
+    getThemeColors = () => ({ ground: '#efede8', wall: '#3f4550', page: '#f3f1eb', dark: false }),
+    onChange = null,
+    compact = false,
+  } = {}) {
+    this.root = root;
+    this.getLang = getLang;
+    this.getThemeColors = getThemeColors;
+    this.onChange = onChange;
+    this.compact = compact;
+
+    this.model = new SparseMazeModel();
+    this.model.loadData(createBlankMap({ width: 6, height: 4 }));
+    this.initialHash = canonicalMapHash(this.model.toData());
+    this.initialSnapshot = this.model.clone();
+
+    this.tool = 'build';
+    this.spawnRole = 'auto';
+    this.selectedSpawnKey = null;
+    this.paintColour = '#315f62';
+    this.paintColourChosen = false;
+    this.mirror = false;
+    this.hideMirrorHalf = false;
+    this.mirrorAnim = null;
+    this.hideHalfAnim = null;
+    this.mirrorAxisX = null;      // Locked during drags to stop center-shift flicker
+    this.dragVisited = new Set(); // Zero-flicker per-stroke dedup
+    this.undoStack = [];
+    this.redoStack = [];
+    this.hover = null;
+    this.dragState = null;
+
+    // Interactive camera zoom/pan (smooth eased wheel zoom around cursor + right/middle/space pan)
+    this.userZoom = 1;
+    this.targetZoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this.targetPanX = 0;
+    this.targetPanY = 0;
+    this.spacePanning = false;
+    this.dockPad = 0;
+    this.targetDockPad = 0;
+
+    this.view = { s: 48, ox: 0, oy: 0, ready: false };
+    this.popAnims = new Map();
+    this.paintReveals = new Map(); // Organic expanding blob wipe per tile / wall
+    this.particles = [];
+    this.dissolveParticles = [];
+    this.sprayMist = [];
+    this.spawnRings = [];
+    this.shake = 0;
+    this.spinAngle = 0;
+    this.holoTime = 0;
+    this.lastSprayEmit = 0;
+    this._raf = 0;
+    this._lastTs = 0;
+    this._resizeRaf = 0;
+    this.reachableSet = this.model.reachableSet();
+
+    this.build();
+    this.bind();
+    this.scheduleFrame();
+  }
+
+  get dirty() {
+    return canonicalMapHash(this.model.toData()) !== this.initialHash;
+  }
+
+  activeMirrorAxis() {
+    if (this.mirrorAxisX !== null) return this.mirrorAxisX;
+    const b = this.model.getTileBounds();
+    if (!b) return 3;
+    return (b.minX + b.maxX + 1) / 2;
+  }
+
+  loadMap(map, { resetDirty = true } = {}) {
+    this.model.loadData(map);
+    this.undoStack = [];
+    this.redoStack = [];
+    this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+    this.popAnims.clear();
+    this.paintReveals.clear();
+    this.particles = [];
+    this.dissolveParticles = [];
+    this.sprayMist = [];
+    this.spawnRings = [];
+    this.mirrorAnim = null;
+    this.hideHalfAnim = null;
+    this.dragVisited.clear();
+    this.mirrorAxisX = null;
+    this.userZoom = 1;
+    this.targetZoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this.targetPanX = 0;
+    this.targetPanY = 0;
+    this.view.ready = false;
+    if (resetDirty) {
+      this.initialHash = canonicalMapHash(this.model.toData());
+      this.initialSnapshot = this.model.clone();
+    }
+    this.reachableSet = this.model.reachableSet();
+    this.syncControls();
+    this.scheduleFrame();
+    this.onChange?.(this.getMap(), { dirty: this.dirty });
+  }
+
+  markClean() {
+    this.initialHash = canonicalMapHash(this.model.toData());
+    this.initialSnapshot = this.model.clone();
+    this.syncControls();
+    this.onChange?.(this.getMap(), { dirty: false });
+  }
+
+  getMap() {
+    return this.model.toData();
+  }
+
+  pushUndo() {
+    this.undoStack.push(this.model.clone());
+    if (this.undoStack.length > 80) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  commitMutation() {
+    this.model.prune();
+    if (this.selectedSpawnKey && !this.model.spawns.has(this.selectedSpawnKey)) {
+      this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+    }
+    this.reachableSet = this.model.reachableSet();
+    this.syncControls();
+    this.scheduleFrame();
+    this.onChange?.(this.getMap(), { dirty: this.dirty });
+  }
+
+  // ---- Animations (deduped so center-axis mirrored tiles NEVER double-pop/flash!) ----
+  triggerPop(key, kind = 'tile') {
+    const existing = this.popAnims.get(key);
+    if (existing && existing.t < 0.04) return;
+    this.popAnims.set(key, { t: 0, dur: kind === 'spawn' ? 0.28 : 0.19, kind });
+    this.scheduleFrame();
+  }
+
+  cellToPx(gx, gy) {
+    return [this.view.ox + gx * this.view.s, this.view.oy + gy * this.view.s];
+  }
+
+  edgeCoordsPx(ori, ex, ey) {
+    const { s } = this.view;
+    if (ori === 'h') {
+      const [x1, y1] = this.cellToPx(ex, ey + 1);
+      return [x1, y1, x1 + s, y1];
+    }
+    const [x1, y1] = this.cellToPx(ex, ey);
+    return [x1, y1, x1, y1 + s];
+  }
+
+  spawnWallDust(x1, y1, x2, y2, color) {
+    const horizontal = Math.abs(y2 - y1) < 0.01;
+    const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    for (let i = 0; i < 6; i++) {
+      const along = (i / 5 - 0.5) * len * 0.85;
+      const side = i % 2 === 0 ? 1 : -1;
+      this.particles.push({
+        kind: 'dust',
+        x: midX + (horizontal ? along : 0),
+        y: midY + (horizontal ? 0 : along),
+        vx: horizontal ? (Math.random() - 0.5) * 18 : side * (22 + Math.random() * 24),
+        vy: horizontal ? side * (22 + Math.random() * 24) : (Math.random() - 0.5) * 18,
+        size: 3.5 + Math.random() * 2.8,
+        rot: Math.random() * Math.PI * 2,
+        vr: (Math.random() - 0.5) * 2,
+        t: 0, dur: 0.34 + Math.random() * 0.14, color,
+      });
+    }
+    this.shake = Math.max(this.shake, 1.5);
+    this.scheduleFrame();
+  }
+
+  spawnWallShatter(x1, y1, x2, y2, color) {
+    // Official TankTrouble-inspired slanted wall shards that burst sideways, bounce, settle & fade!
+    const horizontal = Math.abs(y2 - y1) < 0.01;
+    const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const thick = Math.max(4, this.view.s / 11);
+    const pieces = 4 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < pieces; i++) {
+      const f0 = i / pieces - 0.5;
+      const f1 = (i + 1) / pieces - 0.5;
+      const fc = (f0 + f1) / 2;
+      const side = i % 2 === 0 ? 1 : -1;
+      const slant = (Math.random() - 0.5) * 0.25;
+      this.particles.push({
+        kind: 'wall-shard',
+        x: midX + (horizontal ? fc * len : 0),
+        y: midY + (horizontal ? 0 : fc * len),
+        vx: (horizontal ? fc * 30 : side * (42 + Math.random() * 38)) + (Math.random() - 0.5) * 16,
+        vy: (horizontal ? side * (42 + Math.random() * 38) : fc * 30) - 18,
+        z: 0, vz: 0.75 + Math.random() * 0.6, gravityZ: 5.5,
+        w: Math.max(5, len / pieces + 2), h: thick, slant,
+        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 4.5,
+        rest: 0, maxRest: 0.42 + Math.random() * 0.2, lands: true,
+        t: 0, dur: 1.15, color,
+      });
+    }
+    this.spawnWallDust(x1, y1, x2, y2, color);
+    this.shake = Math.max(this.shake, 2.8);
+  }
+
+  spawnTileCrumble(gx, gy, color) {
+    const [x0, y0] = this.cellToPx(gx, gy);
+    const s = this.view.s;
+    const cx = x0 + s / 2, cy = y0 + s / 2;
+    const wedges = 5 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < wedges; i++) {
+      const a0 = (i / wedges) * Math.PI * 2;
+      const a1 = ((i + 1) / wedges) * Math.PI * 2;
+      const am = (a0 + a1) / 2;
+      const spd = 22 + Math.random() * 36;
+      this.particles.push({
+        kind: 'slab',
+        x: cx + Math.cos(am) * s * 0.14, y: cy + Math.sin(am) * s * 0.14,
+        vx: Math.cos(am) * spd, vy: Math.sin(am) * spd,
+        z: 0, vz: 0.2 + Math.random() * 0.35, gravityZ: 4.5,
+        r0: s * (0.28 + Math.random() * 0.12), aSpan: a1 - a0,
+        rot: am, vr: (Math.random() - 0.5) * 2.2,
+        t: 0, dur: 0.52 + Math.random() * 0.16, color, darken: true,
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 48 + Math.random() * 75;
+      this.particles.push({
+        kind: 'gravel',
+        x: cx + Math.cos(a) * s * 0.12, y: cy + Math.sin(a) * s * 0.12,
+        vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+        z: 0, vz: 0.9 + Math.random() * 0.9, gravityZ: 5.0,
+        w: 3 + Math.random() * 3.5, h: 3 + Math.random() * 3.5,
+        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 12,
+        t: 0, dur: 0.44 + Math.random() * 0.18, color, darken: true,
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      this.particles.push({
+        kind: 'dust',
+        x: cx + Math.cos(a) * s * 0.2, y: cy + Math.sin(a) * s * 0.2,
+        vx: Math.cos(a) * (24 + Math.random() * 28),
+        vy: Math.sin(a) * (24 + Math.random() * 28),
+        size: 4.5 + Math.random() * 4.5,
+        rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 1.5,
+        t: 0, dur: 0.55 + Math.random() * 0.2, color,
+      });
+    }
+    this.shake = Math.max(this.shake, 4.2);
+    this.scheduleFrame();
+  }
+
+  /** Spray-can mist cone, saturated splatter flecks & organic wet sheen. */
+  emitSprayBurst(px, py, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const dist = Math.random() * 14;
+      const spd = 18 + Math.random() * 68;
+      const isMist = i % 3 === 0;
+      this.sprayMist.push({
+        kind: isMist ? 'mist' : 'drop',
+        x: px + Math.cos(a) * dist * 0.45,
+        y: py + Math.sin(a) * dist * 0.45,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd + (isMist ? 0 : 12),
+        size: isMist ? (7 + Math.random() * 10) : (1.5 + Math.random() * 3.0),
+        t: 0,
+        dur: isMist ? (0.34 + Math.random() * 0.20) : (0.48 + Math.random() * 0.30),
+        color,
+      });
+    }
+    this.scheduleFrame();
+  }
+
+  triggerPaintReveal(key, fromColor, toColor, originX, originY, { delay = 0, dur = 0.46 } = {}) {
+    this.paintReveals.set(key, {
+      fromColor, toColor, originX, originY,
+      t: -delay, dur, seed: Math.random() * 100,
+    });
+    this.scheduleFrame();
+  }
+
+  spawnHologramRing(gx, gy, role, out = false) {
+    const pal = ROLE_FILLS[role] ?? ROLE_FILLS.auto;
+    this.spawnRings.push({ gx, gy, t: 0, dur: out ? 0.28 : 0.36, color: pal.accent, out });
+    this.scheduleFrame();
+  }
+
+  emitHalfDissolveDust(sweepWorldX, sb) {
+    const theme = this.getThemeColors();
+    const floorDef = this.model.useThemeColors ? theme.ground : (this.model.defaultFloor ?? theme.ground);
+    const gx = Math.floor(sweepWorldX);
+    for (let gy = sb.minY; gy <= sb.maxY; gy++) {
+      if (!this.model.hasTile(gx, gy)) continue;
+      const col = this.model.floorColors.get(tk(gx, gy)) ?? floorDef;
+      const [x0, y0] = this.cellToPx(gx, gy);
+      const s = this.view.s;
+      for (let i = 0; i < 6; i++) {
+        this.dissolveParticles.push({
+          x: this.view.ox + sweepWorldX * s + (Math.random() - 0.5) * 6,
+          y: y0 + Math.random() * s,
+          vx: 16 + Math.random() * 58,
+          vy: (Math.random() - 0.5) * 44,
+          size: 2.2 + Math.random() * 3.8,
+          t: 0,
+          dur: 0.42 + Math.random() * 0.34,
+          color: col,
+        });
+      }
+    }
+  }
+
+  resetCamera() {
+    this.targetZoom = 1;
+    this.targetPanX = 0;
+    this.targetPanY = 0;
+    this.syncZoomPill();
+    this.scheduleFrame();
+  }
+
+  syncZoomPill() {
+    const pill = this.root.querySelector('[data-kme-zoom-pill]');
+    if (!pill) return;
+    const c = copyFor(this.getLang());
+    const moved = Math.abs(this.targetZoom - 1) > 0.02 || Math.hypot(this.targetPanX, this.targetPanY) > 4;
+    pill.classList.toggle('is-visible', moved);
+    pill.textContent = `${Math.round(this.targetZoom * 100)}% · ${c.resetView}`;
+  }
+
+  clampTargetPan(cssW, cssH, zoom) {
+    if (zoom <= 1.001) {
+      this.targetPanX = 0;
+      this.targetPanY = 0;
+      return;
+    }
+    const maxX = Math.max(80, cssW * (zoom - 0.5) * 0.58);
+    const maxY = Math.max(60, cssH * (zoom - 0.5) * 0.58);
+    this.targetPanX = Math.max(-maxX, Math.min(maxX, this.targetPanX));
+    this.targetPanY = Math.max(-maxY, Math.min(maxY, this.targetPanY));
+  }
+
+  measureDockHeight() {
+    // Sub-bars live cleanly outside below the canvas shell — zero maze occlusion!
+    return 0;
+  }
+
+  computeTargetView() {
+    const parent = this.canvas?.parentElement;
+    if (!parent) return null;
+    const cssW = Math.max(240, parent.clientWidth || 560);
+    const cssH = Math.max(220, parent.clientHeight || (this.compact ? 356 : 464));
+    const sb = this.model.getShownBounds();
+    const axisX = this.activeMirrorAxis();
+    const focusingLeftHalf = this.mirror && this.hideMirrorHalf;
+    const visMaxX = focusingLeftHalf ? axisX + 0.35 : sb.maxX + 1;
+    const cols = Math.max(2, visMaxX - sb.minX);
+    const rows = sb.maxY - sb.minY + 1;
+    const availH = Math.max(140, cssH);
+    const pad = 22;
+    const fitS = Math.max(16, Math.min(76, (cssW - pad * 2) / cols, (availH - pad * 2) / rows));
+    const s = fitS * this.userZoom;
+    const cxWorld = (sb.minX + visMaxX) / 2;
+    const cyWorld = (sb.minY + sb.maxY + 1) / 2;
+    return {
+      cssW, cssH, availH, fitS, s,
+      ox: cssW / 2 - cxWorld * s + this.panX,
+      oy: availH / 2 - cyWorld * s + this.panY,
+      shownBounds: sb,
+    };
+  }
+
+  hasActiveAnimations() {
+    if (this.popAnims.size || this.paintReveals.size || this.particles.length || this.dissolveParticles.length
+        || this.sprayMist.length || this.spawnRings.length || this.mirrorAnim || this.hideHalfAnim || this.shake > 0.05) {
+      return true;
+    }
+    if (Math.abs(this.targetZoom - this.userZoom) > 0.002
+        || Math.abs(this.targetPanX - this.panX) > 0.25
+        || Math.abs(this.targetPanY - this.panY) > 0.25) {
+      return true;
+    }
+    if (this.model.spawns.size > 0) return true;
+    if ((this.tool === 'spawn' || this.tool === 'build') && this.hover) return true;
+    if (this.view.ready) {
+      const target = this.computeTargetView();
+      if (target && (Math.abs(target.s - this.view.s) > 0.12 || Math.abs(target.ox - this.view.ox) > 0.12 || Math.abs(target.oy - this.view.oy) > 0.12)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  scheduleFrame() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  tick(ts) {
+    this._raf = 0;
+    const dt = this._lastTs ? Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000)) : 1 / 60;
+    this._lastTs = ts;
+    this.spinAngle = (this.spinAngle + dt * 28) % 360;
+    this.holoTime += dt;
+    const camEase = 1 - Math.pow(0.00018, dt);
+    this.userZoom += (this.targetZoom - this.userZoom) * camEase;
+    this.panX += (this.targetPanX - this.panX) * camEase;
+    this.panY += (this.targetPanY - this.panY) * camEase;
+    this.targetDockPad = this.measureDockHeight();
+    this.dockPad += (this.targetDockPad - this.dockPad) * camEase;
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 22);
+    for (const [k, a] of this.popAnims) { a.t += dt; if (a.t >= a.dur) this.popAnims.delete(k); }
+    for (const [k, r] of this.paintReveals) { r.t += dt; if (r.t >= r.dur) this.paintReveals.delete(k); }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.t += dt;
+      if (p.lands && p.landed) {
+        p.rest += dt;
+        if (p.rest >= p.maxRest) this.particles.splice(i, 1);
+        continue;
+      }
+      if (p.t >= p.dur && !p.lands) { this.particles.splice(i, 1); continue; }
+      if (p.gravityZ) {
+        p.vz -= p.gravityZ * dt;
+        p.z += p.vz * dt;
+        if (p.lands && p.z <= 0 && p.vz < 0) {
+          p.z = 0;
+          if (Math.abs(p.vz) > 0.7) { p.vz *= -0.32; p.vx *= 0.45; p.vy *= 0.45; p.vr *= 0.45; }
+          else { p.landed = true; p.vx = 0; p.vy = 0; p.vr = 0; }
+        }
+      }
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.gravity) p.vy += p.gravity * dt;
+      p.rot += p.vr * dt; p.vx *= Math.pow(0.28, dt); p.vy *= Math.pow(0.28, dt);
+    }
+    for (let i = this.sprayMist.length - 1; i >= 0; i--) {
+      const m = this.sprayMist[i];
+      m.t += dt;
+      if (m.t >= m.dur) { this.sprayMist.splice(i, 1); continue; }
+      m.x += m.vx * dt; m.y += m.vy * dt;
+      m.vx *= Math.pow(0.08, dt);
+      m.vy *= Math.pow(0.10, dt);
+    }
+    for (let i = this.dissolveParticles.length - 1; i >= 0; i--) {
+      const d = this.dissolveParticles[i];
+      d.t += dt;
+      if (d.t >= d.dur) { this.dissolveParticles.splice(i, 1); continue; }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vx *= Math.pow(0.35, dt);
+      d.vy *= Math.pow(0.35, dt);
+    }
+    if (this.mirrorAnim) {
+      this.mirrorAnim.t += dt;
+      if (this.mirrorAnim.t >= this.mirrorAnim.dur) this.mirrorAnim = null;
+    }
+    if (this.hideHalfAnim) {
+      this.hideHalfAnim.t += dt;
+      if (this.hideHalfAnim.dir === 1) {
+        const b = this.model.getTileBounds() ?? this.model.getShownBounds();
+        const axisX = this.activeMirrorAxis();
+        const rightEdge = b.maxX + 1;
+        const p = Math.min(1, this.hideHalfAnim.t / this.hideHalfAnim.dur);
+        const eased = 1 - Math.pow(1 - p, 2.2);
+        const sweepX = rightEdge - (rightEdge - axisX) * eased;
+        const colKey = Math.floor(sweepX);
+        if (sweepX >= axisX && !this.hideHalfAnim.spawnedCols.has(colKey)) {
+          this.hideHalfAnim.spawnedCols.add(colKey);
+          this.emitHalfDissolveDust(sweepX, b);
+        }
+      }
+      if (this.hideHalfAnim.t >= this.hideHalfAnim.dur) this.hideHalfAnim = null;
+    }
+    for (let i = this.spawnRings.length - 1; i >= 0; i--) {
+      this.spawnRings[i].t += dt;
+      if (this.spawnRings[i].t >= this.spawnRings[i].dur) this.spawnRings.splice(i, 1);
+    }
+    this.render(dt);
+    if (this.hasActiveAnimations()) this.scheduleFrame();
+  }
+
+  build() {
+    const c = copyFor(this.getLang());
+    this.root.classList.add('kme-editor');
+    if (this.compact) this.root.classList.add('is-compact');
+    this.root.innerHTML = `
+      <div class="kme-toolbar">
+        <div class="kme-tool-group" role="group">
+          <button type="button" data-kme-tool="build" aria-pressed="true">${ICON_BUILD}<span>${c.build}</span></button>
+          <button type="button" data-kme-tool="spawn" aria-pressed="false">${ICON_SPAWN}<span>${c.spawn}</span></button>
+          <button type="button" data-kme-tool="paint" aria-pressed="false">${ICON_PAINT}<span>${c.paint}</span></button>
+        </div>
+        <div class="kme-tool-group kme-mirror-group">
+          <button type="button" data-kme-act="mirror" aria-pressed="false" title="${c.mirror}">${ICON_MIRROR}<span>${c.mirror}</span></button>
+          <button type="button" data-kme-act="hide-half" aria-pressed="false" hidden>${ICON_EYE_OFF}<span>${c.hideHalf}</span></button>
+        </div>
+        <div class="kme-tool-group">
+          <button type="button" data-kme-act="undo" disabled title="${c.undo}">${ICON_UNDO}</button>
+          <button type="button" data-kme-act="redo" disabled title="${c.redo}">${ICON_REDO}</button>
+          <button type="button" data-kme-act="clear" title="${c.clearWalls}">${ICON_CLEAR}<span>${c.clearWalls}</span></button>
+          <button type="button" data-kme-act="reset" title="${c.resetSeed}">${ICON_RESET}</button>
+        </div>
+        <div class="kme-right-badges">
+          <span class="kme-size-chip" data-kme-size-chip title="${c.autoSizeTip}">6 × 4</span>
+          <span class="kme-status-pill" data-kme-status></span>
+        </div>
+      </div>
+      <div class="kme-canvas-shell">
+        <canvas class="kme-canvas" data-kme-canvas></canvas>
+        <button type="button" class="kme-zoom-pill" data-kme-zoom-pill title="${c.resetView}"></button>
+      </div>
+      <div class="kme-dock-slot" data-kme-dock-slot>
+        <div class="kme-subbar kme-spawn-bar" data-kme-spawn-bar hidden>
+          <div class="kme-spawn-row">
+            <div class="kme-tool-group kme-role-group">
+              <button type="button" data-kme-role="auto" aria-pressed="true">${miniTankSvg('auto')}<span>${c.spawnAuto}</span></button>
+              <button type="button" data-kme-role="red" aria-pressed="false">${miniTankSvg('red')}<span>${c.spawnRed}</span></button>
+              <button type="button" data-kme-role="black" aria-pressed="false">${miniTankSvg('black')}<span>${c.spawnBlack}</span></button>
+            </div>
+            <div class="kme-spawn-angles" data-kme-angle-panel hidden>
+              <label class="kme-slider-mini"><span>${c.angleBase} <b data-kme-base-out>0°</b></span><input type="range" min="0" max="359" data-kme-base value="0"></label>
+              <label class="kme-slider-mini"><span>${c.angleSpread} <b data-kme-spread-out>360°</b></span><input type="range" min="0" max="360" step="5" data-kme-spread value="360"></label>
+              <div class="kme-angle-chips">
+                <button type="button" data-kme-spread-preset="360">${c.angleFull}</button>
+                <button type="button" data-kme-spread-preset="180">180°</button>
+                <button type="button" data-kme-spread-preset="90">90°</button>
+                <button type="button" data-kme-spread-preset="0">${c.angleLocked}</button>
+              </div>
+              <button type="button" class="kme-del-spawn" data-kme-act="remove-spawn">${c.removeSpawn}</button>
+            </div>
+          </div>
+        </div>
+        <div class="kme-subbar kme-paint-bar" data-kme-paint-bar hidden>
+          <div class="kme-paint-compact-row">
+            <span class="kme-swatches-label">${c.ttPalette}</span>
+            <label class="kme-color-custom" title="${c.customColor}"><input type="color" data-kme-custom-color value="${this.paintColour}"></label>
+            <div class="kme-swatches" data-kme-tt-swatches></div>
+            <div class="kme-tool-group kme-paint-fill-group">
+              <button type="button" data-kme-act="fill-floor">${c.fillFloor}</button>
+              <button type="button" data-kme-act="fill-wall">${c.fillWall}</button>
+            </div>
+          </div>
+          <div class="kme-swatches-row kme-presets-compact-row">
+            <span class="kme-swatches-label">${c.presets}</span>
+            <div class="kme-presets" data-kme-presets></div>
+          </div>
+        </div>
+      </div>
+      <p class="kme-hint" data-kme-hint>${c.hintBuild}</p>`;
+
+    this.canvas = this.root.querySelector('[data-kme-canvas]');
+    this.ctx = this.canvas.getContext('2d');
+    this.populatePalettes();
+    this.syncControls();
+  }
+
+  populatePalettes() {
+    const c = copyFor(this.getLang());
+    const ttHost = this.root.querySelector('[data-kme-tt-swatches]');
+    if (ttHost) {
+      ttHost.innerHTML = TANKTROUBLE_MAZE_COLOURS.map((hex) =>
+        `<button type="button" class="kme-swatch" data-kme-swatch="${hex}" style="background:${hex}" aria-label="${hex}"></button>`
+      ).join('');
+    }
+    const presetHost = this.root.querySelector('[data-kme-presets]');
+    if (presetHost) {
+      presetHost.innerHTML = MAP_COLOR_PRESETS.map((p) =>
+        `<button type="button" class="kme-preset-chip" data-kme-preset="${p.id}">` +
+        `<i style="background:${p.ground};border-color:${p.wall}"></i><span>${escapeHtml(c.zh ? p.zh : p.en)}</span></button>`
+      ).join('');
+    }
+  }
+
+  refreshLanguage() {
+    const prevTool = this.tool;
+    const prevMirror = this.mirror;
+    const prevHide = this.hideMirrorHalf;
+    const prevSel = this.selectedSpawnKey;
+    this.destroy();
+    this.build();
+    this.bind();
+    this.tool = prevTool;
+    this.mirror = prevMirror;
+    this.hideMirrorHalf = prevHide;
+    this.selectedSpawnKey = prevSel;
+    this.syncControls();
+    this.scheduleFrame();
+  }
+
+  syncControls() {
+    const c = copyFor(this.getLang());
+    for (const btn of this.root.querySelectorAll('[data-kme-tool]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.kmeTool === this.tool));
+    }
+    const selSpawn = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+    const activeRole = (this.tool === 'spawn' && selSpawn) ? selSpawn.role : this.spawnRole;
+    for (const btn of this.root.querySelectorAll('[data-kme-role]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.kmeRole === activeRole));
+    }
+    const mirrorBtn = this.root.querySelector('[data-kme-act="mirror"]');
+    if (mirrorBtn) mirrorBtn.setAttribute('aria-pressed', String(this.mirror));
+    const hideHalfBtn = this.root.querySelector('[data-kme-act="hide-half"]');
+    if (hideHalfBtn) {
+      hideHalfBtn.hidden = !this.mirror;
+      hideHalfBtn.setAttribute('aria-pressed', String(this.hideMirrorHalf));
+      hideHalfBtn.innerHTML = `${this.hideMirrorHalf ? ICON_EYE : ICON_EYE_OFF}<span>${this.hideMirrorHalf ? c.showHalf : c.hideHalf}</span>`;
+    }
+    const undoBtn = this.root.querySelector('[data-kme-act="undo"]');
+    const redoBtn = this.root.querySelector('[data-kme-act="redo"]');
+    if (undoBtn) undoBtn.disabled = this.undoStack.length === 0;
+    if (redoBtn) redoBtn.disabled = this.redoStack.length === 0;
+
+    const bounds = this.model.getTileBounds();
+    const sizeChip = this.root.querySelector('[data-kme-size-chip]');
+    if (sizeChip) sizeChip.textContent = bounds ? `${bounds.w} × ${bounds.h}` : '0 × 0';
+
+    const spawnBar = this.root.querySelector('[data-kme-spawn-bar]');
+    const paintBar = this.root.querySelector('[data-kme-paint-bar]');
+    const dockSlot = this.root.querySelector('[data-kme-dock-slot]');
+    if (spawnBar) spawnBar.hidden = this.tool !== 'spawn';
+    if (paintBar) paintBar.hidden = this.tool !== 'paint';
+    if (dockSlot) dockSlot.dataset.mode = this.tool;
+    const anglePanel = this.root.querySelector('[data-kme-angle-panel]');
+    if (anglePanel) {
+      anglePanel.hidden = !selSpawn;
+      if (selSpawn) {
+        const base = clampDeg(selSpawn.baseAngle ?? 0);
+        const spread = selSpawn.angleSpread ?? 360;
+        const baseEl = this.root.querySelector('[data-kme-base]');
+        const spreadEl = this.root.querySelector('[data-kme-spread]');
+        if (baseEl && document.activeElement !== baseEl) baseEl.value = String(base);
+        if (spreadEl && document.activeElement !== spreadEl) spreadEl.value = String(spread);
+        this.root.querySelector('[data-kme-base-out]').textContent = `${base}°`;
+        this.root.querySelector('[data-kme-spread-out]').textContent = spread >= 360 ? '360°' : `${spread}°`;
+        for (const ch of this.root.querySelectorAll('[data-kme-spread-preset]')) {
+          ch.setAttribute('aria-pressed', String(Number(ch.dataset.kmeSpreadPreset) === spread));
+        }
+      }
+    }
+
+    const hint = this.root.querySelector('[data-kme-hint]');
+    if (hint) hint.textContent = this.tool === 'spawn' ? c.hintSpawn : this.tool === 'paint' ? c.hintPaint : c.hintBuild;
+
+    const data = this.model.toData();
+    const analysis = this.model.tiles.size < 2
+      ? { ok: false, solidCount: this.model.tiles.size, reachableCount: this.model.tiles.size, warnings: ['too_small'] }
+      : analyseCustomMap(data);
+    const pill = this.root.querySelector('[data-kme-status]');
+    if (pill) {
+      pill.dataset.ok = analysis.ok ? '1' : '0';
+      if (analysis.warnings.includes('too_small')) pill.textContent = c.warnSmall;
+      else if (analysis.warnings.includes('enclosed_spawn')) pill.textContent = c.warnEnclosed;
+      else if (analysis.warnings.includes('spawns_disconnected')) pill.textContent = c.warnSpawns;
+      else if (analysis.warnings.includes('single_spawn')) pill.textContent = c.warnSingleSpawn;
+      else if (analysis.warnings.includes('disconnected_tiles')) pill.textContent = `${c.warnDisconnected} · ${analysis.reachableCount}/${analysis.solidCount}`;
+      else pill.textContent = c.okLabel(analysis.solidCount, analysis.spawnCount);
+    }
+    this.syncZoomPill();
+
+    for (const sw of this.root.querySelectorAll('[data-kme-swatch]')) {
+      sw.classList.toggle('is-active', sw.dataset.kmeSwatch.toLowerCase() === this.paintColour.toLowerCase());
+    }
+    const colorInput = this.root.querySelector('[data-kme-custom-color]');
+    if (colorInput && colorInput.value.toLowerCase() !== this.paintColour.toLowerCase()) {
+      colorInput.value = this.paintColour;
+    }
+  }
+
+  bind() {
+    this._onClick = (event) => {
+      const toolBtn = event.target.closest?.('[data-kme-tool]');
+      if (toolBtn) {
+        this.tool = toolBtn.dataset.kmeTool;
+        if (this.tool === 'spawn' && !this.selectedSpawnKey) {
+          this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        }
+        this.syncControls(); this.scheduleFrame(); return;
+      }
+      const roleBtn = event.target.closest?.('[data-kme-role]');
+      if (roleBtn) {
+        const nextRole = roleBtn.dataset.kmeRole;
+        this.spawnRole = nextRole;
+        const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+        if (sel && sel.role !== nextRole) {
+          this.pushUndo();
+          sel.role = nextRole;
+          const [sx, sy] = pk(this.selectedSpawnKey);
+          this.spawnHologramRing(sx, sy, nextRole);
+          if (this.mirror) {
+            const mx = Math.round(2 * this.activeMirrorAxis() - 1 - sx);
+            const mSp = mx !== sx ? this.model.spawns.get(tk(mx, sy)) : null;
+            if (mSp) mSp.role = nextRole === 'red' ? 'black' : nextRole === 'black' ? 'red' : 'auto';
+          }
+          this.commitMutation();
+        } else {
+          this.syncControls(); this.scheduleFrame();
+        }
+        return;
+      }
+      const spPreset = event.target.closest?.('[data-kme-spread-preset]');
+      if (spPreset) {
+        const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+        if (sel) {
+          this.pushUndo();
+          sel.angleSpread = Number(spPreset.dataset.kmeSpreadPreset);
+          this.commitMutation();
+        }
+        return;
+      }
+      const sw = event.target.closest?.('[data-kme-swatch]');
+      if (sw) { this.paintColour = sw.dataset.kmeSwatch; this.paintColourChosen = true; this.syncControls(); return; }
+      const presetBtn = event.target.closest?.('[data-kme-preset]');
+      if (presetBtn) {
+        const p = MAP_COLOR_PRESETS.find((x) => x.id === presetBtn.dataset.kmePreset);
+        if (p) {
+          this.pushUndo();
+          const prevF = this.model.defaultFloor;
+          this.model.useThemeColors = false;
+          this.model.defaultFloor = p.ground;
+          this.model.defaultWall = p.wall;
+          this.paintColour = p.ground;
+          this.paintColourChosen = true;
+          this.model.floorColors.clear();
+          this.model.wallColors.clear();
+          this.triggerFloodPaintWave(prevF, p.ground, p.wall);
+          this.commitMutation();
+        }
+        return;
+      }
+      if (event.target.closest?.('[data-kme-zoom-pill]')) {
+        this.resetCamera();
+        return;
+      }
+      const act = event.target.closest?.('[data-kme-act]')?.dataset.kmeAct;
+      if (!act) return;
+      if (act === 'mirror') {
+        this.mirror = !this.mirror;
+        if (this.mirror) {
+          this.mirrorAnim = { t: 0, dur: 0.62, dir: 1 };
+        } else {
+          this.mirrorAnim = null;
+          if (this.hideMirrorHalf) {
+            this.hideMirrorHalf = false;
+            this.hideHalfAnim = { t: 0, dur: 0.40, dir: -1, spawnedCols: new Set() };
+          }
+        }
+        this.syncControls();
+        this.scheduleFrame();
+      } else if (act === 'hide-half') {
+        this.hideMirrorHalf = !this.hideMirrorHalf;
+        this.hideHalfAnim = { t: 0, dur: this.hideMirrorHalf ? 0.56 : 0.40, dir: this.hideMirrorHalf ? 1 : -1, spawnedCols: new Set() };
+        this.hover = null;
+        this.syncControls();
+        this.scheduleFrame();
+      } else if (act === 'remove-spawn' && this.selectedSpawnKey) {
+        const sp = this.model.spawns.get(this.selectedSpawnKey);
+        if (sp) {
+          this.pushUndo();
+          const [sx, sy] = pk(this.selectedSpawnKey);
+          this.spawnHologramRing(sx, sy, sp.role, true);
+          this.model.spawns.delete(this.selectedSpawnKey);
+          this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+          this.commitMutation();
+        }
+      } else if (act === 'undo' && this.undoStack.length) {
+        this.redoStack.push(this.model.clone());
+        this.model = this.undoStack.pop();
+        this.commitMutation();
+      } else if (act === 'redo' && this.redoStack.length) {
+        this.undoStack.push(this.model.clone());
+        this.model = this.redoStack.pop();
+        this.commitMutation();
+      } else if (act === 'clear') {
+        this.pushUndo();
+        this.model.hWalls.clear();
+        this.model.vWalls.clear();
+        this.model.wallColors.clear();
+        this.commitMutation();
+      } else if (act === 'reset') {
+        this.pushUndo();
+        this.model = this.initialSnapshot.clone();
+        this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        this.view.ready = false;
+        this.commitMutation();
+      } else if (act === 'fill-floor') {
+        this.pushUndo();
+        const prevF = this.model.defaultFloor;
+        this.model.useThemeColors = false;
+        this.model.defaultFloor = this.paintColour;
+        this.model.floorColors.clear();
+        this.triggerFloodPaintWave(prevF, this.paintColour, null);
+        this.commitMutation();
+      } else if (act === 'fill-wall') {
+        this.pushUndo();
+        const prevW = this.model.defaultWall;
+        this.model.useThemeColors = false;
+        this.model.defaultWall = this.paintColour;
+        this.model.wallColors.clear();
+        const b = this.model.getTileBounds();
+        if (b) {
+          for (let gx = b.minX; gx <= b.maxX + 1; gx++) {
+            for (let gy = b.minY - 1; gy <= b.maxY + 1; gy++) {
+              if (this.model.hasHWall(gx, gy)) this.triggerPaintReveal(`h:${gx},${gy}`, prevW, this.paintColour, 0, 0, { delay: Math.min(0.2, (gx - b.minX) * 0.018), dur: 0.34 });
+              if (this.model.hasVWall(gx, gy)) this.triggerPaintReveal(`v:${gx},${gy}`, prevW, this.paintColour, 0, 0, { delay: Math.min(0.2, (gx - b.minX) * 0.018), dur: 0.34 });
+            }
+          }
+        }
+        this.commitMutation();
+      }
+    };
+    this.root.addEventListener('click', this._onClick);
+
+    this.root.querySelector('[data-kme-custom-color]')?.addEventListener('input', (e) => {
+      const clean = sanitizeColour(e.target.value);
+      if (clean) { this.paintColour = clean; this.paintColourChosen = true; this.syncControls(); }
+    });
+
+    const onAngleSlider = (field) => (e) => {
+      const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+      if (!sel) return;
+      const val = Number(e.target.value);
+      if (field === 'base') {
+        sel.baseAngle = clampDeg(val);
+        if ((sel.angleSpread ?? 360) >= 360) sel.angleSpread = 90;
+      } else {
+        sel.angleSpread = Math.max(0, Math.min(360, Math.round(val)));
+      }
+      if (this.mirror && this.selectedSpawnKey) {
+        const [sx, sy] = pk(this.selectedSpawnKey);
+        const mx = Math.round(2 * this.activeMirrorAxis() - 1 - sx);
+        const mSp = mx !== sx ? this.model.spawns.get(tk(mx, sy)) : null;
+        if (mSp) {
+          mSp.baseAngle = clampDeg(360 - sel.baseAngle);
+          mSp.angleSpread = sel.angleSpread;
+        }
+      }
+      this.syncControls();
+      this.scheduleFrame();
+      this.onChange?.(this.getMap(), { dirty: this.dirty });
+    };
+    this.root.querySelector('[data-kme-base]')?.addEventListener('input', onAngleSlider('base'));
+    this.root.querySelector('[data-kme-spread]')?.addEventListener('input', onAngleSlider('spread'));
+
+    this.canvas.addEventListener('pointermove', (e) => this.handlePointerMove(e));
+    this.canvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.canvas.addEventListener('dblclick', (e) => {
+      const hit = this.hitTest(e.clientX, e.clientY);
+      if (!hit || !this.model.hasTile(hit.gx, hit.gy)) this.resetCamera();
+    });
+    this._onWheel = (e) => {
+      e.preventDefault();
+      const rect = this.canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const target = this.computeTargetView();
+      if (!target) return;
+      const factor = Math.exp(-e.deltaY * 0.0012);
+      const nextZoom = Math.max(0.65, Math.min(2.6, this.targetZoom * factor));
+      if (Math.abs(nextZoom - this.targetZoom) < 0.001) return;
+      const sb = target.shownBounds;
+      const cxWorld = (sb.minX + sb.maxX + 1) / 2;
+      const cyWorld = (sb.minY + sb.maxY + 1) / 2;
+      const curS = target.fitS * this.targetZoom;
+      const curOx = target.cssW / 2 - cxWorld * curS + this.targetPanX;
+      const curOy = target.availH / 2 - cyWorld * curS + this.targetPanY;
+      const wx = (px - curOx) / curS;
+      const wy = (py - curOy) / curS;
+      const nextS = target.fitS * nextZoom;
+      this.targetZoom = nextZoom;
+      if (nextZoom <= 1.001) {
+        this.targetPanX = 0;
+        this.targetPanY = 0;
+      } else {
+        this.targetPanX = (px - wx * nextS) - (target.cssW / 2 - cxWorld * nextS);
+        this.targetPanY = (py - wy * nextS) - (target.availH / 2 - cyWorld * nextS);
+        this.clampTargetPan(target.cssW, target.availH, nextZoom);
+      }
+      this.syncZoomPill();
+      this.scheduleFrame();
+    };
+    this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
+    this._onKeyDown = (e) => {
+      if (e.code === 'Space' && !e.repeat && this.canvas.matches(':hover')) {
+        this.spacePanning = true;
+        this.canvas.style.cursor = 'grab';
+      }
+    };
+    this._onKeyUp = (e) => {
+      if (e.code === 'Space') {
+        this.spacePanning = false;
+        this.canvas.style.cursor = this.tool === 'paint' ? 'none' : 'pointer';
+      }
+    };
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    const endDrag = () => {
+      if (this.dragState) {
+        this.mirrorAxisX = null;
+        this.dragVisited.clear();
+        if (this.dragState.kind === 'rotate' || this.dragState.kind === 'rotate-start' || this.dragState.kind === 'rotate-end') {
+          this.commitMutation();
+        }
+        this.dragState = null;
+        this.canvas.style.cursor = this.tool === 'paint' ? 'none' : 'pointer';
+        this.scheduleFrame();
+      }
+    };
+    this.canvas.addEventListener('pointerup', endDrag);
+    this.canvas.addEventListener('pointercancel', endDrag);
+    this.canvas.addEventListener('pointerleave', () => {
+      this.hover = null;
+      if (!this.dragState) this.scheduleFrame();
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      this._ro = new ResizeObserver(() => {
+        if (!this._resizeRaf) {
+          this._resizeRaf = requestAnimationFrame(() => {
+            this._resizeRaf = 0;
+            this.scheduleFrame();
+          });
+        }
+      });
+      this._ro.observe(this.canvas.parentElement);
+    }
+  }
+
+  destroy() {
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    if (this._resizeRaf) { cancelAnimationFrame(this._resizeRaf); this._resizeRaf = 0; }
+    this._ro?.disconnect();
+    if (this._onClick) this.root.removeEventListener('click', this._onClick);
+    if (this._onWheel && this.canvas) this.canvas.removeEventListener('wheel', this._onWheel);
+    if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+    if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+  }
+
+  triggerFloodPaintWave(fromFloor, toFloor, toWall) {
+    const b = this.model.getTileBounds();
+    if (!b) return;
+    const prevW = this.model.defaultWall;
+    for (const key of this.model.tiles) {
+      const [tx, ty] = pk(key);
+      const dist = tx - b.minX + (ty - b.minY) * 0.45;
+      const [px, py] = this.cellToPx(tx + 0.5, ty + 0.5);
+      this.triggerPaintReveal(`f:${tx},${ty}`, fromFloor, toFloor, px, py, { delay: Math.min(0.24, dist * 0.025), dur: 0.36 });
+    }
+    if (toWall) {
+      for (let gx = b.minX; gx <= b.maxX + 1; gx++) {
+        for (let gy = b.minY - 1; gy <= b.maxY + 1; gy++) {
+          const d = Math.min(0.22, (gx - b.minX) * 0.02);
+          if (this.model.hasHWall(gx, gy)) this.triggerPaintReveal(`h:${gx},${gy}`, prevW, toWall, 0, 0, { delay: d, dur: 0.32 });
+          if (this.model.hasVWall(gx, gy)) this.triggerPaintReveal(`v:${gx},${gy}`, prevW, toWall, 0, 0, { delay: d, dur: 0.32 });
+        }
+      }
+    }
+  }
+
+  spawnHandlesPx(gx, gy, sp) {
+    const { ox, oy, s } = this.view;
+    const cx = ox + (gx + 0.5) * s;
+    const cy = oy + (gy + 0.5) * s;
+    const r = Math.max(22, s * 0.44);
+    const base = clampDeg(sp.baseAngle ?? 0);
+    const spread = Math.max(0, Math.min(360, sp.angleSpread ?? 360));
+    const half = spread / 2;
+    const toPt = (deg, radScale = 1) => {
+      const rad = (deg - 90) * C.DEG;
+      return { x: cx + Math.cos(rad) * r * radScale, y: cy + Math.sin(rad) * r * radScale };
+    };
+    const isFull = spread >= 360;
+    const startDeg = isFull ? base - 8 : base - half;
+    const endDeg = isFull ? base + 8 : base + half;
+    return {
+      cx, cy, r, base, spread,
+      center: toPt(base, 1.0),
+      start: toPt(startDeg, 1.0),
+      end: toPt(endDeg, 1.0),
+    };
+  }
+
+  /** Hit-test respecting dual arc handles, outward drag growth, & hidden mirror half. */
+  hitTest(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const { ox, oy, s } = this.view;
+
+    // Ignore clicks inside the hidden mirrored right half curtain
+    if (this.mirror && this.hideMirrorHalf) {
+      const axisPx = ox + this.activeMirrorAxis() * s;
+      if (px > axisPx + 4) return null;
+    }
+
+    // Check dual angle-range handles + center heading diamond on selected spawn FIRST
+    if (this.tool === 'spawn' && this.selectedSpawnKey && !this.dragState) {
+      const sp = this.model.spawns.get(this.selectedSpawnKey);
+      if (sp) {
+        const [sx, sy] = pk(this.selectedSpawnKey);
+        const h = this.spawnHandlesPx(sx, sy, sp);
+        if (Math.hypot(px - h.start.x, py - h.start.y) <= 10) {
+          return { px, py, gx: sx, gy: sy, handle: 'start', edge: null };
+        }
+        if (Math.hypot(px - h.end.x, py - h.end.y) <= 10) {
+          return { px, py, gx: sx, gy: sy, handle: 'end', edge: null };
+        }
+        if (Math.hypot(px - h.center.x, py - h.center.y) <= 10) {
+          return { px, py, gx: sx, gy: sy, handle: 'center', edge: null };
+        }
+      }
+    }
+
+    const sb = this.model.getShownBounds();
+    const gx = Math.floor((px - ox) / s);
+    const gy = Math.floor((py - oy) / s);
+    const dragGrow = this.dragState?.kind === 'tile' && this.dragState.value === 1;
+    if (!dragGrow && (gx < sb.minX || gx > sb.maxX || gy < sb.minY || gy > sb.maxY)) return null;
+    if (dragGrow && (gx < sb.minX - 2 || gx > sb.maxX + 2 || gy < sb.minY - 2 || gy > sb.maxY + 2)) return null;
+
+    const fx = (px - ox) / s - gx;
+    const fy = (py - oy) / s - gy;
+    const threshold = this.tool === 'paint' ? 0.19 : 0.24;
+    let edge = null;
+    if (this.tool === 'build' || this.tool === 'paint') {
+      const valid = this.tool === 'paint'
+        ? (ori, ex, ey) => this.model.canPaintEdge(ori, ex, ey)
+        : (ori, ex, ey) => this.model.canEditEdge(ori, ex, ey);
+      const dists = [];
+      if (fx < threshold && valid('v', gx, gy)) dists.push({ ori: 'v', ex: gx, ey: gy, d: fx });
+      if (fx > 1 - threshold && valid('v', gx + 1, gy)) dists.push({ ori: 'v', ex: gx + 1, ey: gy, d: 1 - fx });
+      if (fy < threshold && valid('h', gx, gy - 1)) dists.push({ ori: 'h', ex: gx, ey: gy - 1, d: fy });
+      if (fy > 1 - threshold && valid('h', gx, gy)) dists.push({ ori: 'h', ex: gx, ey: gy, d: 1 - fy });
+      dists.sort((a, b) => a.d - b.d);
+      if (dists.length) edge = dists[0];
+    }
+    return { px, py, gx, gy, edge, handle: null };
+  }
+
+  /** Compute unique mirrored pairs for tiles, edges, and spawns (never duplicates center axis!). */
+  mirrorTileCoords(gx, gy) {
+    if (!this.mirror) return [[gx, gy]];
+    const mx = Math.round(2 * this.activeMirrorAxis() - 1 - gx);
+    return mx === gx ? [[gx, gy]] : [[gx, gy], [mx, gy]];
+  }
+
+  mirrorEdgeCoords(ori, ex, ey) {
+    if (!this.mirror) return [[ori, ex, ey]];
+    const axis = this.activeMirrorAxis();
+    const mx = ori === 'h'
+      ? Math.round(2 * axis - 1 - ex)
+      : Math.round(2 * axis - ex);
+    return mx === ex ? [[ori, ex, ey]] : [[ori, ex, ey], [ori, mx, ey]];
+  }
+
+  applyHit(hit, dragMode) {
+    if (!hit) return false;
+    const theme = this.getThemeColors();
+    const wallDef = this.model.useThemeColors ? theme.wall : (this.model.defaultWall ?? theme.wall);
+    const floorDef = this.model.useThemeColors ? theme.ground : (this.model.defaultFloor ?? theme.ground);
+
+    if (this.tool === 'build') {
+      if (dragMode.kind === 'wall' && hit.edge) {
+        let changed = false;
+        const targets = this.mirrorEdgeCoords(hit.edge.ori, hit.edge.ex, hit.edge.ey);
+        for (const [ori, ex, ey] of targets) {
+          const vKey = `w:${ori}:${ex}:${ey}`;
+          if (this.dragVisited.has(vKey)) continue;
+          if (!this.model.canEditEdge(ori, ex, ey)) continue;
+          const prevColor = this.model.wallColors.get(`${ori}:${ex}:${ey}`) ?? wallDef;
+          if (!this.model.setEdge(ori, ex, ey, dragMode.value)) continue;
+          this.dragVisited.add(vKey);
+          changed = true;
+          const [x1, y1, x2, y2] = this.edgeCoordsPx(ori, ex, ey);
+          if (dragMode.value) {
+            if (this.paintColourChosen) {
+              this.model.useThemeColors = false;
+              this.model.wallColors.set(`${ori}:${ex}:${ey}`, this.paintColour);
+            }
+            this.triggerPop(`w:${ori}:${ex}:${ey}`, 'wall');
+            this.spawnWallDust(x1, y1, x2, y2, this.paintColourChosen ? this.paintColour : wallDef);
+          } else {
+            this.spawnWallShatter(x1, y1, x2, y2, prevColor);
+          }
+        }
+        return changed;
+      }
+      if (dragMode.kind === 'tile') {
+        const targets = this.mirrorTileCoords(hit.gx, hit.gy);
+        const primaryKey = `t:${hit.gx},${hit.gy}`;
+        if (this.dragVisited.has(primaryKey)) return false;
+        if (dragMode.value === 1) {
+          const toAdd = targets.filter(([tx, ty]) => !this.model.hasTile(tx, ty) && !this.dragVisited.has(`t:${tx},${ty}`));
+          if (!toAdd.length) return false;
+          if (!this.model.canAddTiles(toAdd)) return false;
+          for (const [tx, ty] of toAdd) {
+            this.model.tiles.add(tk(tx, ty));
+            if (this.paintColourChosen) {
+              this.model.useThemeColors = false;
+              this.model.floorColors.set(tk(tx, ty), this.paintColour);
+            }
+            this.dragVisited.add(`t:${tx},${ty}`);
+            this.triggerPop(`t:${tx},${ty}`, 'tile');
+          }
+          return true;
+        }
+        // Remove tile(s) cleanly (keep at least 1 tile so map never vanishes!)
+        const toDel = targets.filter(([tx, ty]) => this.model.hasTile(tx, ty) && !this.dragVisited.has(`t:${tx},${ty}`));
+        if (!toDel.length || this.model.tiles.size - toDel.length < 1) return false;
+        for (const [tx, ty] of toDel) {
+          const prevCol = this.model.floorColors.get(tk(tx, ty)) ?? floorDef;
+          this.model.tiles.delete(tk(tx, ty));
+          this.dragVisited.add(`t:${tx},${ty}`);
+          this.spawnTileCrumble(tx, ty, prevCol);
+        }
+        this.model.prune();
+        return true;
+      }
+      return false;
+    }
+
+    if (this.tool === 'spawn') {
+      if (!this.model.hasTile(hit.gx, hit.gy)) return false;
+      const key = tk(hit.gx, hit.gy);
+      if (dragMode.action === 'edit') {
+        if (!this.model.spawns.has(key)) return false;
+        this.selectedSpawnKey = key;
+        this.spawnHologramRing(hit.gx, hit.gy, this.model.spawns.get(key).role);
+        this.syncControls(); this.scheduleFrame();
+        return false;
+      }
+      // Left-click: remove if already occupied, otherwise place a new spawn.
+      if (this.model.spawns.has(key)) {
+        const targets = this.mirrorTileCoords(hit.gx, hit.gy);
+        for (const [tx, ty] of targets) {
+          const sp = this.model.spawns.get(tk(tx, ty));
+          if (!sp) continue;
+          this.spawnHologramRing(tx, ty, sp.role, true);
+          this.model.spawns.delete(tk(tx, ty));
+        }
+        this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        return true;
+      }
+      // Unlimited candidate tank spawns (matching TankTrouble's official MazeCreator!)
+      const targets = this.mirrorTileCoords(hit.gx, hit.gy).filter(([tx, ty]) => this.model.hasTile(tx, ty));
+      targets.forEach(([tx, ty], i) => {
+        const role = i === 0 ? this.spawnRole : (this.spawnRole === 'red' ? 'black' : this.spawnRole === 'black' ? 'red' : 'auto');
+        this.model.spawns.set(tk(tx, ty), { role, baseAngle: 0, angleSpread: 360 });
+        this.triggerPop(`s:${tx},${ty}`, 'spawn');
+        this.spawnHologramRing(tx, ty, role);
+      });
+      this.selectedSpawnKey = key;
+      return true;
+    }
+
+    if (this.tool === 'paint') {
+      const now = performance.now();
+      if (now - this.lastSprayEmit > 26) {
+        this.lastSprayEmit = now;
+        this.emitSprayBurst(hit.px, hit.py, this.paintColour, 7);
+      }
+      // Stroke target is locked strictly on pointerdown (wall OR floor).
+      if (dragMode.kind === 'paint-wall' && hit.edge) {
+        let changed = false;
+        for (const [ori, ex, ey] of this.mirrorEdgeCoords(hit.edge.ori, hit.edge.ex, hit.edge.ey)) {
+          if (!this.model.canPaintEdge(ori, ex, ey)) continue;
+          const k = `${ori}:${ex}:${ey}`;
+          const prev = this.model.wallColors.get(k) ?? wallDef;
+          if (prev.toLowerCase() === this.paintColour.toLowerCase()) continue;
+          this.model.useThemeColors = false;
+          this.model.wallColors.set(k, this.paintColour);
+          const [x1, y1, x2, y2] = this.edgeCoordsPx(ori, ex, ey);
+          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+          this.triggerPaintReveal(`${ori}:${ex},${ey}`, prev, this.paintColour, mx, my, { dur: 0.42 });
+          this.emitSprayBurst(mx, my, this.paintColour, 12);
+          changed = true;
+        }
+        return changed;
+      }
+      if (dragMode.kind === 'paint-floor' && this.model.hasTile(hit.gx, hit.gy)) {
+        let changed = false;
+        for (const [tx, ty] of this.mirrorTileCoords(hit.gx, hit.gy)) {
+          if (!this.model.hasTile(tx, ty)) continue;
+          const k = tk(tx, ty);
+          const prev = this.model.floorColors.get(k) ?? floorDef;
+          if (prev.toLowerCase() === this.paintColour.toLowerCase()) continue;
+          this.model.useThemeColors = false;
+          this.model.floorColors.set(k, this.paintColour);
+          const [cx, cy] = this.cellToPx(tx + 0.5, ty + 0.5);
+          this.triggerPaintReveal(`f:${tx},${ty}`, prev, this.paintColour, cx, cy, { dur: 0.48 });
+          this.emitSprayBurst(cx, cy, this.paintColour, 14);
+          changed = true;
+        }
+        return changed;
+      }
+    }
+    return false;
+  }
+
+  handlePointerDown(e) {
+    // Spawn tool right-click selects/opens editing on an existing spawn.
+    if (e.button === 2 && this.tool === 'spawn') {
+      const hit = this.hitTest(e.clientX, e.clientY);
+      if (hit && this.model.spawns.has(tk(hit.gx, hit.gy))) {
+        e.preventDefault();
+        this.applyHit(hit, { kind: 'spawn', action: 'edit' });
+        return;
+      }
+    }
+    // Right/middle button or Space+left pans the viewport smoothly!
+    if (e.button === 1 || e.button === 2 || (e.button === 0 && this.spacePanning)) {
+      e.preventDefault();
+      this.canvas.setPointerCapture?.(e.pointerId);
+      this.dragState = { kind: 'pan', startX: e.clientX, startY: e.clientY, startPanX: this.panX, startPanY: this.panY };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+    if (e.button !== 0) return;
+    this.mirrorAxisX = this.activeMirrorAxis();
+    this.dragVisited.clear();
+    const hit = this.hitTest(e.clientX, e.clientY);
+    if (!hit) { this.mirrorAxisX = null; return; }
+    this.canvas.setPointerCapture?.(e.pointerId);
+    if (hit.handle && this.selectedSpawnKey) {
+      const sp = this.model.spawns.get(this.selectedSpawnKey);
+      const [sx, sy] = pk(this.selectedSpawnKey);
+      const cx = this.view.ox + (sx + 0.5) * this.view.s;
+      const cy = this.view.oy + (sy + 0.5) * this.view.s;
+      const mouseDeg = clampDeg(Math.atan2(hit.py - cy, hit.px - cx) / C.DEG + 90);
+      const curBase = clampDeg(sp?.baseAngle ?? 0);
+      const curSpread = Math.max(0, Math.min(360, sp?.angleSpread ?? 360));
+      this.pushUndo();
+      this.dragState = {
+        kind: hit.handle === 'start' ? 'rotate-start' : hit.handle === 'end' ? 'rotate-end' : 'rotate',
+        fixedAngle: hit.handle === 'start'
+          ? clampDeg(curBase + (curSpread >= 360 ? 0 : curSpread / 2))
+          : clampDeg(curBase - (curSpread >= 360 ? 0 : curSpread / 2)),
+        span: curSpread >= 360 ? 90 : curSpread,
+        prevMouseDeg: mouseDeg,
+      };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+    let dragMode = { kind: 'tile', value: 1 };
+    if (this.tool === 'build') {
+      if (hit.edge) {
+        dragMode = { kind: 'wall', value: this.model.isEdgeSet(hit.edge.ori, hit.edge.ex, hit.edge.ey) ? 0 : 1 };
+      } else {
+        dragMode = { kind: 'tile', value: this.model.hasTile(hit.gx, hit.gy) ? 0 : 1 };
+      }
+    } else if (this.tool === 'paint') {
+      if (hit.edge) dragMode = { kind: 'paint-wall' };
+      else if (this.model.hasTile(hit.gx, hit.gy)) dragMode = { kind: 'paint-floor' };
+      else { this.mirrorAxisX = null; return; }
+      this.emitSprayBurst(hit.px, hit.py, this.paintColour, 12);
+    } else {
+      dragMode = { kind: 'spawn', action: 'toggle' };
+    }
+    this.pushUndo();
+    const changed = this.applyHit(hit, dragMode);
+    if (changed) this.commitMutation();
+    else this.undoStack.pop();
+    this.dragState = this.tool === 'spawn' ? null : dragMode;
+    if (!this.dragState) this.mirrorAxisX = null;
+  }
+
+  handlePointerMove(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    if (this.dragState?.kind === 'pan') {
+      this.targetPanX = this.dragState.startPanX + (e.clientX - this.dragState.startX);
+      this.targetPanY = this.dragState.startPanY + (e.clientY - this.dragState.startY);
+      this.clampTargetPan(this.canvas.clientWidth || 560, Math.max(140, (this.canvas.clientHeight || 368) - this.dockPad), Math.max(1.05, this.targetZoom));
+      this.syncZoomPill();
+      this.scheduleFrame();
+      return;
+    }
+    if ((this.dragState?.kind === 'rotate' || this.dragState?.kind === 'rotate-start' || this.dragState?.kind === 'rotate-end') && this.selectedSpawnKey) {
+      const sp = this.model.spawns.get(this.selectedSpawnKey);
+      if (sp) {
+        const [sx, sy] = pk(this.selectedSpawnKey);
+        const cx = this.view.ox + (sx + 0.5) * this.view.s;
+        const cy = this.view.oy + (sy + 0.5) * this.view.s;
+        const ang = clampDeg(Math.atan2(py - cy, px - cx) / C.DEG + 90);
+        if (this.dragState.kind === 'rotate') {
+          sp.baseAngle = ang;
+          if ((sp.angleSpread ?? 360) >= 360) sp.angleSpread = 90;
+        } else {
+          // Signed shortest-arc delta prevents 1° ↔ 359° (180° flip) when handles overlap!
+          const delta = ((ang - this.dragState.prevMouseDeg + 540) % 360) - 180;
+          this.dragState.prevMouseDeg = ang;
+          const signedDelta = this.dragState.kind === 'rotate-end' ? delta : -delta;
+          const nextSpan = Math.max(0, Math.min(360, this.dragState.span + signedDelta));
+          this.dragState.span = nextSpan;
+          sp.angleSpread = Math.round(nextSpan);
+          sp.baseAngle = this.dragState.kind === 'rotate-end'
+            ? clampDeg(this.dragState.fixedAngle + nextSpan / 2)
+            : clampDeg(this.dragState.fixedAngle - nextSpan / 2);
+        }
+        if (this.mirror) {
+          const mx = Math.round(2 * this.activeMirrorAxis() - 1 - sx);
+          const mSp = mx !== sx ? this.model.spawns.get(tk(mx, sy)) : null;
+          if (mSp) { mSp.baseAngle = clampDeg(360 - sp.baseAngle); mSp.angleSpread = sp.angleSpread; }
+        }
+        this.syncControls(); this.scheduleFrame();
+      }
+      return;
+    }
+    const hit = this.hitTest(e.clientX, e.clientY);
+    this.hover = hit;
+    this.canvas.style.cursor = hit?.handle ? 'grab' : this.tool === 'paint' ? 'none' : this.spacePanning ? 'grab' : 'pointer';
+    if (this.dragState && hit) {
+      if (this.applyHit(hit, this.dragState)) {
+        this.commitMutation();
+        return;
+      }
+    }
+    this.scheduleFrame();
+  }
+
+  render(dt = 1 / 60) {
+    const target = this.computeTargetView();
+    if (!target) return;
+    const { cssW, cssH, shownBounds: sb } = target;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.canvas.width !== Math.round(cssW * dpr) || this.canvas.height !== Math.round(cssH * dpr)) {
+      this.canvas.width = Math.round(cssW * dpr);
+      this.canvas.height = Math.round(cssH * dpr);
+      this.canvas.style.width = `${cssW}px`;
+      this.canvas.style.height = `${cssH}px`;
+    }
+    if (!this.view.ready) {
+      this.view = { s: target.s, ox: target.ox, oy: target.oy, ready: true };
+    } else {
+      const k = 1 - Math.pow(0.001, dt);
+      this.view.s += (target.s - this.view.s) * k;
+      this.view.ox += (target.ox - this.view.ox) * k;
+      this.view.oy += (target.oy - this.view.oy) * k;
+    }
+    const s = this.view.s;
+    const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 2 : 0;
+    const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 2 : 0;
+    const ox = this.view.ox + shakeX;
+    const oy = this.view.oy + shakeY;
+
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const theme = this.getThemeColors();
+    const isDark = !!theme.dark;
+    const c = copyFor(this.getLang());
+
+    ctx.fillStyle = isDark ? '#15181f' : '#ebe8e0';
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Subtle drafting dot grid backdrop
+    ctx.fillStyle = isDark ? 'rgba(231,229,224,0.06)' : 'rgba(23,24,22,0.06)';
+    for (let x = 16; x < cssW; x += 24) {
+      for (let y = 16; y < cssH; y += 24) ctx.fillRect(x, y, 1.5, 1.5);
+    }
+
+    const floorDef = this.model.useThemeColors ? theme.ground : (this.model.defaultFloor ?? theme.ground);
+    const wallDef = this.model.useThemeColors ? theme.wall : (this.model.defaultWall ?? theme.wall);
+    const springScale = (key) => {
+      const a = this.popAnims.get(key);
+      if (!a) return 1;
+      const p = Math.min(1, a.t / a.dur);
+      const c1 = 1.7, c3 = c1 + 1;
+      return Math.max(0.05, 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2));
+    };
+
+    const axisX = this.activeMirrorAxis();
+    const axisPx = ox + axisX * s;
+    const hideClipActive = this.mirror && (this.hideMirrorHalf || this.hideHalfAnim);
+    let hideClipX = cssW;
+    if (hideClipActive) {
+      const b = this.model.getTileBounds() ?? sb;
+      const rightEdgePx = ox + (b.maxX + 1.2) * s;
+      if (this.hideHalfAnim) {
+        const p = Math.min(1, this.hideHalfAnim.t / this.hideHalfAnim.dur);
+        const eased = 1 - Math.pow(1 - p, 2.2);
+        hideClipX = this.hideHalfAnim.dir === 1
+          ? rightEdgePx - (rightEdgePx - axisPx) * eased
+          : axisPx + (cssW - axisPx) * eased;
+      } else {
+        hideClipX = axisPx;
+      }
+    }
+    ctx.save();
+    if (hideClipActive) {
+      ctx.beginPath();
+      ctx.rect(0, 0, Math.max(0, hideClipX), cssH);
+      ctx.clip();
+    }
+
+    // 1. Floor tiles & auto-expanding empty ring slots
+    for (let gx = sb.minX; gx <= sb.maxX; gx++) {
+      for (let gy = sb.minY; gy <= sb.maxY; gy++) {
+        const x0 = ox + gx * s;
+        const y0 = oy + gy * s;
+        if (this.model.hasTile(gx, gy)) {
+          const sc = springScale(`t:${gx},${gy}`);
+          const rev = this.paintReveals.get(`f:${gx},${gy}`);
+          ctx.save();
+          ctx.translate(x0 + s / 2, y0 + s / 2);
+          ctx.scale(sc, sc);
+          const targetFill = this.model.floorColors.get(tk(gx, gy)) ?? floorDef;
+          ctx.fillStyle = (rev && rev.t < rev.dur) ? rev.fromColor : targetFill;
+          const ovR = this.model.hasTile(gx + 1, gy) ? 0.9 : 0;
+          const ovB = this.model.hasTile(gx, gy + 1) ? 0.9 : 0;
+          ctx.fillRect(-s / 2, -s / 2, s + ovR, s + ovB);
+          if (rev && rev.t >= 0 && rev.t < rev.dur) {
+            const p = 1 - Math.pow(1 - rev.t / rev.dur, 3);
+            const rMax = s * 1.05 * p;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(-s / 2, -s / 2, s + 0.6, s + 0.6);
+            ctx.clip();
+            ctx.beginPath();
+            const lobes = 14;
+            for (let li = 0; li <= lobes; li++) {
+              const ang = (li / lobes) * Math.PI * 2;
+              const wobble = 1 + 0.16 * Math.sin(ang * 5 + rev.seed) + 0.08 * Math.cos(ang * 3 - rev.seed * 0.7);
+              const rx = Math.cos(ang) * rMax * wobble;
+              const ry = Math.sin(ang) * rMax * wobble;
+              if (li === 0) ctx.moveTo(rx, ry); else ctx.lineTo(rx, ry);
+            }
+            ctx.closePath();
+            ctx.fillStyle = rev.toColor;
+            ctx.fill();
+            ctx.restore();
+          }
+          ctx.strokeStyle = colourLuminance(targetFill) < 128 ? 'rgba(255,255,255,0.08)' : 'rgba(23,24,22,0.075)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(-s / 2 + 0.5, -s / 2 + 0.5, s - 1, s - 1);
+          if (this.reachableSet.size && !this.reachableSet.has(tk(gx, gy))) {
+            ctx.beginPath(); ctx.rect(-s / 2, -s / 2, s, s); ctx.clip();
+            ctx.fillStyle = isDark ? 'rgba(0,0,0,0.30)' : 'rgba(184,46,54,0.09)';
+            ctx.fillRect(-s / 2, -s / 2, s, s);
+            ctx.strokeStyle = isDark ? 'rgba(255,146,152,0.28)' : 'rgba(184,46,54,0.22)';
+            ctx.lineWidth = 1.4;
+            for (let d = -s; d < s * 1.5; d += 9) {
+              ctx.beginPath(); ctx.moveTo(-s / 2 + d, -s / 2); ctx.lineTo(-s / 2 + d - s, s / 2); ctx.stroke();
+            }
+          }
+          ctx.restore();
+        } else if (this.tool === 'build' && this.model.canAddTiles(this.mirrorTileCoords(gx, gy))) {
+          // Subtle TankTrouble-like clickable add-slot indicator
+          ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.085)' : 'rgba(23,24,22,0.11)';
+          ctx.setLineDash([3, 3]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x0 + 3, y0 + 3, s - 6, s - 6);
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    // 2. Hover tile fill — clean translucent build preview & dynamic blurred-fade delete ghost (zero + / ×!)
+    const pulse = 0.5 + 0.5 * Math.sin(this.holoTime * 7.2);
+    if (this.hover && !this.hover.handle && (!this.hover.edge || this.tool === 'spawn')) {
+      const targets = this.mirrorTileCoords(this.hover.gx, this.hover.gy);
+      for (const [tx, ty] of targets) {
+        const x0 = ox + tx * s, y0 = oy + ty * s;
+        if (this.tool === 'build') {
+          const exists = this.model.hasTile(tx, ty);
+          if (!exists && !this.model.canAddTiles(targets)) continue;
+          if (exists) {
+            ctx.save();
+            ctx.filter = `blur(${(1.2 + pulse * 1.4).toFixed(2)}px)`;
+            ctx.fillStyle = isDark ? `rgba(21,24,31,${(0.45 + pulse * 0.25).toFixed(2)})` : `rgba(235,232,224,${(0.48 + pulse * 0.24).toFixed(2)})`;
+            ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2);
+            ctx.restore();
+            ctx.save();
+            ctx.fillStyle = isDark ? `rgba(255,100,112,${(0.10 + pulse * 0.12).toFixed(2)})` : `rgba(216,36,50,${(0.08 + pulse * 0.10).toFixed(2)})`;
+            ctx.fillRect(x0 + 2, y0 + 2, s - 4, s - 4);
+            ctx.strokeStyle = isDark ? `rgba(255,112,124,${(0.42 + pulse * 0.34).toFixed(2)})` : `rgba(216,36,50,${(0.38 + pulse * 0.30).toFixed(2)})`;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 4]);
+            ctx.strokeRect(x0 + 2.5, y0 + 2.5, s - 5, s - 5);
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.globalAlpha = 0.45 + pulse * 0.16;
+            ctx.fillStyle = this.paintColourChosen ? this.paintColour : (isDark ? '#83b6b9' : '#315f62');
+            ctx.fillRect(x0 + 2, y0 + 2, s - 4, s - 4);
+            ctx.globalAlpha = 0.72;
+            ctx.strokeStyle = isDark ? '#cde9eb' : '#315f62';
+            ctx.lineWidth = 1.4;
+            ctx.strokeRect(x0 + 2.5, y0 + 2.5, s - 5, s - 5);
+            ctx.restore();
+          }
+        } else if (this.tool === 'paint' && !this.hover.edge && this.model.hasTile(tx, ty)) {
+          ctx.save(); ctx.globalAlpha = 0.42; ctx.fillStyle = this.paintColour;
+          ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2); ctx.restore();
+        }
+      }
+    }
+
+    // 4. Walls (auto perimeter + pop-in animated interior walls + organic paint wipe)
+    const wallWidth = Math.max(3, Math.round(s / 12));
+    ctx.lineWidth = wallWidth;
+    ctx.lineCap = 'square';
+    const drawSeg = (x1, y1, x2, y2, color, key = null, revKey = null) => {
+      const sc = key ? springScale(key) : 1;
+      const rev = revKey ? this.paintReveals.get(revKey) : null;
+      const drawLine = (col, ax = x1, ay = y1, bx = x2, by = y2) => {
+        ctx.strokeStyle = col;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      };
+      if (Math.abs(sc - 1) > 0.01) {
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        drawLine(color, mx + (x1 - mx) * sc, my + (y1 - my) * sc, mx + (x2 - mx) * sc, my + (y2 - my) * sc);
+      } else if (rev && rev.t < rev.dur) {
+        drawLine(rev.fromColor);
+        if (rev.t > 0) {
+          const p = 1 - Math.pow(1 - rev.t / rev.dur, 3);
+          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+          drawLine(rev.toColor, mx + (x1 - mx) * p, my + (y1 - my) * p, mx + (x2 - mx) * p, my + (y2 - my) * p);
+        }
+      } else {
+        drawLine(color);
+      }
+    };
+    for (let gx = sb.minX; gx <= sb.maxX + 1; gx++) {
+      for (let gy = sb.minY - 1; gy <= sb.maxY + 1; gy++) {
+        if (this.model.hasHWall(gx, gy)) {
+          const isInterior = this.model.canEditEdge('h', gx, gy);
+          const col = this.model.wallColors.get(`h:${gx}:${gy}`) ?? wallDef;
+          drawSeg(ox + gx * s, oy + (gy + 1) * s, ox + (gx + 1) * s, oy + (gy + 1) * s, col, isInterior ? `w:h:${gx}:${gy}` : null, `h:${gx},${gy}`);
+        }
+        if (this.model.hasVWall(gx, gy)) {
+          const isInterior = this.model.canEditEdge('v', gx, gy);
+          const col = this.model.wallColors.get(`v:${gx}:${gy}`) ?? wallDef;
+          drawSeg(ox + gx * s, oy + gy * s, ox + gx * s, oy + (gy + 1) * s, col, isInterior ? `w:v:${gx}:${gy}` : null, `v:${gx},${gy}`);
+        }
+      }
+    }
+
+    // 5. Real Tank Spawn Silhouettes + Rotation Range Wedges + Handles
+    const tankScale = s / 138;
+    let spIdx = 0;
+    for (const [key, sp] of this.model.spawns) {
+      const [gx, gy] = pk(key);
+      const cx = ox + (gx + 0.5) * s;
+      const cy = oy + (gy + 0.5) * s;
+      const pal = ROLE_FILLS[sp.role] ?? ROLE_FILLS.auto;
+      const spread = sp.angleSpread ?? 360;
+      const base = sp.baseAngle ?? 0;
+      const isSelected = this.tool === 'spawn' && key === this.selectedSpawnKey;
+      const radius = s * 0.41;
+
+      ctx.save();
+      if (spread >= 360) {
+        ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = isSelected ? pal.accent : (isDark ? 'rgba(231,229,224,0.34)' : 'rgba(23,24,22,0.24)');
+        ctx.setLineDash([4, 4]); ctx.lineWidth = isSelected ? 2 : 1.4; ctx.stroke(); ctx.setLineDash([]);
+      } else if (spread > 0) {
+        ctx.beginPath(); ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, radius, (base - spread / 2 - 90) * C.DEG, (base + spread / 2 - 90) * C.DEG);
+        ctx.closePath(); ctx.fillStyle = pal.wedge; ctx.fill();
+        ctx.strokeStyle = pal.accent; ctx.lineWidth = isSelected ? 1.8 : 1.2; ctx.stroke();
+      } else {
+        const aimRad = (base - 90) * C.DEG;
+        ctx.beginPath(); ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(aimRad) * (radius + 4), cy + Math.sin(aimRad) * (radius + 4));
+        ctx.strokeStyle = pal.accent; ctx.lineWidth = 2; ctx.stroke();
+      }
+      ctx.restore();
+
+      const popSc = springScale(`s:${gx},${gy}`);
+      drawEditorTank(ctx, cx, cy, spread >= 360 ? (this.spinAngle + spIdx * 180) % 360 : base, tankScale * popSc, sp.role, {
+        alpha: sp.role === 'auto' ? 0.90 : 1,
+        dashed: sp.role === 'auto',
+      });
+      if (isSelected) {
+        const hh = this.spawnHandlesPx(gx, gy, sp);
+        // Dual sector-edge handles (start & end) + center heading diamond!
+        const drawCircleHandle = (pt) => {
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#fff'; ctx.fill();
+          ctx.strokeStyle = pal.accent; ctx.lineWidth = 2.2; ctx.stroke();
+        };
+        drawCircleHandle(hh.start);
+        drawCircleHandle(hh.end);
+        // Center diamond rotates the entire cone while keeping spread constant
+        ctx.beginPath();
+        ctx.moveTo(hh.center.x, hh.center.y - 5.5);
+        ctx.lineTo(hh.center.x + 5.5, hh.center.y);
+        ctx.lineTo(hh.center.x, hh.center.y + 5.5);
+        ctx.lineTo(hh.center.x - 5.5, hh.center.y);
+        ctx.closePath();
+        ctx.fillStyle = pal.accent; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
+
+        // Live angle readout badge while dragging dual handles
+        if (this.dragState?.kind === 'rotate' || this.dragState?.kind === 'rotate-start' || this.dragState?.kind === 'rotate-end') {
+          const txt = spread >= 360 ? '360°' : spread === 0 ? `${clampDeg(base)}°` : `${clampDeg(base - spread / 2)}°–${clampDeg(base + spread / 2)}°`;
+          ctx.font = '600 10.5px system-ui, sans-serif';
+          const tw = ctx.measureText(txt).width + 12;
+          const by = cy - radius - 22;
+          ctx.fillStyle = isDark ? '#1a1e24' : '#fbfaf7';
+          ctx.strokeStyle = pal.accent; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.roundRect(cx - tw / 2, by, tw, 18, 999); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = isDark ? '#e7e5e0' : '#171816';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(txt, cx, by + 9.5);
+        }
+      }
+      // Subtle TankTrouble-inspired hologram scanline shimmer
+      const scanY = cy - s * 0.34 + ((this.holoTime * 42 + spIdx * 19) % (s * 0.68));
+      ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = isDark ? '#cde9eb' : '#4f9094';
+      ctx.fillRect(cx - s * 0.28, scanY, s * 0.56, 1.4); ctx.restore();
+      spIdx++;
+    }
+
+    // 6. Hologram rings
+    for (const r of this.spawnRings) {
+      const p = r.t / r.dur;
+      const cx = ox + (r.gx + 0.5) * s, cy = oy + (r.gy + 0.5) * s;
+      const rad = r.out ? s * 0.42 * (1 - p) : s * (0.20 + 0.34 * p);
+      ctx.save(); ctx.globalAlpha = (1 - p) * 0.85; ctx.strokeStyle = r.color; ctx.lineWidth = 2.4 * (1 - p * 0.5);
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(1, rad), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    }
+
+    // 7. Interactive hover guide — dynamic blurred-fade remove ghost & clean build ghost (zero + / ×!)
+    if (this.hover && !this.hover.handle) {
+      const { gx, gy, edge } = this.hover;
+      if (edge && (this.tool === 'build' || this.tool === 'paint')) {
+        const pairs = this.mirrorEdgeCoords(edge.ori, edge.ex, edge.ey);
+        for (const [ori, ex, ey] of pairs) {
+          const ok = this.tool === 'paint' ? this.model.canPaintEdge(ori, ex, ey) : this.model.canEditEdge(ori, ex, ey);
+          if (!ok) continue;
+          const x1 = ox + ex * s;
+          const y1 = oy + (ori === 'h' ? (ey + 1) * s : ey * s);
+          const x2 = ori === 'h' ? x1 + s : x1;
+          const y2 = ori === 'h' ? y1 : y1 + s;
+          const isBreak = this.tool === 'build' && this.model.isEdgeSet(ori, ex, ey);
+          ctx.save();
+          if (this.tool === 'paint') {
+            ctx.strokeStyle = this.paintColour;
+            ctx.lineWidth = wallWidth + 4; ctx.lineCap = 'round'; ctx.globalAlpha = 0.85;
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          } else if (isBreak) {
+            ctx.filter = `blur(${(1.4 + pulse * 1.8).toFixed(2)}px)`;
+            ctx.strokeStyle = isDark ? '#15181f' : '#ebe8e0';
+            ctx.lineWidth = wallWidth + 6; ctx.lineCap = 'round';
+            ctx.globalAlpha = 0.45 + pulse * 0.32;
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+            ctx.filter = 'none';
+            ctx.strokeStyle = isDark ? '#ff6470' : '#d82432';
+            ctx.lineWidth = wallWidth + 2; ctx.lineCap = 'round';
+            ctx.globalAlpha = 0.25 + pulse * 0.30;
+            ctx.setLineDash([5, 5]);
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          } else {
+            ctx.strokeStyle = this.paintColourChosen ? this.paintColour : (isDark ? '#83b6b9' : '#315f62');
+            ctx.lineWidth = wallWidth + 2; ctx.lineCap = 'round';
+            ctx.globalAlpha = 0.56 + pulse * 0.22;
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          }
+          ctx.restore();
+        }
+      } else if (this.tool === 'spawn' && this.model.hasTile(gx, gy) && !this.model.spawns.has(tk(gx, gy))) {
+        const pairs = this.mirrorTileCoords(gx, gy).filter(([tx, ty]) => this.model.hasTile(tx, ty));
+        pairs.forEach(([tx, ty], i) => {
+          const r = i === 0 ? this.spawnRole : (this.spawnRole === 'red' ? 'black' : this.spawnRole === 'black' ? 'red' : 'auto');
+          drawEditorTank(ctx, ox + (tx + 0.5) * s, oy + (ty + 0.5) * s, this.spinAngle, tankScale, r, { alpha: 0.45, dashed: true });
+        });
+      }
+    }
+
+    // 8. Crumble slabs, bouncing wall shards, gravel & spray-can mist/splatter
+    for (const p of this.particles) {
+      let prog = Math.min(1, p.t / p.dur);
+      let alpha = Math.max(0, 1 - prog * prog);
+      let zScale = 1;
+      if (p.lands) {
+        zScale = Math.max(0.7, 1 + (p.z ?? 0) * 0.42);
+        alpha = p.landed ? Math.max(0, 1 - p.rest / p.maxRest) : 1;
+      } else if (p.z !== undefined) {
+        zScale = Math.max(0.08, 1 + p.z * 0.35);
+      }
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(zScale, zScale);
+      ctx.globalAlpha = alpha;
+      if (p.kind === 'dust') {
+        ctx.fillStyle = isDark ? 'rgba(205,212,222,0.5)' : 'rgba(130,124,116,0.42)';
+        ctx.beginPath(); ctx.arc(0, 0, p.size * (1 + prog * 1.4), 0, Math.PI * 2); ctx.fill();
+      } else if (p.kind === 'wall-shard') {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-p.w / 2 - p.slant * p.h, -p.h / 2);
+        ctx.lineTo(p.w / 2 + p.slant * p.h, -p.h / 2);
+        ctx.lineTo(p.w / 2 - p.slant * p.h, p.h / 2);
+        ctx.lineTo(-p.w / 2 + p.slant * p.h, p.h / 2);
+        ctx.closePath(); ctx.fill();
+      } else if (p.kind === 'slab') {
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.moveTo(0, 0);
+        ctx.arc(0, 0, p.r0, -p.aSpan / 2, p.aSpan / 2);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 1.2; ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      }
+      ctx.restore();
+    }
+    for (const m of this.sprayMist) {
+      const p = m.t / m.dur;
+      ctx.save();
+      if (m.kind === 'mist') {
+        ctx.globalAlpha = (1 - p) * 0.24;
+        ctx.fillStyle = m.color;
+        ctx.beginPath(); ctx.arc(m.x, m.y, m.size * (0.6 + p * 1.3), 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.globalAlpha = (1 - p * p) * 0.85;
+        ctx.fillStyle = m.color;
+        ctx.beginPath(); ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    // Live spray-nozzle ring cursor in Paint mode
+    if (this.tool === 'paint' && this.hover) {
+      ctx.save();
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.75)' : 'rgba(23,24,22,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(this.hover.px, this.hover.py, 10, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = this.paintColour;
+      ctx.beginPath(); ctx.arc(this.hover.px, this.hover.py, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore(); // End optional hide-right-half clip
+
+    // 9. Right-to-left dissolve dust particles + Animated Symmetry Axis & Right-Half Curtain
+    for (const d of this.dissolveParticles) {
+      const p = d.t / d.dur;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, (1 - p * p) * 0.85);
+      ctx.fillStyle = d.color;
+      ctx.fillRect(d.x - d.size * 0.5, d.y - d.size * 0.5, d.size, d.size);
+      ctx.restore();
+    }
+    if (this.mirror) {
+      const accent = isDark ? '#83b6b9' : '#315f62';
+      const animP = this.mirrorAnim ? Math.min(1, this.mirrorAnim.t / this.mirrorAnim.dur) : 1;
+      const lineP = Math.min(1, animP / 0.46);
+      const lineEase = 1 - Math.pow(1 - lineP, 2.5);
+      const tintP = Math.max(0, Math.min(1, (animP - 0.28) / 0.72));
+      const tintEase = 1 - Math.pow(1 - tintP, 2.6);
+      const axisTop = 10;
+      const axisBottom = Math.max(46, cssH - 12);
+      const axisMidY = (axisTop + axisBottom) / 2;
+
+      if (hideClipActive) {
+        const curtainLeft = Math.max(axisPx, hideClipX);
+        if (curtainLeft < cssW) {
+          ctx.save();
+          ctx.fillStyle = isDark ? 'rgba(19, 22, 28, 0.86)' : 'rgba(235, 232, 224, 0.86)';
+          ctx.fillRect(curtainLeft, 0, cssW - curtainLeft, cssH);
+          ctx.strokeStyle = isDark ? 'rgba(131,182,185,0.14)' : 'rgba(49,95,98,0.11)';
+          ctx.lineWidth = 1;
+          for (let d = -cssH; d < cssW + cssH; d += 14) {
+            ctx.beginPath(); ctx.moveTo(curtainLeft + d, 0); ctx.lineTo(curtainLeft + d - cssH, cssH); ctx.stroke();
+          }
+          const midX = curtainLeft + (cssW - curtainLeft) / 2;
+          if (this.hideMirrorHalf && cssW - curtainLeft > 110) {
+            const text = c.mirrorHiddenPill;
+            ctx.font = '600 11.5px system-ui, sans-serif';
+            const tw = ctx.measureText(text).width + 20;
+            ctx.fillStyle = isDark ? '#21262e' : '#faf9f5';
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.roundRect(midX - tw / 2, cssH / 2 - 14, tw, 28, 999); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = accent;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(text, midX, cssH / 2 + 0.5);
+          }
+          ctx.restore();
+        }
+      } else {
+        // Left-to-right gradient tint sweeping out across the mirrored right half!
+        const rightW = Math.max(0, cssW - axisPx);
+        const sweepW = rightW * tintEase;
+        if (sweepW > 2) {
+          const grad = ctx.createLinearGradient(axisPx, 0, axisPx + sweepW, 0);
+          const colA = isDark ? 'rgba(131,182,185,0.11)' : 'rgba(49,95,98,0.09)';
+          const colB = isDark ? 'rgba(131,182,185,0.02)' : 'rgba(49,95,98,0.015)';
+          const colEnd = 'rgba(0,0,0,0)';
+          grad.addColorStop(0, colA);
+          grad.addColorStop(Math.min(0.85, tintEase), colB);
+          grad.addColorStop(1, colEnd);
+          ctx.fillStyle = grad;
+          ctx.fillRect(axisPx, 0, sweepW, cssH);
+        }
+      }
+
+      // Axis line grows simultaneously from TOP edge & BOTTOM edge inward to the center!
+      const reach = (axisMidY - axisTop) * lineEase;
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.moveTo(axisPx, axisTop);
+      ctx.lineTo(axisPx, axisTop + reach);
+      ctx.moveTo(axisPx, axisBottom);
+      ctx.lineTo(axisPx, axisBottom - reach);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const drawDiamond = (cx, cy) => {
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 5); ctx.lineTo(cx + 5, cy); ctx.lineTo(cx, cy + 5); ctx.lineTo(cx - 5, cy);
+        ctx.closePath(); ctx.fill();
+      };
+      drawDiamond(axisPx, axisTop);
+      drawDiamond(axisPx, axisBottom);
+
+      if (lineP > 0.72) {
+        ctx.globalAlpha = Math.min(1, (lineP - 0.72) / 0.28);
+        ctx.font = '600 10.5px system-ui, sans-serif';
+        const label = c.axisLabel;
+        const lw = ctx.measureText(label).width + 14;
+        ctx.fillStyle = isDark ? '#1a1e24' : '#fbfaf7';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect(axisPx - lw / 2, 17, lw, 19, 999); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, axisPx, 27);
+      }
+      ctx.restore();
+    }
+  }
+}
+
+/** Compact inline modal ("小窗") opened from the TAS seed bar's "编辑" button. */
+export function openMiniMapEditor({
+  map, library, getLang = () => 'zh', getThemeColors, onApply,
+} = {}) {
+  const c = copyFor(getLang());
+  const dialog = document.createElement('dialog');
+  dialog.className = 'tas-dialog kme-mini-dialog';
+  dialog.innerHTML = `
+    <div class="tas-help-heading kme-mini-head">
+      <div><h2>${c.miniTitle}</h2><p class="kme-mini-sub">${c.miniSub}</p></div>
+      <form method="dialog"><button type="submit" aria-label="${c.close}">×</button></form>
+    </div>
+    <div class="kme-mini-body" data-mini-host></div>
+    <div class="kme-mini-footer">
+      <label class="kme-save-check"><input type="checkbox" data-mini-save checked><span>${c.saveToLib}</span></label>
+      <div class="kme-mini-actions">
+        <button type="button" data-mini-cancel>${c.cancel}</button>
+        <button type="button" class="kme-apply-btn" data-mini-apply data-dirty="0">${c.applyClean}</button>
+      </div>
+    </div>`;
+  document.body.append(dialog);
+
+  const applyBtn = dialog.querySelector('[data-mini-apply]');
+  const updateApplyState = (dirty, ok = true) => {
+    applyBtn.dataset.dirty = dirty ? '1' : '0';
+    applyBtn.disabled = !ok;
+    applyBtn.textContent = dirty ? c.applyDirty : c.applyClean;
+  };
+  const editor = new MazeEditorSurface(dialog.querySelector('[data-mini-host]'), {
+    getLang, getThemeColors, compact: true,
+    onChange: (draft, { dirty }) => updateApplyState(dirty, analyseCustomMap(draft).ok),
+  });
+  editor.loadMap(map, { resetDirty: true });
+
+  dialog.addEventListener('close', () => { editor.destroy(); dialog.remove(); }, { once: true });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.querySelector('[data-mini-cancel]').addEventListener('click', () => dialog.close());
+  applyBtn.addEventListener('click', async () => {
+    const nextMap = editor.getMap();
+    if (!analyseCustomMap(nextMap).ok) return;
+    if (!nextMap.name) nextMap.name = `${c.untitled} ${nextMap.width}×${nextMap.height}`;
+    const stored = (dialog.querySelector('[data-mini-save]')?.checked && library)
+      ? library.saveMap(nextMap, { upsertById: false }) : nextMap;
+    editor.markClean();
+    await onApply?.(stored);
+    dialog.close();
+  });
+  dialog.showModal();
+  requestAnimationFrame(() => editor.scheduleFrame());
+  return dialog;
+}
+
+/** Full standalone "地图" workspace tab mounted into `#maps-workspace`. */
+export function mountMapsWorkspace(container, {
+  library, getLang = () => 'zh',
+  getThemeColors = () => ({ ground: '#efede8', wall: '#3f4550', page: '#f3f1eb', dark: false }),
+  onApplyToTas = null,
+} = {}) {
+  if (!container || !library) return null;
+  let activeSubTab = 'library';
+  let filterGroup = '';
+  let search = '';
+  let showArchived = false;
+  let editingId = null;
+  let statusText = '';
+  let statusError = false;
+  let editor = null;
+  let eventsBound = false;
+
+  const setStatus = (msg, error = false) => {
+    statusText = msg; statusError = error;
+    const el = container.querySelector('[data-mw-status]');
+    if (el) { el.textContent = msg; el.classList.toggle('error', error); }
+  };
+
+  function buildShell() {
+    const c = copyFor(getLang());
+    editor?.destroy();
+    container.innerHTML = `
+      <div class="mw-layout">
+        <aside class="mw-sidebar">
+          <div class="mw-subtabs" role="tablist">
+            <button type="button" role="tab" data-mw-tab="library" aria-selected="${activeSubTab === 'library'}">${c.tabLibrary}</button>
+            <button type="button" role="tab" data-mw-tab="random" aria-selected="${activeSubTab === 'random'}">${c.tabRandom}</button>
+          </div>
+          <div class="mw-pane" data-mw-pane="library" ${activeSubTab === 'library' ? '' : 'hidden'}>
+            <div class="mw-lib-controls">
+              <div class="mw-lib-actions">
+                <button type="button" class="mw-primary-btn" data-mw-act="new">${c.newMap}</button>
+                <button type="button" data-mw-act="import">${c.importJson}</button>
+                <button type="button" data-mw-act="export">${c.exportJson}</button>
+                <input type="file" accept="application/json,.json" data-mw-file hidden>
+              </div>
+              <div class="mw-lib-filters">
+                <input type="search" data-mw-search value="${escapeHtml(search)}" placeholder="${c.searchPlaceholder}">
+                <div class="mw-group-picker-host" data-mw-group-host></div>
+                <label class="mw-check"><input type="checkbox" data-mw-archived ${showArchived ? 'checked' : ''}><span>${c.showArchived}</span></label>
+              </div>
+            </div>
+            <div class="mw-list" data-mw-list role="list"></div>
+          </div>
+          <div class="mw-pane mw-random-pane" data-mw-pane="random" ${activeSubTab === 'random' ? '' : 'hidden'}></div>
+          <p class="tas-note mw-status" data-mw-status></p>
+        </aside>
+        <section class="mw-main">
+          <div class="mw-editor-head">
+            <div class="mw-meta-fields">
+              <label>${c.nameLabel}<input type="text" data-mw-name maxlength="80" placeholder="${c.untitled}"></label>
+              <label>${c.groupLabel}<input type="text" data-mw-group-input maxlength="40" placeholder="${c.groupPlaceholder}"></label>
+            </div>
+            <div class="mw-editor-actions">
+              <button type="button" data-mw-act="save-copy">${c.saveAsNew}</button>
+              <button type="button" data-mw-act="save" class="mw-save-btn" data-dirty="0">${c.saveClean}</button>
+              <button type="button" class="kme-apply-btn mw-use-tas-btn" data-mw-act="apply-tas" data-dirty="1">${c.applyToTas}</button>
+            </div>
+          </div>
+          <div data-mw-editor-host></div>
+        </section>
+      </div>`;
+
+    const saveBtn = container.querySelector('[data-mw-act="save"]');
+    const useTasBtn = container.querySelector('[data-mw-act="apply-tas"]');
+    editor = new MazeEditorSurface(container.querySelector('[data-mw-editor-host]'), {
+      getLang, getThemeColors,
+      onChange: (draft, { dirty }) => {
+        const curC = copyFor(getLang());
+        const ok = analyseCustomMap(draft).ok;
+        if (saveBtn) {
+          saveBtn.dataset.dirty = dirty ? '1' : '0';
+          saveBtn.disabled = !ok;
+          saveBtn.textContent = dirty ? curC.saveBtn : curC.saveClean;
+        }
+        if (useTasBtn) useTasBtn.disabled = !ok;
+      },
+    });
+    const seed = library.maps[0] ?? createBlankMap({
+      width: 6, height: 4, name: c.untitled,
+      defaultFloor: getThemeColors().ground, defaultWall: getThemeColors().wall,
+    });
+    editingId = library.maps[0]?.id ?? null;
+    loadIntoEditor(seed);
+    renderLibraryList();
+    renderRandomPane();
+    if (!eventsBound) { eventsBound = true; bindWorkspaceEvents(); }
+  }
+
+  function loadIntoEditor(map) {
+    if (!editor || !map) return;
+    editingId = library.getById(map.id)?.id ?? null;
+    const nameIn = container.querySelector('[data-mw-name]');
+    const groupIn = container.querySelector('[data-mw-group-input]');
+    if (nameIn) nameIn.value = map.name ?? '';
+    if (groupIn) groupIn.value = map.group ?? '';
+    editor.loadMap(map, { resetDirty: true });
+  }
+
+  function renderLibraryList() {
+    const c = copyFor(getLang());
+    const groupHost = container.querySelector('[data-mw-group-host]');
+    if (groupHost) {
+      const groups = library.groups();
+      const opts = [
+        { value: '', label: c.allGroups },
+        ...groups.map((g) => ({ value: g, label: g })),
+      ];
+      const sig = `${getLang()}|${opts.map((o) => `${o.value}=${o.label}`).join('|')}`;
+      if (groupHost.dataset.sig !== sig) {
+        groupHost.dataset.sig = sig;
+        groupHost.innerHTML = pickerMarkup({
+          id: 'mw-group-filter',
+          label: '',
+          compact: true,
+          value: filterGroup,
+          options: opts,
+        });
+        mountPickers(groupHost);
+      } else {
+        const sel = groupHost.querySelector('#mw-group-filter');
+        if (sel && sel.value !== filterGroup) sel.value = filterGroup;
+        syncPickers(groupHost);
+      }
+    }
+    const listHost = container.querySelector('[data-mw-list]');
+    if (!listHost) return;
+    const filtered = library.list({ includeArchived: showArchived, group: filterGroup, search });
+    const grouped = groupIdenticalMaps(filtered, { includeArchived: showArchived });
+    const probs = computePoolProbabilities(library.maps, library.randomConfig);
+    const theme = getThemeColors();
+    if (!grouped.length) { listHost.innerHTML = `<div class="mw-empty">${c.emptyLib}</div>`; return; }
+
+    listHost.innerHTML = grouped.map((g) => {
+      const m = g.representative;
+      const pct = m.archived ? 0 : (probs.get(g.hash) ?? 0);
+      const isEditing = g.ids.includes(editingId);
+      const name = m.name || c.untitled;
+      return `<article class="mw-card${isEditing ? ' is-active' : ''}${m.archived ? ' is-archived' : ''}" data-mw-card="${m.id}" data-mw-ids="${g.ids.join(',')}">
+        <canvas class="mw-thumb" width="76" height="50" data-thumb-id="${m.id}"></canvas>
+        <div class="mw-card-info">
+          <div class="mw-card-title-row">
+            <strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong>
+            ${g.count > 1 ? `<span class="mw-count-badge">${c.copyCount(g.count)}</span>` : ''}
+            ${m.group ? `<span class="mw-group-tag">${escapeHtml(m.group)}</span>` : ''}
+          </div>
+          <div class="mw-card-meta">
+            <span>${m.width}×${m.height}</span>
+            <label class="mw-weight-field">${c.weightLabel}<input type="number" min="0.1" max="100" step="0.5" value="${m.weight}" data-mw-weight="${m.id}"></label>
+            <span class="mw-prob">${m.archived ? c.showArchived : c.poolChance(pct)}</span>
+          </div>
+          <div class="mw-card-actions">
+            <button type="button" class="mw-card-apply" data-mw-row="apply-tas" data-id="${m.id}">${c.applyShort}</button>
+            <button type="button" data-mw-row="edit" data-id="${m.id}">${c.edit}</button>
+            <button type="button" data-mw-row="clone" data-id="${m.id}">${c.clone}</button>
+            ${g.count > 1 ? `<button type="button" data-mw-row="minus" data-id="${g.ids[g.ids.length - 1]}">${c.reduceCopy}</button>` : ''}
+            <button type="button" data-mw-row="archive" data-ids="${g.ids.join(',')}" data-archived="${m.archived ? '1' : '0'}">${m.archived ? c.unarchive : c.archive}</button>
+            <button type="button" class="mw-del-btn" data-mw-row="delete" data-ids="${g.ids.join(',')}">${c.remove}</button>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+    for (const canvas of listHost.querySelectorAll('canvas[data-thumb-id]')) {
+      const m = library.getById(canvas.dataset.thumbId);
+      if (m) renderMapThumbnail(canvas, m, theme.ground, theme.wall);
+    }
+  }
+
+  function renderRandomPane() {
+    const c = copyFor(getLang());
+    const host = container.querySelector('[data-mw-pane="random"]');
+    if (!host) return;
+    const rc = library.randomConfig;
+    const probs = computePoolProbabilities(library.maps, rc);
+    const randPct = rc.includeInPool ? (probs.get('__random__') ?? 0) : 0;
+    const chips = (arr, kind) => arr.map((hex, i) =>
+      `<span class="mw-color-chip"><i style="background:${hex}"></i><code>${hex.toUpperCase()}</code><button type="button" data-rc-rm="${kind}:${i}" aria-label="Remove">×</button></span>`
+    ).join('');
+    host.innerHTML = `
+      <div class="mw-rc-card">
+        <h3>${c.randomTitle}</h3>
+        <label class="mw-rc-switch"><span>${c.includeInPool}</span><input type="checkbox" data-rc-field="includeInPool" ${rc.includeInPool ? 'checked' : ''}></label>
+        <div class="mw-rc-row">
+          <label>${c.randomWeight}<input type="number" min="0.1" max="100" step="0.5" data-rc-field="weight" value="${rc.weight}"></label>
+          <span class="mw-prob">${c.poolChance(randPct)}</span>
+        </div>
+        <label class="mw-rc-switch"><span>${c.useThemeColors}</span><input type="checkbox" data-rc-field="useThemeColors" ${rc.useThemeColors ? 'checked' : ''}></label>
+        <div class="mw-rc-colors">
+          <span class="mw-rc-label">${c.floorPool}</span>
+          <div class="mw-chip-list">${chips(rc.floorColors, 'floor')}</div>
+          <div class="mw-rc-add"><input type="color" data-rc-pick="floor" value="${rc.floorColors[0] ?? '#efede8'}"><button type="button" data-rc-add="floor">${c.addColor}</button></div>
+        </div>
+        <div class="mw-rc-colors">
+          <span class="mw-rc-label">${c.wallPool}</span>
+          <div class="mw-chip-list">${chips(rc.wallColors, 'wall')}</div>
+          <div class="mw-rc-add"><input type="color" data-rc-pick="wall" value="${rc.wallColors[0] ?? '#3f4550'}"><button type="button" data-rc-add="wall">${c.addColor}</button></div>
+        </div>
+        <div class="mw-rc-presets">
+          ${MAP_COLOR_PRESETS.slice(0, 8).map((p) =>
+            `<button type="button" class="kme-preset-chip" data-rc-preset="${p.id}"><i style="background:${p.ground};border-color:${p.wall}"></i><span>${escapeHtml(c.zh ? p.zh : p.en)}</span></button>`
+          ).join('')}
+        </div>
+        <div class="mw-rc-grid">
+          <label>${c.minW}<input type="number" min="3" max="12" data-rc-con="minW" value="${Math.min(12, rc.constraints.minW)}"></label>
+          <label>${c.maxW}<input type="number" min="3" max="12" data-rc-con="maxW" value="${Math.min(12, rc.constraints.maxW)}"></label>
+          <label>${c.minH}<input type="number" min="3" max="10" data-rc-con="minH" value="${rc.constraints.minH}"></label>
+          <label>${c.maxH}<input type="number" min="3" max="10" data-rc-con="maxH" value="${rc.constraints.maxH}"></label>
+        </div>
+        <label class="mw-rc-slider"><span>${c.wallDensity} <b>${rc.constraints.wallDensity}%</b></span><input type="range" min="10" max="90" data-rc-con="wallDensity" value="${rc.constraints.wallDensity}"></label>
+        <label class="mw-rc-slider"><span>${c.minSpawnDist} <b>${rc.constraints.minSpawnDist}</b></span><input type="range" min="0" max="16" data-rc-con="minSpawnDist" value="${rc.constraints.minSpawnDist}"></label>
+        <label class="mw-rc-slider"><span>${c.deadEndPrune} <b>${rc.constraints.removeDeadEnds}%</b></span><input type="range" min="0" max="100" data-rc-con="removeDeadEnds" value="${rc.constraints.removeDeadEnds}"></label>
+        <label class="mw-rc-switch"><span>${c.symmetric}</span><input type="checkbox" data-rc-con="symmetric" ${rc.constraints.symmetric ? 'checked' : ''}></label>
+      </div>`;
+  }
+
+  function bindWorkspaceEvents() {
+    container.addEventListener('click', (event) => {
+      const c = copyFor(getLang());
+      const tab = event.target.closest?.('[data-mw-tab]')?.dataset.mwTab;
+      if (tab) {
+        activeSubTab = tab;
+        for (const b of container.querySelectorAll('[data-mw-tab]')) b.setAttribute('aria-selected', String(b.dataset.mwTab === tab));
+        for (const p of container.querySelectorAll('[data-mw-pane]')) p.hidden = p.dataset.mwPane !== tab;
+        return;
+      }
+      const act = event.target.closest?.('[data-mw-act]')?.dataset.mwAct;
+      if (act === 'new') {
+        const theme = getThemeColors();
+        loadIntoEditor(createBlankMap({ width: 6, height: 4, name: c.untitled, defaultFloor: theme.ground, defaultWall: theme.wall }));
+        return;
+      }
+      if (act === 'save' || act === 'save-copy' || act === 'apply-tas') {
+        const draft = editor.getMap();
+        if (!analyseCustomMap(draft).ok) return;
+        draft.name = container.querySelector('[data-mw-name]').value.trim() || c.untitled;
+        draft.group = container.querySelector('[data-mw-group-input]').value.trim();
+        const upsert = (act === 'save' || act === 'apply-tas') && !!editingId;
+        if (upsert) draft.id = editingId;
+        const saved = library.saveMap(draft, { upsertById: upsert });
+        editingId = saved.id;
+        editor.markClean();
+        renderLibraryList();
+        setStatus(c.mapSaved(saved.name));
+        if (act === 'apply-tas') onApplyToTas?.(saved);
+        return;
+      }
+      if (act === 'export') {
+        const blob = new Blob([library.exportJson()], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = 'killfield-maps.json'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+      if (act === 'import') { container.querySelector('[data-mw-file]')?.click(); return; }
+      const rowAct = event.target.closest?.('[data-mw-row]');
+      if (rowAct) {
+        const kind = rowAct.dataset.mwRow;
+        if (kind === 'apply-tas') { const m = library.getById(rowAct.dataset.id); if (m) onApplyToTas?.(m); }
+        else if (kind === 'edit') { const m = library.getById(rowAct.dataset.id); if (m) loadIntoEditor(m); }
+        else if (kind === 'clone') { library.cloneMap(rowAct.dataset.id); renderLibraryList(); }
+        else if (kind === 'minus') { library.removeOneById(rowAct.dataset.id); renderLibraryList(); }
+        else if (kind === 'archive') {
+          library.setArchivedGroup((rowAct.dataset.ids ?? '').split(',').filter(Boolean), rowAct.dataset.archived !== '1');
+          renderLibraryList();
+        } else if (kind === 'delete') {
+          const ids = (rowAct.dataset.ids ?? '').split(',').filter(Boolean);
+          library.deleteGroup(ids);
+          if (ids.includes(editingId)) editingId = null;
+          renderLibraryList();
+          setStatus(c.mapDeleted);
+        }
+        return;
+      }
+      const rcAdd = event.target.closest?.('[data-rc-add]')?.dataset.rcAdd;
+      if (rcAdd) {
+        const val = sanitizeColour(container.querySelector(`[data-rc-pick="${rcAdd}"]`)?.value);
+        if (val) {
+          const key = rcAdd === 'floor' ? 'floorColors' : 'wallColors';
+          library.setRandomConfig({ [key]: [...new Set([...library.randomConfig[key], val])], useThemeColors: false });
+          renderRandomPane();
+        }
+        return;
+      }
+      const rcRm = event.target.closest?.('[data-rc-rm]')?.dataset.rcRm;
+      if (rcRm) {
+        const [kind, idxStr] = rcRm.split(':');
+        const key = kind === 'floor' ? 'floorColors' : 'wallColors';
+        const next = library.randomConfig[key].filter((_, i) => i !== Number(idxStr));
+        if (next.length) { library.setRandomConfig({ [key]: next }); renderRandomPane(); }
+        return;
+      }
+      const rcPreset = event.target.closest?.('[data-rc-preset]')?.dataset.rcPreset;
+      if (rcPreset) {
+        const p = MAP_COLOR_PRESETS.find((x) => x.id === rcPreset);
+        if (p) { library.setRandomConfig({ floorColors: [p.ground], wallColors: [p.wall], useThemeColors: false }); renderRandomPane(); }
+      }
+    });
+
+    container.addEventListener('change', (event) => {
+      const c = copyFor(getLang());
+      if (event.target.matches('[data-mw-file]')) {
+        const file = event.target.files?.[0]; event.target.value = '';
+        if (!file) return;
+        file.text().then((txt) => {
+          const added = library.importJson(txt);
+          renderLibraryList(); renderRandomPane(); setStatus(c.importedCount(added.length));
+        }).catch(() => setStatus(c.importError, true));
+        return;
+      }
+      if (event.target.matches('[data-mw-group], #mw-group-filter')) { filterGroup = event.target.value; renderLibraryList(); return; }
+      if (event.target.matches('[data-mw-archived]')) { showArchived = event.target.checked; renderLibraryList(); return; }
+      if (event.target.matches('[data-mw-weight]')) {
+        library.setWeight(event.target.dataset.mwWeight, Number(event.target.value));
+        renderLibraryList(); renderRandomPane(); return;
+      }
+      if (event.target.matches('[data-rc-field]')) {
+        const f = event.target.dataset.rcField;
+        library.setRandomConfig({ [f]: event.target.type === 'checkbox' ? event.target.checked : Number(event.target.value) });
+        renderLibraryList(); renderRandomPane(); return;
+      }
+      if (event.target.matches('[data-rc-con]')) {
+        const f = event.target.dataset.rcCon;
+        library.setRandomConfig({ constraints: { [f]: event.target.type === 'checkbox' ? event.target.checked : Number(event.target.value) } });
+        renderRandomPane();
+      }
+    });
+
+    container.addEventListener('input', (event) => {
+      if (event.target.matches('[data-mw-search]')) { search = event.target.value; renderLibraryList(); return; }
+      if (event.target.matches('[data-rc-con][type="range"]')) {
+        const b = event.target.closest('label')?.querySelector('b');
+        if (b) b.textContent = `${event.target.value}${event.target.dataset.rcCon === 'minSpawnDist' ? '' : '%'}`;
+      }
+    });
+  }
+
+  buildShell();
+  const unsub = library.subscribe(() => {
+    renderLibraryList();
+    if (activeSubTab === 'random') renderRandomPane();
+  });
+  return {
+    show() { renderLibraryList(); renderRandomPane(); requestAnimationFrame(() => editor?.scheduleFrame()); },
+    refreshTheme() { renderLibraryList(); editor?.scheduleFrame(); },
+    setLanguage() { buildShell(); setStatus(statusText, statusError); },
+    destroy() { unsub(); editor?.destroy(); },
+  };
+}

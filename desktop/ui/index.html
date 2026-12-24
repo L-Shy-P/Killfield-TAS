@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Killfield TAS</title>
+<style>
+  :root {
+    --paper: #f3f1eb;
+    --surface: #fbfaf7;
+    --ink: #171816;
+    --muted: #77766f;
+    --line: rgba(23, 24, 22, 0.13);
+    --accent: #315f62;
+    --red: #b82e36;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #131519;
+      --surface: #1a1d22;
+      --ink: #e7e5e0;
+      --muted: #98978f;
+      --line: rgba(231, 229, 224, 0.13);
+      --accent: #83b6b9;
+      --red: #e25860;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--paper);
+    color: var(--ink);
+    font: 13.5px/1.6 "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .box {
+    width: min(400px, calc(100vw - 40px));
+    padding: 24px 26px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .spinner {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid var(--line);
+    border-top-color: var(--ink);
+    animation: spin 0.75s linear infinite;
+    flex: none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .err {
+    display: none;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--red) 40%, var(--line));
+    color: var(--red);
+    font: 12px/1.5 Consolas, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="head">
+      <div class="spinner" id="spinner"></div>
+      <h1>Killfield TAS</h1>
+    </div>
+    <p id="status">正在连接本地引擎…</p>
+    <div class="err" id="err"></div>
+  </div>
+  <script>
+    (function () {
+      const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+      const statusEl = document.getElementById("status");
+      const spinnerEl = document.getElementById("spinner");
+      const errEl = document.getElementById("err");
+      const t0 = Date.now();
+
+      function showError(msg) {
+        spinnerEl.style.display = "none";
+        statusEl.textContent = "本地服务启动失败";
+        errEl.style.display = "block";
+        errEl.textContent = String(msg || "Unknown error");
+      }
+
+      async function poll() {
+        if (!invoke) return;
+        try {
+          const state = await invoke("get_boot_state");
+          if (state && state.status === "ready" && state.url) {
+            window.location.replace(state.url);
+            return;
+          }
+          if (state && state.status === "error") {
+            showError(state.error);
+            return;
+          }
+          const sec = ((Date.now() - t0) / 1000).toFixed(1);
+          statusEl.textContent = "正在连接本地引擎（" + sec + " s）…";
+        } catch (err) {
+          showError(err && err.message ? err.message : err);
+          return;
+        }
+        setTimeout(poll, 120);
+      }
+
+      poll();
+    })();
+  </script>
+</body>
+</html>

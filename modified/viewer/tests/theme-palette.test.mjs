@@ -1,9 +1,11 @@
-/** Palette: categories, validation, per-mode overrides and canvas mapping. */
+/** Palette: categories, validation, system auto-follow, independent map/tank/bullet overrides. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS, PALETTE_PRESETS,
-  sanitizeColour, sanitizePalette, sanitizeAll, resolveColour,
+  ENTITY_DEFAULTS, MAP_COLOR_PRESETS, TANKTROUBLE_MAZE_COLOURS,
+  sanitizeColour, sanitizePalette, sanitizeAll, sanitizePaletteState,
+  resolveColour, resolveThemeMode, normalizeThemePref,
   cssOverrides, canvasPalette, isCustomised, palettePresetsFor, matchesPreset,
 } from '../src/theme-palette.js';
 
@@ -15,31 +17,57 @@ test('every palette item is filed under a real category', () => {
     assert.ok(groupIds.has(item.group), `${item.id} belongs to a known category`);
     assert.ok(!seen.has(item.id), `${item.id} is declared once`);
     seen.add(item.id);
-    // Each entry must land somewhere: a CSS variable, the canvas theme, or a tank.
     assert.ok(item.css || item.theme || item.tank, `${item.id} has a target`);
   }
-  // Every category actually holds something, so the dialog never shows an empty section.
   for (const group of PALETTE_GROUPS) {
     assert.ok(PALETTE_ITEMS.some((item) => item.group === group.id), `${group.id} is not empty`);
   }
 });
 
-test('every mode ships a valid colour for every item', () => {
+test('dark mode switches UI & map by default while keeping tanks and bullets unchanged', () => {
   for (const mode of PALETTE_MODES) {
     for (const item of PALETTE_ITEMS) {
       const value = PALETTE_DEFAULTS[mode][item.id];
       assert.equal(sanitizeColour(value), value, `${mode}/${item.id} is a plain hex colour`);
     }
   }
-  // The dark themes must actually differ from light, or the toggle does nothing.
-  assert.notEqual(PALETTE_DEFAULTS['full-dark'].paper, PALETTE_DEFAULTS.light.paper);
-  assert.notEqual(PALETTE_DEFAULTS['page-dark'].surface, PALETTE_DEFAULTS.light.surface);
-  // "页面深色" keeps the arena light; that is the whole point of the mode.
-  for (const id of ['arenaPage', 'arenaGround', 'arenaWall', 'bullet', 'outline', 'tankRedBody', 'tankBlackBody']) {
-    assert.equal(PALETTE_DEFAULTS['page-dark'][id], PALETTE_DEFAULTS.light[id], `page-dark keeps ${id} light`);
+  // UI and map follow light ↔ dark by default.
+  assert.notEqual(PALETTE_DEFAULTS.dark.paper, PALETTE_DEFAULTS.light.paper);
+  assert.notEqual(PALETTE_DEFAULTS.dark.surface, PALETTE_DEFAULTS.light.surface);
+  assert.notEqual(PALETTE_DEFAULTS.dark.arenaPage, PALETTE_DEFAULTS.light.arenaPage);
+  assert.notEqual(PALETTE_DEFAULTS.dark.arenaGround, PALETTE_DEFAULTS.light.arenaGround);
+  assert.notEqual(PALETTE_DEFAULTS.dark.arenaWall, PALETTE_DEFAULTS.light.arenaWall);
+  // Tanks & bullets MUST stay unchanged on light ↔ dark switch.
+  for (const id of Object.keys(ENTITY_DEFAULTS)) {
+    assert.equal(PALETTE_DEFAULTS.dark[id], PALETTE_DEFAULTS.light[id], `${id} stays identical in dark mode`);
   }
-  // "全屏深色" lightens the black tank so it stays visible on a dark floor.
-  assert.notEqual(PALETTE_DEFAULTS['full-dark'].tankBlackBody, PALETTE_DEFAULTS.light.tankBlackBody);
+  assert.equal(normalizeThemePref(undefined), 'system');
+  assert.equal(resolveThemeMode('system', true), 'dark');
+  assert.equal(resolveThemeMode('system', false), 'light');
+  assert.equal(normalizeThemePref('page-dark'), 'dark');
+  assert.equal(normalizeThemePref('full-dark'), 'dark');
+});
+
+test('v2 state keeps map, tanks, and bullets independent of UI mode', () => {
+  const st = sanitizePaletteState({
+    mapFollowsTheme: false,
+    ui: { dark: { paper: '#101216' } },
+    map: { fixed: { arenaGround: '#223344', arenaWall: '#ddeeff' }, light: {}, dark: {} },
+    entities: { tankRedBody: '#cc2233', bullet: '#ffaa00' },
+  });
+  // Map stays fixed across light/dark when mapFollowsTheme is false.
+  assert.equal(resolveColour('light', 'arenaGround', st), '#223344');
+  assert.equal(resolveColour('dark', 'arenaGround', st), '#223344');
+  // Entities are always identical across light/dark.
+  assert.equal(resolveColour('light', 'tankRedBody', st), '#cc2233');
+  assert.equal(resolveColour('dark', 'tankRedBody', st), '#cc2233');
+  assert.equal(resolveColour('light', 'bullet', st), '#ffaa00');
+  assert.equal(resolveColour('dark', 'bullet', st), '#ffaa00');
+  // UI stays scoped per mode.
+  assert.equal(resolveColour('dark', 'paper', st), '#101216');
+  assert.equal(resolveColour('light', 'paper', st), PALETTE_DEFAULTS.light.paper);
+  assert.ok(MAP_COLOR_PRESETS.length >= 10);
+  assert.equal(TANKTROUBLE_MAZE_COLOURS.length, 20);
 });
 
 test('colours are validated and normalised', () => {
@@ -57,38 +85,35 @@ test('stored palettes drop unknown items and bad colours', () => {
   assert.deepEqual(clean, { ink: '#aabbcc' });
   assert.deepEqual(sanitizeAll(null), {});
   assert.deepEqual(sanitizeAll({ 'not-a-mode': { ink: '#000000' } }), {});
-  const all = sanitizeAll({ light: { ink: '#000000' }, 'full-dark': { paper: '#111111' } });
-  assert.deepEqual(Object.keys(all).sort(), ['full-dark', 'light']);
+  const all = sanitizeAll({ light: { ink: '#000000' }, dark: { paper: '#111111' } });
+  assert.deepEqual(Object.keys(all).sort(), ['dark', 'light']);
 });
 
 test('only changed entries become inline overrides', () => {
   const custom = { light: { ink: '#000000' } };
   const vars = cssOverrides('light', custom);
-  // The stylesheet keeps its own alpha borders because they are never overridden.
   assert.deepEqual(vars, { '--ink': '#000000' });
   assert.equal('--line' in vars, false);
-  // Another mode contributes nothing.
-  assert.deepEqual(cssOverrides('full-dark', custom), {});
-  // The canvas palette is always complete, falling back to the shipped colours.
+  assert.deepEqual(cssOverrides('dark', custom), {});
   const canvas = canvasPalette('light', custom);
   assert.equal(canvas.theme.ground, PALETTE_DEFAULTS.light.arenaGround);
   assert.equal(canvas.tanks.black.base, PALETTE_DEFAULTS.light.tankBlackBody);
 });
 
 test('canvas overrides reach the arena and both tanks', () => {
-  const custom = { 'full-dark': { arenaGround: '#000001', tankBlackBody: '#abcdef', tankRedTurret: '#123456' } };
-  const { theme, tanks } = canvasPalette('full-dark', custom);
+  const custom = { dark: { arenaGround: '#000001', tankBlackBody: '#abcdef', tankRedTurret: '#123456' } };
+  const { theme, tanks } = canvasPalette('dark', custom);
   assert.equal(theme.ground, '#000001');
-  assert.equal(theme.wall, PALETTE_DEFAULTS['full-dark'].arenaWall, 'untouched entries keep the default');
+  assert.equal(theme.wall, PALETTE_DEFAULTS.dark.arenaWall);
   assert.equal(tanks.black.base, '#abcdef');
   assert.equal(tanks.red.turret, '#123456');
-  assert.equal(tanks.red.base, PALETTE_DEFAULTS['full-dark'].tankRedBody);
+  assert.equal(tanks.red.base, PALETTE_DEFAULTS.dark.tankRedBody);
 });
 
 test('resolve and isCustomised agree per mode', () => {
-  const custom = { 'page-dark': { accent: '#ff0000' } };
-  assert.equal(resolveColour('page-dark', 'accent', custom), '#ff0000');
-  assert.equal(isCustomised('page-dark', 'accent', custom), true);
+  const custom = { dark: { accent: '#ff0000' } };
+  assert.equal(resolveColour('dark', 'accent', custom), '#ff0000');
+  assert.equal(isCustomised('dark', 'accent', custom), true);
   assert.equal(resolveColour('light', 'accent', custom), PALETTE_DEFAULTS.light.accent);
   assert.equal(isCustomised('light', 'accent', custom), false);
   assert.equal(resolveColour('light', 'unknown-item', custom), null);
@@ -113,4 +138,32 @@ test('every theme mode ships valid presets and matchesPreset identifies active o
     assert.equal(matchesPreset(mode, second, custom), true, 'applying a preset matches it');
     assert.equal(matchesPreset(mode, first, custom), false, 'and no longer matches default');
   }
+});
+
+test('legacy v1 full-dark migration and early v2 heal never turn bullets white or black tanks grey', () => {
+  const fromV1 = sanitizePaletteState({
+    'full-dark': {
+      paper: '#131519',
+      arenaGround: '#1b1e25',
+      bullet: '#f2f1ed',
+      outline: '#c8cdd6',
+      tankBlackBody: '#5f6672',
+      tankBlackTurret: '#9aa2ae',
+    },
+  });
+  assert.equal(resolveColour('light', 'bullet', fromV1), ENTITY_DEFAULTS.bullet);
+  assert.equal(resolveColour('dark', 'bullet', fromV1), ENTITY_DEFAULTS.bullet);
+  assert.equal(resolveColour('light', 'tankBlackBody', fromV1), ENTITY_DEFAULTS.tankBlackBody);
+  assert.equal(resolveColour('light', 'tankBlackTurret', fromV1), ENTITY_DEFAULTS.tankBlackTurret);
+  assert.equal(resolveColour('light', 'outline', fromV1), ENTITY_DEFAULTS.outline);
+
+  const healedV2 = sanitizePaletteState({
+    mapFollowsTheme: true,
+    ui: {},
+    map: { light: {}, dark: {}, fixed: {} },
+    entities: { bullet: '#f2f1ed', tankBlackTurret: '#9aa2ae', tankRedBody: '#22aa55' },
+  });
+  assert.equal(resolveColour('light', 'bullet', healedV2), ENTITY_DEFAULTS.bullet);
+  assert.equal(resolveColour('light', 'tankBlackTurret', healedV2), ENTITY_DEFAULTS.tankBlackTurret);
+  assert.equal(resolveColour('light', 'tankRedBody', healedV2), '#22aa55');
 });
