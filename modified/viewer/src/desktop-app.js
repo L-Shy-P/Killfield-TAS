@@ -106,7 +106,10 @@ export function createDesktopAppController({
     button.dataset.hasUpdate = hasUpdate ? "1" : "0";
     button.dataset.desktop = info.desktop ? "1" : "0";
     const verLabel = `v${info.version}`;
-    button.innerHTML = `<span class="desktop-app-dot" aria-hidden="true"></span><span>${hasUpdate ? (zh ? "发现更新" : "Update") : verLabel}</span>`;
+    const btnLabel = hasUpdate
+      ? (zh ? `更新 v${lastCheck.remoteVersion}` : `Update v${lastCheck.remoteVersion}`)
+      : verLabel;
+    button.innerHTML = `<span class="desktop-app-dot" aria-hidden="true"></span><span>${escapeHtml(btnLabel)}</span>`;
     button.dataset.tipHead = info.desktop
       ? (zh ? `Killfield 桌面端 · ${verLabel}` : `Killfield Desktop · ${verLabel}`)
       : (zh ? `本地服务与更新 · ${verLabel}` : `Local App & Updates · ${verLabel}`);

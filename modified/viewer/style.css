@@ -8377,7 +8377,12 @@ body:not(.tas-mode) {
 .desktop-app-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  width: 104px;
+  min-width: 104px;
+  flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .desktop-app-btn[hidden] {

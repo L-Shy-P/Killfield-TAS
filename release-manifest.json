@@ -3,11 +3,15 @@
   "schema": 1,
   "version": "0.2.2",
   "minShellVersion": "0.2.0",
-  "releasedAt": "2026-12-24T07:08:55Z",
+  "releasedAt": "2026-12-24T08:40:36Z",
   "changelog": [
     {
       "type": "ux",
       "text": "更新弹窗复刻模型库柔和青色按钮与分类标签，精简标题与版本说明，来源按规范大小写完整列出"
+    },
+    {
+      "type": "ux",
+      "text": "顶栏版本号检测到新版本后固定宽度显示「更新 vX.Y.Z」，避免挤压其他按钮，点击进入常规更新页"
     },
     {
       "type": "ux",
@@ -171,7 +175,7 @@
     },
     "index.html": {
       "size": 26868,
-      "sha256": "c4743a8fd2a100fcff6d6a094a2bc6d1d5634824c10a42ff2220362ba84a801c"
+      "sha256": "0e09f893a78c6b27be95dbb1e8f2f623b9f548da1181b3f3cfa3efb3e7eb308b"
     },
     "kf_engine.wasm": {
       "size": 284868,
@@ -198,8 +202,8 @@
       "sha256": "0897e46c5fabfeb02894e5c3b0ba18199be4d383c06c812f63c2df26342fb2d4"
     },
     "src/desktop-app.js": {
-      "size": 44398,
-      "sha256": "13a4ef2762cb856e03814219a6502da7e80c10054c8fbbb00676f3a4fdd935f1"
+      "size": 44503,
+      "sha256": "2e2bcbf0a18ae78c9a5e8aef5f8ad8477dd1347b48a22cd2245362ab1a1b5d75"
     },
     "src/duel-common.js": {
       "size": 9946,
@@ -350,8 +354,8 @@
       "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
     },
     "style.css": {
-      "size": 337385,
-      "sha256": "b45b668b2f94c38ccbec37b3e8a0f7ee1317862f87639b22be8fb1c661a57944"
+      "size": 337485,
+      "sha256": "317bb5fc27dfab2faa471e5173644319e13a9cf8c90dfbae65090d814aaf3ab7"
     },
     "theme.css": {
       "size": 65849,
@@ -359,7 +363,7 @@
     },
     "viewer.js": {
       "size": 400359,
-      "sha256": "cd58aa37f7fe565e4ec8b95c076e7eb655f23f0a5e84645cff121e5143196355"
+      "sha256": "25fe3632f0ecf8e9face135c38cb710da34d57435af958885a12634b31497ecf"
     }
   }
 }

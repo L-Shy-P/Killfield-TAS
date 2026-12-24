@@ -29,7 +29,7 @@ import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-2026122
 import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261215a";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
-import { createDesktopAppController } from "./src/desktop-app.js?v=desktop-exp-20261224b";
+import { createDesktopAppController } from "./src/desktop-app.js?v=desktop-exp-20261224c";
 import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
 import {
   PLAY_PACE_OPTIONS, PLAY_PACE_STORAGE_KEY, PLAY_FAST_SETTLE_STORAGE_KEY,
