@@ -1,6 +1,6 @@
 // Prism 2 (折光 2), a stateful game controller for schema 24.
-import { argBest, PrismModel, PublicDuelWorld, PublicDuelController } from "./duel-common.js?v=t05-perf2-20261128";
-export { PrismModel, NativePredictor } from "./duel-common.js?v=t05-perf2-20261128";
+import { argBest, PrismModel, PublicDuelWorld, PublicDuelController } from "./duel-common.js?v=tas-release-20261225a";
+export { PrismModel, NativePredictor } from "./duel-common.js?v=tas-release-20261225a";
 
 const SEARCH_RANGE = 1.65;
 

@@ -8,7 +8,7 @@ import { HybridPolicy as PrismHybridPolicy } from '../src/prism-hybrid.js';
 import { HybridPolicy as OriginalHybridPolicy } from '../src/vendor/fable-hybrid.js';
 import { R21Controller, R21Instance, r21ActionToMask, r21MaskToAction } from '../src/r21.js';
 import { StatefulControllers } from '../src/stateful-controllers.js';
-import { TasProject, mapSeed } from '../src/tas-project.js';
+import { TasProject, ACTION_CACHE_VERSION, mapSeed } from '../src/tas-project.js';
 import { TAS_OVERRIDE_BIT } from '../src/tas.js';
 import { DraftRepository } from '../src/tas-drafts.js';
 import { ProjectLibrary } from '../src/tas-project-library.js';
@@ -25,7 +25,7 @@ const t05Weights = new Uint8Array(t05WeightsBuf.buffer, t05WeightsBuf.byteOffset
 const engineModule = await WebAssembly.compile(engineBytes);
 const T05_SEARCH = { settle: true, safety: true, shadow: false, safetyHorizon: 12, settleMs: 6 };
 
-async function makeT05Harness(config, identity) {
+async function makeT05Harness(config, identity, extraOptions = {}) {
   const engine = (await WebAssembly.instantiate(engineModule, {})).exports;
   let game = null;
   let cfg = config;
@@ -99,7 +99,7 @@ async function makeT05Harness(config, identity) {
       return flags;
     },
   };
-  const project = new TasProject(adapter, config, identity, { checkpointInterval: 10, maxCheckpoints: 16 });
+  const project = new TasProject(adapter, config, identity, { checkpointInterval: 10, maxCheckpoints: 16, ...extraOptions });
   return {
     project,
     readBuf: () => Array.from(readBuf()),
@@ -165,7 +165,7 @@ test('actionCache accelerates T0.5 reload with bit-exact state, invalidates on m
     src.project.endTransaction();
     const saved = src.project.exportProject();
     const cache = src.project.exportActionCache();
-    assert.ok(cache && cache.version === 2 && cache.maps[0].frames === 45);
+    assert.ok(cache && cache.version === ACTION_CACHE_VERSION && cache.maps[0].frames === 45);
     assert.ok(Array.isArray(cache.maps[0].sync) && cache.maps[0].sync.length > 0, 'records T0.5 settle-plan origin frame in sync metadata');
     const refBuf = src.readBuf();
 
@@ -193,14 +193,53 @@ test('actionCache accelerates T0.5 reload with bit-exact state, invalidates on m
     assert.equal(dstTampered.stats().liveDecides, 45, 'input mutation invalidates cached actions and runs full replay');
 
     // 4. Corrupt actionCache never throws and falls back cleanly.
-    const corrupt = { version: 2, maps: [{ key: cache.maps[0].key, frames: 45, data: '!!!not-base64!!!' }] };
+    const corrupt = { version: ACTION_CACHE_VERSION, maps: [{ key: cache.maps[0].key, frames: 45, data: '!!!not-base64!!!' }] };
     dstTampered.resetStats();
     await dstTampered.project.importProjectAsync(saved, { actionCache: corrupt });
     assert.deepEqual(dstTampered.readBuf(), refBuf, 'corrupt actionCache falls back cleanly to exact replay');
+
+    // 5. Legacy version-2 actionCache (which could carry custom-map actions under a plain seed key) is rejected on cold load.
+    const dstLegacy = await makeT05Harness(config, identity);
+    try {
+      const legacyV2 = { ...cache, version: 2 };
+      await dstLegacy.project.importProjectAsync(saved, { actionCache: legacyV2 });
+      assert.equal(dstLegacy.project.actionCacheHitCount, 0);
+      assert.equal(dstLegacy.stats().liveDecides, 45, 'legacy v2 actionCache is ignored and cleanly recomputed');
+    } finally {
+      dstLegacy.close();
+    }
   } finally {
     src.close();
     dst.close();
     dstTampered.close();
+  }
+});
+
+test('customMapSaltAt isolates actionCache and mapCacheKey from plain seeded maps', async () => {
+  const config = { seed: 3708652973, mapSeeds: [], controllers: ['manual', 't05'] };
+  const identity = { engine: 'eng-v1', hybrid: 'hyb-v1', t05: 't05-v1' };
+  let activeSalt = 'custom-maze-hash-deadbeef';
+  const custom = await makeT05Harness(config, identity, { customMapSaltAt: (idx) => (idx === 0 ? activeSalt : null) });
+  const seeded = await makeT05Harness(config, identity);
+  try {
+    for (let f = 0; f < 10; f++) custom.project.step([1, 0]);
+    const saved = custom.project.exportProject();
+    const customCache = custom.project.exportActionCache();
+    const customMapKey = custom.project.mapCacheKey(0);
+    assert.equal(customCache.version, ACTION_CACHE_VERSION);
+
+    // Changing/clearing the custom map salt immediately changes mapCacheKey (no stale intent reuse).
+    activeSalt = null;
+    assert.notEqual(custom.project.mapCacheKey(0), customMapKey, 'clearing custom map changes mapCacheKey');
+
+    // Reloading on a plain seeded map without the custom map must NOT hit the custom-map actionCache.
+    seeded.resetStats();
+    await seeded.project.importProjectAsync(saved, { actionCache: customCache });
+    assert.equal(seeded.project.actionCacheHitCount, 0, 'custom-map cache must not match plain seeded map');
+    assert.equal(seeded.stats().liveDecides, 10, 'plain seeded reload runs real AI instead of stale custom actions');
+  } finally {
+    custom.close();
+    seeded.close();
   }
 });
 
@@ -267,7 +306,7 @@ test('incremental undo/redo, live actionPreview reuse, and rollback safety on T0
 
 test('DraftRepository and ProjectLibrary persist actionCache while keeping list() metadata clean', async () => {
   const sampleProject = { format: 'killfield-tas', version: 4, maps: [{ inputs: [[1, 0]] }] };
-  const sampleCache = { version: 2, maps: [{ key: 'abcd', frames: 1, data: 'AQE=' }] };
+  const sampleCache = { version: ACTION_CACHE_VERSION, maps: [{ key: 'abcd', frames: 1, data: 'AQE=' }] };
 
   // DraftRepository browser fallback
   const data = new Map();

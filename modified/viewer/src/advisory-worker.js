@@ -2,7 +2,7 @@
  *  Keeps the main UI thread at 60 FPS while running continuous round observation
  *  and neural-net + WDL evaluation off-thread on a separate CPU core.
  */
-import { R21Instance, r21ActionToMask } from './r21.js?v=tas-release-20261224b';
+import { R21Instance, r21ActionToMask } from './r21.js?v=tas-release-20261225a';
 
 const models = new Map(); // source -> { module, weights, search, matrix, label }
 const modelLoads = new Map(); // source -> Promise
@@ -77,7 +77,35 @@ function evaluateCurrent(inst, ctx, source) {
   return entry;
 }
 
-const yieldTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Zero-delay MessageChannel yielder (avoids Chromium's 4ms nested setTimeout(0) clamp).
+let _yieldChannel = null;
+const _yieldQueue = [];
+function yieldTurn() {
+  if (typeof MessageChannel !== 'function') {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (!_yieldChannel) {
+    _yieldChannel = new MessageChannel();
+    _yieldChannel.port1.onmessage = () => {
+      const fn = _yieldQueue.shift();
+      if (fn) fn();
+    };
+  }
+  return new Promise((resolve) => {
+    _yieldQueue.push(resolve);
+    _yieldChannel.port2.postMessage(0);
+  });
+}
+
+function maxInIterable(iter, pred = null) {
+  let max = -1;
+  for (const v of iter) {
+    if ((!pred || pred(v)) && v > max) max = v;
+  }
+  return max;
+}
+
+const SLICE_MS = 10;
 
 async function runScan(job) {
   const { jobId, mapId, mapKey, seat, source, seed, round, mazeW, mazeH, walls, cursor, visibleStart, visibleEnd, frames, need } = job;
@@ -99,13 +127,15 @@ async function runScan(job) {
   // Phase 1: Immediate cursor frame response (~30 ms) via fast observeOnly catch-up!
   if (Number.isInteger(cursor) && cursor >= 0 && cursor < totalFrames && needSet.has(cursor)) {
     inst.newRound(makeCtx(meta, frames[0], seat));
+    let sliceStart = performance.now();
     for (let f = 1; f <= cursor; f++) {
       const prevAct = frames[f - 1].executedAction;
       inst.applied(prevAct >= 0 ? prevAct : 8);
       inst.observe(makeCtx(meta, frames[f], seat));
-      if (f % 256 === 0) {
+      if ((f & 63) === 0 && performance.now() - sliceStart >= SLICE_MS) {
         await yieldTurn();
         if (jobId !== currentJobId) return;
+        sliceStart = performance.now();
       }
     }
     const entry = evaluateCurrent(inst, makeCtx(meta, frames[cursor], seat), source);
@@ -123,10 +153,11 @@ async function runScan(job) {
   // Phase 2: Prioritize visible rows if any need frames fall inside the viewport!
   const visStart = Math.max(0, visibleStart ?? 0);
   const visEnd = Math.min(totalFrames, visibleEnd ?? 0);
-  const hasVisible = [...needSet].some((f) => f >= visStart && f < visEnd);
-  if (hasVisible && visStart > 0) {
-    const lastVis = Math.max(...[...needSet].filter((f) => f >= visStart && f < visEnd));
+  const lastVis = visStart > 0 ? maxInIterable(needSet, (f) => f >= visStart && f < visEnd) : -1;
+  if (lastVis >= 0) {
     inst.newRound(makeCtx(meta, frames[0], seat));
+    let sliceStart = performance.now();
+    let visBatch = [];
     for (let f = 0; f <= lastVis; f++) {
       if (jobId !== currentJobId) return;
       const ctx = makeCtx(meta, frames[f], seat);
@@ -138,10 +169,21 @@ async function runScan(job) {
       if (f >= visStart && needSet.has(f)) {
         const entry = evaluateCurrent(inst, ctx, source);
         needSet.delete(f);
-        postItems([{ frame: f, entry }]);
+        visBatch.push({ frame: f, entry });
+        if (visBatch.length >= 4 || performance.now() - sliceStart >= SLICE_MS) {
+          postItems(visBatch);
+          visBatch = [];
+          await yieldTurn();
+          if (jobId !== currentJobId) return;
+          sliceStart = performance.now();
+        }
+      } else if ((f & 63) === 0 && performance.now() - sliceStart >= SLICE_MS) {
         await yieldTurn();
+        if (jobId !== currentJobId) return;
+        sliceStart = performance.now();
       }
     }
+    if (visBatch.length) postItems(visBatch);
     if (jobId !== currentJobId) return;
   }
 
@@ -151,9 +193,10 @@ async function runScan(job) {
   }
 
   // Phase 3: Full continuous sequential pass over remaining frames of the map!
-  const lastNeeded = Math.max(...needSet);
+  const lastNeeded = maxInIterable(needSet);
   inst.newRound(makeCtx(meta, frames[0], seat));
   let batch = [];
+  let sliceStart = performance.now();
   for (let f = 0; f <= lastNeeded; f++) {
     if (jobId !== currentJobId) return;
     const ctx = makeCtx(meta, frames[f], seat);
@@ -166,11 +209,17 @@ async function runScan(job) {
       const entry = evaluateCurrent(inst, ctx, source);
       needSet.delete(f);
       batch.push({ frame: f, entry });
-      if (batch.length >= 12 || !needSet.size) {
+      if (batch.length >= 12 || !needSet.size || performance.now() - sliceStart >= SLICE_MS) {
         postItems(batch);
         batch = [];
+        await yieldTurn();
+        if (jobId !== currentJobId) return;
+        sliceStart = performance.now();
       }
+    } else if ((f & 63) === 0 && performance.now() - sliceStart >= SLICE_MS) {
       await yieldTurn();
+      if (jobId !== currentJobId) return;
+      sliceStart = performance.now();
     }
   }
   if (batch.length) postItems(batch);

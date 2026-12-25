@@ -1,14 +1,20 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
-import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261205';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261224b';
-import { mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261216a';
-import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261216a';
+import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261225a';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
+import { ACTION_CACHE_VERSION, mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261225a';
+import {
+  describeExportLegacyWarnings,
+  formatCompatibilityCauseLabel,
+  countEmbeddedCustomMaps,
+  analyzeAndSalvageProject,
+} from './tas-compat.js?v=tas-release-20261225a';
+import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261225a';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=record-20261126';
 import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
 } from './tas-scoring.js?v=tas-release-20261216a';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261224b';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261225a';
 import {
   TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isPhysicalCode, isReservedNumpadCode,
 } from './tas-keymap.js?v=tas-release-20261215a';
@@ -217,6 +223,7 @@ function saveAssistPrefs(assist) {
 }
 
 const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+const CLOSE_X_SVG = `<svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>`;
 export const TIMELINE_ROW_HEIGHT = 27;
 
 // Rendering budget only. Scrolling is independent of the simulation cursor.
@@ -630,7 +637,7 @@ export class TasUI {
             <button id="tas-import" type="button" class="tas-project-head-btn" data-tip-head="${zh ? '导入工程文件' : 'Import project file'}" data-tip-body="${zh ? '导入 TAS 工程或原版录像 JSON，也支持直接拖入窗口' : 'Import TAS project or replay JSON (or drag & drop)'}">${zh ? '导入' : 'Import'}</button>
             <button id="tas-paste-import" type="button" class="tas-project-head-btn" data-tip-head="${zh ? '粘贴导入工程' : 'Paste & import'}" data-tip-body="${zh ? '直接读取剪贴板中的工程文件或 JSON 内容（窗口内支持 Ctrl+V）' : 'Import a copied project file or JSON from clipboard (or Ctrl+V)'}">${zh ? '粘贴' : 'Paste'}</button>
             <button id="tas-new" type="button" class="tas-project-new-btn" aria-label="${w.fresh}">+ ${zh ? '新建工程' : 'New'}</button>
-            <form method="dialog"><button type="submit" aria-label="${zh ? '关闭工程管理' : 'Close project manager'}" autofocus>×</button></form>
+            <form method="dialog"><button type="submit" aria-label="${zh ? '关闭工程管理' : 'Close project manager'}" autofocus>${CLOSE_X_SVG}</button></form>
           </div>
         </div>
         <section id="tas-project-meta" class="tas-project-current-card" aria-label="${zh ? '当前工程' : 'Current project'}">
@@ -712,6 +719,10 @@ export class TasUI {
             <span class="tas-export-scope-dot" aria-hidden="true"></span>
             <span id="tas-export-note" class="tas-export-scope-text"></span>
           </div>
+          <div id="tas-export-compat-warn" class="tas-export-compat-warn" hidden role="note">
+            <span class="tas-export-compat-badge">${zh ? '版本兼容提醒' : 'Compatibility'}</span>
+            <span id="tas-export-compat-text" class="tas-export-compat-text"></span>
+          </div>
           <div class="tas-export-footer-row">
             <label class="tas-video-audio" id="tas-export-slots-wrap"><input id="tas-export-slots" type="checkbox"${exportIncludeSlots ? ' checked' : ''}> ${zh ? '附带快存槽位（仅全部地图时生效）' : 'Include save slots (all maps only)'}</label>
             <button id="tas-export-start" type="button" class="tas-dialog-confirm">${zh ? '下载工程' : 'Download .json'}</button>
@@ -783,7 +794,7 @@ export class TasUI {
             <label class="tas-switch tas-switch-master" data-tip-head="${zh ? '操作辅助总开关' : 'Toggle operation assist'}" data-tip-keys="Shift+I" data-tip-body="${zh ? '关闭后隐藏操作面板、时间轴与地图上的辅助提示，保留已算缓存' : 'Hide all assist readouts while keeping computed cache'}"><input id="tas-assist-render" type="checkbox" aria-label="${zh ? '操作辅助总开关' : 'Toggle operation assist'}"${this.assist.render ? ' checked' : ''}><span class="tas-switch-track" aria-hidden="true"></span></label>
             <span id="tas-assist-progress" class="tas-assist-progress"></span>
           </div>
-          <form method="dialog"><button type="submit" aria-label="${zh ? '关闭操作辅助' : 'Close operation assist'}" autofocus>×</button></form>
+          <form method="dialog"><button type="submit" aria-label="${zh ? '关闭操作辅助' : 'Close operation assist'}" autofocus>${CLOSE_X_SVG}</button></form>
         </div>
         <section class="tas-assist-form">
           <div class="tas-assist-switches">
@@ -858,7 +869,7 @@ export class TasUI {
       <dialog id="tas-new-dialog" class="tas-dialog tas-new-dialog" aria-labelledby="tas-new-title">
         <div class="tas-help-heading">
           <h2 id="tas-new-title">${w.fresh}</h2>
-          <form method="dialog"><button type="submit" aria-label="${w.cancel}">×</button></form>
+          <form method="dialog"><button type="submit" aria-label="${w.cancel}">${CLOSE_X_SVG}</button></form>
         </div>
         <p id="tas-new-note"></p>
         <form id="tas-new-form" class="tas-new-form">
@@ -991,7 +1002,7 @@ export class TasUI {
             <button id="tas-trim-after" class="tas-trim-btn" type="button" hidden aria-keyshortcuts="Control+Delete Control+Backspace" data-tip-head="${zh ? '删除此帧及之后' : 'Delete this frame and after'}" data-tip-keys="Ctrl+Del" data-tip-keys-alt="Backspace" data-tip-body="${zh ? '把当前帧及之后的已录帧一起转为灰色残影参考（可沿用自动步进重录），按 [[Shift+Enter]] 采纳原操作，[[Ctrl+Z]] 随时撤销' : 'Turn this frame and everything after it into grey ghost rows; press [[Shift+Enter]] to re-adopt or [[Ctrl+Z]] to undo'}">${zh ? '删除' : 'Delete'}</button>
             <div id="tas-ghost-controls" class="tas-ghost-controls" hidden>
               <button id="tas-ghost-restore" class="tas-ghost-btn" type="button" data-tip-head="${zh ? '恢复剩余灰色残影帧' : 'Restore remaining ghost frames'}" data-tip-body="${zh ? '将下方灰色残影重新恢复为正式已录帧（支持 [[Ctrl+Z]] 撤销）' : 'Restore the greyed ghost trail back into recorded frames'}">${zh ? '恢复残影' : 'Restore'}</button>
-              <button id="tas-ghost-clear" class="tas-ghost-clear" type="button" aria-label="${zh ? '清除灰色残影' : 'Clear ghost frames'}" data-tip-head="${zh ? '清除灰色残影' : 'Clear ghost trail'}" data-tip-body="${zh ? '隐藏下方灰色参考行，不影响已录帧' : 'Dismiss the grey reference rows without affecting recorded frames'}">×</button>
+              <button id="tas-ghost-clear" class="tas-ghost-clear" type="button" aria-label="${zh ? '清除灰色残影' : 'Clear ghost frames'}" data-tip-head="${zh ? '清除灰色残影' : 'Clear ghost trail'}" data-tip-body="${zh ? '隐藏下方灰色参考行，不影响已录帧' : 'Dismiss the grey reference rows without affecting recorded frames'}">${CLOSE_X_SVG}</button>
             </div>
           </div>
           <button id="tas-quick-advance" class="tas-quick-advance" type="button" data-mode="idle" data-tip-head="${zh ? '空操作进入下一帧' : 'Idle next frame'}" data-tip-keys="> / 小键盘 *" data-tip-body="${zh ? '本帧不做任何操作写入空帧并前进；本局结束后点击进入下一局' : 'Advance one idle frame; click to enter next round once settled'}">${zh ? '空操作下一帧 →' : 'Idle next →'}</button>
@@ -1017,6 +1028,18 @@ export class TasUI {
               <span id="tas-length" class="tas-round-max">0</span>
             </div>
             ${pickerMarkup({ id: 'tas-speed', label: w.speed, compact: true, value: this.speed, options: speedOptions })}
+          </div>
+          <div class="tas-transport-tools">
+            <div class="tas-frame-edit-group tas-button-group" role="group" aria-label="${zh ? '单帧插入与删除' : 'Single-frame edit'}">
+              <button id="tas-insert-frame" type="button" data-tip-head="${zh ? '插入空帧' : 'Insert blank frame'}" data-tip-keys="Insert" data-tip-body="${zh ? '在当前帧前插入 1 帧空操作，后续已录帧自动顺延（支持 Ctrl+Z 撤销）' : 'Insert one blank frame before cursor, shifting later frames forward (Ctrl+Z to undo)'}">${zh ? '+ 插空帧' : '+ Insert'}</button>
+              <button id="tas-remove-frame" type="button" data-tip-head="${zh ? '删除单帧' : 'Delete single frame'}" data-tip-body="${zh ? '仅删除当前这一帧，后续已录帧自动前移 1 帧（区别于截断后续；支持 Ctrl+Z 撤销）' : 'Remove only the current frame and pull later frames back by 1 (Ctrl+Z to undo)'}">${zh ? '− 删单帧' : '− Del 1f'}</button>
+            </div>
+            <div id="tas-quick-slots" class="tas-quick-slots" role="group" aria-label="${zh ? '快存槽位' : 'Quick-save slots'}">
+              <span class="tas-quick-slots-label">${zh ? '快存' : 'Slots'}</span>
+              ${['s1', 's2', 's3', 's4'].map((slotId, i) =>
+                `<button type="button" class="tas-slot-pill" data-quick-slot="${slotId}" data-filled="0" data-tip-head="${zh ? `快存槽 S${i + 1}` : `Quick slot S${i + 1}`}" data-tip-body="${zh ? '空槽点击立即存盘；已有存档时点击读档，Shift+点击或右键覆盖存盘' : 'Click to save when empty or load when filled; Shift+click or right-click to overwrite'}">S${i + 1}</button>`
+              ).join('')}
+            </div>
           </div>
         </div>
       </div>
@@ -1046,12 +1069,20 @@ export class TasUI {
             ${timelineColumns}
             <tbody id="tas-rows"></tbody>
           </table>
+          <div id="tas-empty-quickstart" class="tas-empty-quickstart" hidden>
+            <div class="tas-qs-head">${zh ? '3 步快速开始录制 TAS' : '3 steps to start recording TAS'}</div>
+            <ol class="tas-qs-steps">
+              <li><b>${zh ? '输入首帧' : 'Record frame'}</b><span>${zh ? '按方向键 / 小键盘 1–9 选走位、+ 开火，松开自动步进；或点右上方「空操作下一帧」。' : 'Press arrows / Numpad 1–9 to steer (+ to fire), release to advance, or click Idle next.'}</span></li>
+              <li><b>${zh ? '开启辅助' : 'Use AI assist'}</b><span>${zh ? '打开上方「评价 / 操作辅助」查看评分，按 Tab 一键采纳推荐操作。' : 'Open Eval / Assist above to inspect ratings and press Tab to adopt AI advice.'}</span></li>
+              <li><b>${zh ? '微调与导出' : 'Refine & export'}</b><span>${zh ? '滚轮切帧、Ctrl+Z 撤销、右键行可插删单帧；顶部「TAS 工程」保存或渲染 WebM 视频。' : 'Scroll to scrub, Ctrl+Z to undo, right-click any row to insert/delete frames, or export video.'}</span></li>
+            </ol>
+          </div>
         </div>
       </div>
       <div id="tas-model-error" class="tas-model-error" aria-hidden="true" inert>
         <div class="tas-model-error-clip"><div class="tas-model-error-content">
           <span id="tas-model-error-text" role="alert"></span>
-          <button id="tas-model-error-close" type="button" aria-label="${zh ? '关闭模型加载提示' : 'Dismiss model loading error'}">×</button>
+          <button id="tas-model-error-close" type="button" aria-label="${zh ? '关闭模型加载提示' : 'Dismiss model loading error'}">${CLOSE_X_SVG}</button>
         </div></div>
       </div>
       <p id="tas-status" class="tas-status" role="status" aria-live="polite"></p>
@@ -1063,7 +1094,7 @@ export class TasUI {
           </div>
           <div class="tas-help-heading-actions">
             <button id="tas-keys-edit-toggle" type="button" class="tas-keys-mode-btn" aria-pressed="${this._keymapEditMode ? 'true' : 'false'}">${this._keymapEditMode ? (zh ? '完成编辑' : 'Done editing') : (zh ? '编辑按键' : 'Edit keys')}</button>
-            <form method="dialog"><button type="submit" aria-label="${zh ? '关闭快捷键' : 'Close shortcuts'}" autofocus>×</button></form>
+            <form method="dialog"><button type="submit" aria-label="${zh ? '关闭快捷键' : 'Close shortcuts'}" autofocus>${CLOSE_X_SVG}</button></form>
           </div>
         </div>
         <div id="tas-keys-banner" class="tas-keys-banner" role="status" aria-live="polite" hidden></div>
@@ -2106,6 +2137,65 @@ export class TasUI {
     this.$('tas-ghost-clear')?.addEventListener?.('click', () => {
       if (this.active) this.focusEditor('timeline');
       this.run(() => this.clearGhostFrames());
+    });
+    this.$('tas-insert-frame')?.addEventListener?.('click', () => {
+      if (this.active) this.focusEditor('timeline');
+      this.frameAction(() => this.insertBlankFrameAt());
+    });
+    this.$('tas-remove-frame')?.addEventListener?.('click', () => {
+      if (this.active) this.focusEditor('timeline');
+      this.frameAction(() => this.removeSingleFrameAt());
+    });
+    const quickSlotsEl = this.$('tas-quick-slots');
+    if (quickSlotsEl) {
+      quickSlotsEl.addEventListener('click', (event) => {
+        const btn = event.target.closest?.('[data-quick-slot]');
+        if (!btn || !this.session || this.busy) return;
+        const slotId = btn.dataset.quickSlot;
+        const filled = this.session.hasSlot(slotId);
+        if (event.shiftKey || !filled) {
+          this.run(() => this.saveQuickSlot(slotId));
+        } else {
+          this.run(() => this.loadQuickSlot(slotId));
+        }
+      });
+      quickSlotsEl.addEventListener('contextmenu', (event) => {
+        const btn = event.target.closest?.('[data-quick-slot]');
+        if (!btn || !this.session || this.busy) return;
+        event.preventDefault();
+        this.run(() => this.saveQuickSlot(btn.dataset.quickSlot));
+      });
+    }
+    this.$('tas-rows')?.addEventListener?.('contextmenu', (event) => {
+      if (!this.session || this.busy) return;
+      const tr = event.target.closest?.('tr[data-tas-row]');
+      if (!tr) return;
+      const frame = Number(tr.dataset.tasRow);
+      if (!Number.isInteger(frame) || frame < 0) return;
+      event.preventDefault();
+      const zh = this.language === 'zh';
+      const inTape = frame < (this.session.length ?? 0);
+      const items = [
+        {
+          label: zh ? `在第 ${frame} 帧前插入空帧` : `Insert blank frame before F${frame}`,
+          action: () => this.frameAction(() => this.insertBlankFrameAt(frame)),
+        },
+      ];
+      if (inTape) {
+        items.push({
+          label: zh ? `仅删除第 ${frame} 帧（后帧前移）` : `Delete only F${frame} (shift back)`,
+          action: () => this.frameAction(() => this.removeSingleFrameAt(frame)),
+        });
+        items.push({
+          label: zh ? `删除第 ${frame} 帧及之后（转为残影）` : `Delete F${frame} and after (to ghost)`,
+          danger: true,
+          action: () => this.frameAction(async () => {
+            if (this.session.frame !== frame) await this.session.seekAsync(frame);
+            await this.truncateFromCurrentFrame();
+          }),
+        });
+      }
+      this.openContextMenu(event, items);
     });
     const quickAdvance = this.$('tas-quick-advance');
     if (quickAdvance) {
@@ -3793,18 +3883,20 @@ export class TasUI {
     const seed = this.readSeed();
     const previous = mapSeed(this.session.config, this.session.activeMapIndex);
     const legacy = !this.session.config.mapSeeds;
-    this.hooks.clearCustomMapForActive?.();
-    if (!legacy && seed === previous) {
+    const hadCustom = Boolean(this.hooks.isCustomMapActive?.(this.session.activeMapIndex));
+    if (!legacy && !hadCustom && seed === previous) {
       this.$('tas-seed').value = previous;
       this.focusEditor('timeline');
       return;
     }
     if (!skipConfirm && !await this.protect(this.words.mapSeed, legacy ? this.words.legacySeedEffect : this.words.seedEffect)) {
-      this.$('tas-seed').value = previous ?? '';
+      this.$('tas-seed').value = hadCustom ? '' : (previous ?? '');
+      this.syncSeedApplyVisibility?.();
       return;
     }
     await this.mutate(this.words.mapSeed, async () => {
       await this.yieldToPaint?.();
+      this.hooks.clearCustomMapForActive?.();
       await this.session.setMapSeed(seed, {
         seekToStart: true,
         onProgress: (at, target) => this.status(`${this.words.working} ${at} / ${target}`),
@@ -5157,6 +5249,9 @@ export class TasUI {
     this.stopRecording();
     const zh = this.language === 'zh';
     const data = this.session.exportProject();
+    const compatSuffix = countEmbeddedCustomMaps(data).total > 0
+      ? (zh ? ' · 含自制地图（旧版 ≤v0.2.2 不兼容）' : ' · includes custom maps (requires v0.2.3+)')
+      : '';
     const current = this.hooks.currentProject?.();
     const title = current?.title || `killfield-tas-${this.session.config.seed}`;
     const status = this.$('tas-project-status');
@@ -5164,9 +5259,9 @@ export class TasUI {
       try {
         const res = await this.hooks.copyProjectFile({ id: current?.id ?? null, title, project: data });
         if (res?.ok) {
-          const msg = zh
+          const msg = (zh
             ? `已复制工程文件「${res.filename}」到剪贴板，可直接 Ctrl+V 粘贴到文件夹或聊天窗口`
-            : `Copied project file “${res.filename}” to clipboard (paste directly into folder or chat)`;
+            : `Copied project file “${res.filename}” to clipboard (paste directly into folder or chat)`) + compatSuffix;
           if (status) { status.classList.remove('error'); status.textContent = msg; }
           this.status(msg);
           return true;
@@ -5182,8 +5277,8 @@ export class TasUI {
       return false;
     }
     const frames = this.session.totalFrames ?? 0;
-    const msg = zh ? `已复制当前工程 JSON 到剪贴板（${this.session.maps?.length ?? 1} 张地图 · ${frames} 帧）`
-      : `Copied project JSON to clipboard (${this.session.maps?.length ?? 1} maps · ${frames} frames)`;
+    const msg = (zh ? `已复制当前工程 JSON 到剪贴板（${this.session.maps?.length ?? 1} 张地图 · ${frames} 帧）`
+      : `Copied project JSON to clipboard (${this.session.maps?.length ?? 1} maps · ${frames} frames)`) + compatSuffix;
     if (status) { status.classList.remove('error'); status.textContent = msg; }
     this.status(msg);
     return true;
@@ -5650,8 +5745,10 @@ export class TasUI {
     this.frameChord = null;
     if (!valid) return;
     // Commit one combination and one undo entry after the last physical keyup.
-    // Holding Shift commits in place without auto-stepping.
-    const autoStep = chord.holdFrame ? false : this.autoAdvance !== false;
+    // Holding Shift or tweaking an already-recorded AI takeover frame commits in place;
+    // appending at the tail (or editing a manual seat) follows autoAdvance.
+    const autoStep = (chord.holdFrame || (this.isAiSeat(chord.seat) && chord.index < (this.session?.length ?? 0)))
+      ? false : this.autoAdvance !== false;
     this.commitFrameInput(chord.index, chord.input, chord.seat, { autoStep, replaceAdvance: true });
   }
 
@@ -5830,6 +5927,48 @@ export class TasUI {
     if (!this.session.clearGhosts?.()) return false;
     this.refresh();
     return true;
+  }
+
+  async insertBlankFrameAt(frame = this.session?.frame) {
+    if (!this.session || this.busy || this.session.roundEnded) return;
+    this.stopRecording();
+    const target = Number.isInteger(frame) ? frame : (this.session.frame ?? 0);
+    this.session.insertFrameAt(target, [0, 0]);
+    this.hooks.changed?.();
+    this.afterSeek();
+    this.status(this.language === 'zh' ? `已在第 ${target} 帧插入 1 帧空操作` : `Inserted blank frame at F${target}`);
+  }
+
+  async removeSingleFrameAt(frame = this.session?.frame) {
+    if (!this.session || this.busy || this.session.roundEnded) return;
+    this.stopRecording();
+    const target = Number.isInteger(frame) ? frame : (this.session.frame ?? 0);
+    if (!this.session.removeFrameAt(target)) return;
+    this.hooks.changed?.();
+    this.afterSeek();
+    this.status(this.language === 'zh' ? `已删除第 ${target} 帧，后续帧已前移` : `Removed F${target}; later frames shifted back`);
+  }
+
+  async saveQuickSlot(slotId) {
+    if (!this.session || this.busy) return;
+    this.stopRecording();
+    this.session.saveSlot(slotId);
+    this.hooks.changed?.();
+    this.refresh();
+    const label = slotId.toUpperCase();
+    this.status(this.language === 'zh' ? `已保存到快存槽 ${label}（第 ${this.session.frame} 帧）` : `Saved to slot ${label} (F${this.session.frame})`);
+  }
+
+  async loadQuickSlot(slotId) {
+    if (!this.session || this.busy || !this.session.hasSlot(slotId)) return;
+    this.stopRecording();
+    await this.mutate(`load ${slotId}`, async () => {
+      await this.session.loadSlot(slotId);
+      this.afterSeek();
+      this.focusEditor('timeline');
+    });
+    const label = slotId.toUpperCase();
+    this.status(this.language === 'zh' ? `已读取快存槽 ${label}（按 Ctrl+Z 可撤回）` : `Loaded slot ${label} (Ctrl+Z to undo)`);
   }
 
   applySeatGhost(seat, frame = this.session?.frame, options = {}) {
@@ -6301,8 +6440,11 @@ export class TasUI {
         const frames = timeline?.segments?.[i]?.length ?? item.inputs?.length ?? 0;
         const seed = mapSeed(ctx.config, i);
         const isActive = !ctx.external && i === ctx.activeMapIndex;
-        const seedText = seed != null ? `#${seed}` : '';
-        return `<button type="button" class="tas-export-map-chip tas-map-card-enter${checked ? ' selected' : ''}${isActive ? ' current' : ''}" style="--card-i:${Math.min(i, 16)}" data-export-map-index="${i}" aria-pressed="${checked}">` +
+        const isCustom = !!(item?.customMap);
+        const seedText = isCustom
+          ? (zh ? '自制地图' : 'Custom')
+          : (seed != null ? `#${seed}` : '');
+        return `<button type="button" class="tas-export-map-chip tas-map-card-enter${checked ? ' selected' : ''}${isActive ? ' current' : ''}${isCustom ? ' is-custom' : ''}" style="--card-i:${Math.min(i, 16)}" data-export-map-index="${i}" aria-pressed="${checked}">` +
           `<span class="tas-export-map-top">` +
             `<span class="tas-export-map-check" aria-hidden="true">${checkSvg}</span>` +
             `<strong>${zh ? `地图 ${i + 1}` : `Map ${i + 1}`}</strong>` +
@@ -6380,6 +6522,20 @@ export class TasUI {
             : `Scope: Partial · Only ${indices.length} of ${maps.length} map(s) (${totalFrames} frames)`;
         }
       }
+      const compatWarn = this.$('tas-export-compat-warn');
+      const compatText = this.$('tas-export-compat-text');
+      if (compatWarn && compatText) {
+        const includeSlots = hasSlotsOption && allSelected && Boolean(slotsInput?.checked);
+        const previewSlots = (includeSlots && !ctx.external && this.session?._slots?.size)
+          ? [...this.session._slots.entries()].map(([name, project]) => ({ name, project }))
+          : [];
+        const warnings = describeExportLegacyWarnings(
+          { maps: indices.map(i => maps[i]), slots: previewSlots },
+          this.language,
+        );
+        compatWarn.hidden = warnings.length === 0;
+        compatText.textContent = warnings.join(' ');
+      }
       return;
     }
     const timeline = !ctx.external ? this.session?.globalTimeline?.() : null;
@@ -6443,7 +6599,7 @@ export class TasUI {
     return next;
   }
 
-  exportFile() {
+  async exportFile() {
     const ctx = this._exportContext('project');
     if ((!ctx.external && !this.session) || this.busy) return;
     if (!ctx.external) this.stopRecording();
@@ -6471,11 +6627,18 @@ export class TasUI {
       ? `${sanitizeExportStem(rawName)}.json`
       : `killfield-tas-${ctx.config?.seed ?? 0}-f${this.session?.frame ?? 0}.json`;
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    downloadFile(blob, filename);
+    let savedPath = '';
+    if (this.hooks.saveExportFile) {
+      try {
+        const saved = await this.hooks.saveExportFile('projects', blob, filename);
+        if (saved?.ok && saved.path) savedPath = saved.path;
+      } catch { /* fallback to browser download */ }
+    }
+    if (!savedPath) downloadFile(blob, filename);
     if (!ctx.external) this.unsaved = false;
-    const msg = zh
-      ? `已开始下载「${filename}」（${indices.length} / ${ctx.maps.length} 张地图）`
-      : `Downloaded “${filename}” (${indices.length} / ${ctx.maps.length} map(s))`;
+    const msg = savedPath
+      ? (zh ? `已保存到「${savedPath}」（${indices.length} / ${ctx.maps.length} 张地图）` : `Saved to “${savedPath}” (${indices.length} / ${ctx.maps.length} map(s))`)
+      : (zh ? `已开始下载「${filename}」（${indices.length} / ${ctx.maps.length} 张地图）` : `Downloaded “${filename}” (${indices.length} / ${ctx.maps.length} map(s))`);
     const status = this.$('tas-export-status');
     if (status) { status.classList.remove('error'); status.textContent = msg; }
     this.status(msg);
@@ -6493,9 +6656,17 @@ export class TasUI {
       const record = await this.hooks.exportRanked({ onProgress: (at, total) => {
         status.textContent = `${this.words.working} ${at} / ${total}`;
       } });
-      downloadFile(new Blob([JSON.stringify(record)], { type: 'application/json' }),
-        `killfield-replay-${record.opponent}-${record.seed}.json`);
-      status.textContent = this.words.exported;
+      const rFilename = `killfield-replay-${record.opponent}-${record.seed}.json`;
+      const rBlob = new Blob([JSON.stringify(record)], { type: 'application/json' });
+      let savedPath = '';
+      if (this.hooks.saveExportFile) {
+        try {
+          const saved = await this.hooks.saveExportFile('projects', rBlob, rFilename);
+          if (saved?.ok && saved.path) savedPath = saved.path;
+        } catch { /* fallback */ }
+      }
+      if (!savedPath) downloadFile(rBlob, rFilename);
+      status.textContent = savedPath ? `${this.words.exported}: ${savedPath}` : this.words.exported;
     } catch (error) {
       this.status(error.message ?? String(error), true);
     } finally {
@@ -6560,7 +6731,11 @@ export class TasUI {
     try {
       const { blob, filename: suggestedName } = await this.hooks.exportVideo({
         width, height, fps, audio, mapIndices, filename: customName || undefined,
-        ...(ctx.external ? { project: ctx.external.project, title: ctx.title } : {}),
+        ...(ctx.external ? {
+          project: ctx.external.project,
+          ...(ctx.external.actionCache ? { actionCache: ctx.external.actionCache } : {}),
+          title: ctx.title,
+        } : {}),
         signal: controller.signal,
         onProgress: ({ completed, total }) => {
           const now = performance.now();
@@ -6634,7 +6809,7 @@ export class TasUI {
       } else if (!unwrappedTitle && typeof unwrapped.label === 'string' && unwrapped.label.trim() && unwrapped.label !== 'TAS project') {
         unwrappedTitle = unwrapped.label.trim();
       }
-      if (!wrappedCache && unwrapped.actionCache?.version === 2) wrappedCache = unwrapped.actionCache;
+      if (!wrappedCache && unwrapped.actionCache?.version === ACTION_CACHE_VERSION) wrappedCache = unwrapped.actionCache;
       unwrapped = unwrapped.project;
     }
     const data = unwrapped;
@@ -6690,7 +6865,22 @@ export class TasUI {
           },
         };
         const project = ranked ? await this.hooks.importRanked(data, options) : data;
-        await this.hooks.ensureProjectControllers?.(project, {
+        // Pre-analyze compatibility before preloading controllers so unknown future AI IDs
+        // degrade cleanly to manual instead of stalling/aborting model loading.
+        let controllerProbeTarget = project;
+        if (!ranked) {
+          const precheck = analyzeAndSalvageProject(project, {
+            knownIdentity: this.session.identity,
+            lang: this.language,
+          });
+          if (!precheck.ok) {
+            const err = new Error(precheck.report.issues[0]?.title || (zh ? '工程文件无法解析' : 'Project could not be parsed'));
+            err.compatibilityReport = precheck.report;
+            throw err;
+          }
+          controllerProbeTarget = precheck.project;
+        }
+        await this.hooks.ensureProjectControllers?.(controllerProbeTarget, {
           activeOnly: true,
           showLoader: false,
           signal,
@@ -6712,12 +6902,14 @@ export class TasUI {
             : (zh ? '正在载入工程…' : 'Loading project…'),
           0.04,
         );
-        await this.session.importProjectAsync(project, options);
+        await this.session.importProjectAsync(project, { ...options, allowSalvage: !ranked, lang: this.language });
         if (this.session.config.ranked) this.switchInputSeat(1);
         this.hooks.adoptProject?.(label);
         this.afterSeek();
         this.focusEditor('timeline');
-        this.status(this.words.imported);
+        this.status(this.session.lastCompatibilityReport?.hasIssues
+          ? (zh ? '已按兼容模式载入（详见兼容性报告）' : 'Imported in compatibility mode (see report)')
+          : this.words.imported);
         importedOk = true;
       }, { archived: true });
     } catch (error) {
@@ -6725,12 +6917,126 @@ export class TasUI {
         this.status(zh ? '已取消导入，保留原工程内容。' : 'Import cancelled; previous project kept.');
         return false;
       }
+      if (error?.compatibilityReport?.hasIssues) {
+        this.showCompatibilityReport(error.compatibilityReport, { title: label, fatal: true });
+      }
       throw error;
     } finally {
       hideLoader?.();
     }
-    if (importedOk) await this.finishProjectSwitch();
+    if (importedOk) {
+      await this.finishProjectSwitch();
+      if (this.session?.lastCompatibilityReport?.hasIssues) {
+        this.showCompatibilityReport(this.session.lastCompatibilityReport, { title: label });
+      }
+    }
     return importedOk;
+  }
+
+  /** Display structured forward/backward compatibility diagnostics whenever a project
+   *  contains newer-version structures, unsupported features, missing AI models, or
+   *  partially corrupt sections. */
+  showCompatibilityReport(report, { title = '', fatal = false } = {}) {
+    if (!report?.issues?.length || typeof document === 'undefined') return;
+    const zh = this.language === 'zh';
+    let dialog = document.getElementById('tas-compat-dialog');
+    if (dialog) {
+      try { if (dialog.open) dialog.close(); } catch {}
+      dialog.remove();
+    }
+    dialog = document.createElement('dialog');
+    dialog.id = 'tas-compat-dialog';
+    dialog.className = 'tas-dialog tas-compat-dialog';
+
+    const head = document.createElement('div');
+    head.className = 'tas-help-heading';
+    const headTitle = document.createElement('div');
+    headTitle.className = 'tas-export-head-title';
+    const h2 = document.createElement('h2');
+    h2.textContent = fatal
+      ? (zh ? '无法导入 · 兼容性诊断' : 'Import failed · Compatibility')
+      : (zh ? '兼容性提示 · 已最大程度保留' : 'Compatibility report · Partial preservation');
+    headTitle.appendChild(h2);
+    if (title) {
+      const pill = document.createElement('span');
+      pill.className = 'tas-export-target-pill';
+      pill.textContent = title;
+      headTitle.appendChild(pill);
+    }
+    const closeForm = document.createElement('form');
+    closeForm.method = 'dialog';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'submit';
+    closeBtn.setAttribute('aria-label', zh ? '关闭' : 'Close');
+    closeBtn.innerHTML = '<svg class="ui-close-x" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5"/></svg>';
+    closeForm.appendChild(closeBtn);
+    head.append(headTitle, closeForm);
+
+    const summary = document.createElement('div');
+    summary.className = 'tas-compat-summary';
+    const parts = [];
+    if (!fatal) {
+      parts.push(zh
+        ? `已保留 ${report.preservedMaps} / ${report.totalMaps} 张地图 · ${report.preservedFrames} 帧输入`
+        : `Preserved ${report.preservedMaps} / ${report.totalMaps} map(s) · ${report.preservedFrames} frame(s)`);
+    }
+    if (report.fileAppVersion) parts.push(zh ? `文件来源版本 v${report.fileAppVersion}` : `File version v${report.fileAppVersion}`);
+    if (report.fileMinAppVersion) parts.push(zh ? `声明最低版本 v${report.fileMinAppVersion}` : `Min version v${report.fileMinAppVersion}`);
+    parts.push(zh ? `发现 ${report.issues.length} 项兼容问题` : `${report.issues.length} issue(s) found`);
+    summary.textContent = parts.join(' · ');
+
+    const list = document.createElement('div');
+    list.className = 'tas-compat-list';
+    for (const issue of report.issues) {
+      const item = document.createElement('div');
+      item.className = 'tas-compat-item';
+      item.dataset.severity = issue.severity || 'warn';
+
+      const meta = document.createElement('div');
+      meta.className = 'tas-compat-meta';
+      const causeTag = document.createElement('span');
+      causeTag.className = 'tas-compat-tag';
+      causeTag.dataset.cause = issue.cause || 'corrupt_data';
+      causeTag.textContent = formatCompatibilityCauseLabel(issue.cause, this.language);
+      const sourceEl = document.createElement('code');
+      sourceEl.className = 'tas-compat-source';
+      sourceEl.textContent = issue.source || (zh ? '未知位置' : 'Unknown');
+      meta.append(causeTag, sourceEl);
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'tas-compat-item-title';
+      titleEl.textContent = issue.title || '';
+
+      const detailEl = document.createElement('div');
+      detailEl.className = 'tas-compat-item-detail';
+      detailEl.textContent = issue.detail || '';
+
+      const fbEl = document.createElement('div');
+      fbEl.className = 'tas-compat-item-fallback';
+      fbEl.textContent = (zh ? '处理方式：' : 'Fallback: ') + (issue.fallback || '');
+
+      item.append(meta, titleEl, detailEl, fbEl);
+      list.appendChild(item);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'tas-dialog-actions';
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'tas-dialog-confirm';
+    okBtn.textContent = zh ? '我知道了' : 'Got it';
+    okBtn.addEventListener('click', () => dialog.close());
+    actions.appendChild(okBtn);
+
+    dialog.append(head, summary, list, actions);
+    dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+    dialog.addEventListener('close', () => {
+      this.dialogOpen = false;
+      dialog.remove();
+    }, { once: true });
+    document.body.appendChild(dialog);
+    this.dialogOpen = true;
+    dialog.showModal();
   }
 
   async importFile(file) {
@@ -6765,8 +7071,15 @@ export class TasUI {
     const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
     if (key === 'escape' && target?.id === 'tas-seed') {
       consume();
-      target.value = mapSeed(this.session.config, this.session.activeMapIndex) ?? '';
+      const isCustom = Boolean(this.hooks.isCustomMapActive?.(this.session.activeMapIndex ?? 0));
+      target.value = isCustom ? '' : (mapSeed(this.session.config, this.session.activeMapIndex) ?? '');
+      this.syncSeedApplyVisibility?.();
       this.focusEditor('timeline');
+      return;
+    }
+    if (event.code === 'Insert' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !isFreeTextInput && !isDigitsOnlyField) {
+      consume();
+      this.frameAction(() => this.insertBlankFrameAt());
       return;
     }
     if (event.isComposing && !this.hotkeys().ownsCode(event.code) && !NUMPAD_ALL_CODES.has(event.code)) return;
@@ -6784,7 +7097,8 @@ export class TasUI {
     const isNumpadSkip = !action && event.code === 'NumpadDecimal';
     const isStepFwd = action === 'step-forward' || (!action && event.code === 'NumpadMultiply') || isNumpadSkip ||
       (!isNumpadCode && key === '。' && km.codesFor('step-forward').includes('Period'));
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isFreeTextInput && (isGlobalPlayKey || isStepBack || isStepFwd)) {
+    const isDigitTyping = isDigitsOnlyField && /^(Digit[0-9]|Numpad[0-9])$/.test(event.code || '');
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isFreeTextInput && !isDigitTyping && (isGlobalPlayKey || isStepBack || isStepFwd)) {
       consume();
       if (isDigitsOnlyField) {
         if (target?.id === 'tas-seed') target.value = mapSeed(this.session.config, this.session.activeMapIndex) ?? '';
@@ -6880,17 +7194,28 @@ export class TasUI {
       return;
     }
     const isNumpadEnter = event.code === 'NumpadEnter';
-    const isSafeMainEnter = (event.code === 'Enter' || key === 'enter') && !isNumpadEnter &&
+    const enterCustomBound = !isNumpadEnter && (Boolean(action) || Boolean(km.moveBitFor(event.code, key)));
+    const isSafeMainEnter = !enterCustomBound && (event.code === 'Enter' || key === 'enter') && !isNumpadEnter &&
       !target?.closest?.('button, a[href], summary, input, select, textarea, [role="button"], [role="option"]');
     if ((key === 'tab' && !event.shiftKey) || isNumpadEnter || isSafeMainEnter) {
       consume();
       if (this.seeking || this.busy) return;
-      if (event.shiftKey && (isNumpadEnter || isSafeMainEnter) && this.hasCurrentSeatGhost()) {
-        if (event.repeat) {
+      if (event.shiftKey && (isNumpadEnter || isSafeMainEnter)) {
+        if (!event.repeat) {
+          if (this.hasCurrentSeatGhost()) {
+            this._ghostHoldActive = true;
+            return this.run(() => { this.applySeatGhost(this.inputSeat(), this.session.frame, { fromShortcut: true }); });
+          }
+          this._ghostHoldActive = false;
+        } else if (this._ghostHoldActive) {
+          // Holding Shift+Enter through a ghost trail stops cleanly when ghosts run out
+          // instead of silently falling through to AI advice!
           const seat = this.inputSeat();
           if (this.isAiSeat(seat) || this.autoAdvance === false || !this.hasCurrentSeatGhost()) return;
+          return this.run(() => { this.applySeatGhost(seat, this.session.frame, { fromShortcut: true }); });
         }
-        return this.run(() => { this.applySeatGhost(this.inputSeat(), this.session.frame, { fromShortcut: true }); });
+      } else {
+        this._ghostHoldActive = false;
       }
       const holdFrame = !!event.shiftKey;
       if (event.repeat) {
@@ -6915,9 +7240,10 @@ export class TasUI {
       if (!event.repeat) this.togglePlayback('global');
       return;
     }
-    if (isMainDeleteOrBackspace && zone === 'timeline' && !this.seeking) {
+    if (isMainDeleteOrBackspace && !this.seeking) {
       consume();
       if (event.repeat || (this.busy && !this.frameQueue)) return;
+      if (zone !== 'timeline') this.focusEditor('timeline');
       const holdFrame = this._isHoldFrameShift(event);
       return this.frameKeyAction(() => this.clearCurrentFrameSeat(this.inputSeat(), { holdFrame }));
     }
@@ -7060,12 +7386,9 @@ export class TasUI {
       });
     }
     if (session && this.hooks.isCustomMapActive?.(session.activeMapIndex ?? 0)) {
-      const sf = this.$('tas-seed');
       const cb = this.$('tas-copy-seed');
-      const ab = this.$('tas-apply-seed');
-      if (sf) sf.disabled = true;
       if (cb) cb.disabled = true;
-      if (ab) ab.disabled = true;
+      this.syncSeedApplyVisibility?.();
     }
     this.$('tas-new').disabled = this.busy;
     const replayExport = this.$('tas-export-ranked');
@@ -7302,6 +7625,9 @@ export class TasUI {
     }
     if (resetBtn) resetBtn.disabled = isDefault;
     if (!chipsHost || !chipsHost.ownerDocument) return;
+    const sig = `${zh ? 'zh' : 'en'}|${loadable.map((spec) => `${spec.id}:${selectedSet.has(spec.id) ? 1 : 0}:${this.hooks.isModelLoaded?.(spec) ? 1 : 0}`).join(',')}`;
+    if (chipsHost.dataset.autoloadSig === sig) return;
+    chipsHost.dataset.autoloadSig = sig;
     const doc = chipsHost.ownerDocument;
     chipsHost.replaceChildren(...loadable.map((spec) => {
       const btn = doc.createElement('button');
@@ -7612,7 +7938,12 @@ export class TasUI {
     const entry = this.session.intentAt?.(frame, seat);
     if (!entry?.logits) return null;
     const nextEntry = this.session.intentAt?.(frame + 1, seat) ?? null;
-    return scoreAction(entry, actual, nextEntry);
+    this._fullFrameScoreCache ??= new WeakMap();
+    const cached = this._fullFrameScoreCache.get(entry);
+    if (cached && cached.actual === actual && cached.next === nextEntry) return cached.score;
+    const score = scoreAction(entry, actual, nextEntry);
+    this._fullFrameScoreCache.set(entry, { actual, next: nextEntry, score });
+    return score;
   }
 
   scoreSummaryEntry(entry, actual, nextEntry) {
@@ -7637,9 +7968,11 @@ export class TasUI {
     const limit = Math.min(map.actions?.length ?? 0, map.markers?.settlement ?? Infinity);
     const version = session.intentVersion;
     if (version !== undefined) {
+      this._scoreSummaryCacheBySeat ??= [null, null];
       const cacheKey = `${map.id}/${seat}/${version}/${limit}`;
-      if (this._scoreSummaryCache?.key === cacheKey && this._scoreSummaryCache.map === map) {
-        return this._scoreSummaryCache.summary;
+      const hit = this._scoreSummaryCacheBySeat[seat];
+      if (hit?.key === cacheKey && hit.map === map) {
+        return hit.summary;
       }
     }
     const items = [];
@@ -7655,7 +7988,8 @@ export class TasUI {
     }
     const summary = items.length ? summarizeScores(items) : null;
     if (version !== undefined) {
-      this._scoreSummaryCache = { key: `${map.id}/${seat}/${version}/${limit}`, map, summary };
+      this._scoreSummaryCacheBySeat ??= [null, null];
+      this._scoreSummaryCacheBySeat[seat] = { key: `${map.id}/${seat}/${version}/${limit}`, map, summary };
     }
     return summary;
   }
@@ -9460,14 +9794,9 @@ export class TasUI {
     if (!applyBtn || !seedField || !this.session) return;
     const current = this.session.activeMapIndex ?? 0;
     const isCustom = Boolean(this.hooks.isCustomMapActive?.(current));
-    if (isCustom) {
-      applyBtn.hidden = true;
-      applyBtn.disabled = true;
-      return;
-    }
     const activeSeed = mapSeed(this.session.config ?? {}, current);
     const typed = String(seedField.value ?? '').trim();
-    const dirty = typed !== '' && typed !== String(activeSeed ?? '');
+    const dirty = isCustom ? (typed !== '') : (typed !== '' && typed !== String(activeSeed ?? ''));
     applyBtn.hidden = !dirty;
     applyBtn.disabled = !dirty || this.busy || this.recording;
   }
@@ -9533,16 +9862,22 @@ export class TasUI {
     this.syncMapGenPicker?.();
     const isCustom = Boolean(this.hooks.isCustomMapActive?.(current));
     seedWrap?.classList?.toggle?.('is-custom', isCustom);
+    seedField.disabled = this.busy || !this.session;
     if (isCustom) {
-      seedField.value = zh ? '自定义地图' : 'Custom map';
-      seedField.disabled = true;
-      if (seedField.dataset) { seedField.dataset.mapSeed = `${current}/custom`; seedField.dataset.custom = '1'; }
+      seedField.placeholder = zh ? '自定义地图' : 'Custom map';
+      if (seedField.dataset) {
+        if (seedField.dataset.mapSeed !== `${current}/custom`) {
+          seedField.dataset.mapSeed = `${current}/custom`;
+          if (globalThis.document?.activeElement !== seedField) seedField.value = '';
+        }
+        seedField.dataset.custom = '1';
+      }
       if (copyBtn) copyBtn.disabled = true;
-      if (applyBtn) { applyBtn.disabled = true; applyBtn.hidden = true; }
+      this.syncSeedApplyVisibility?.();
     } else {
-      seedField.disabled = false;
+      seedField.placeholder = '';
       if (seedField.dataset) delete seedField.dataset.custom;
-      if (copyBtn) copyBtn.disabled = false;
+      if (copyBtn) copyBtn.disabled = this.busy || !this.session;
       const fieldKey = `${current}/${seeds[current] ?? ''}`;
       if (seedField.dataset && seedField.dataset.mapSeed !== fieldKey) {
         seedField.dataset.mapSeed = fieldKey;
@@ -9754,6 +10089,24 @@ export class TasUI {
         if (ghostRestore.textContent !== label) ghostRestore.textContent = label;
       }
       if (ghostClear) ghostClear.disabled = disabled || !showGhostBar;
+    }
+    const insBtn = this.$?.('tas-insert-frame');
+    if (insBtn) insBtn.disabled = disabled || !session || ended;
+    const remBtn = this.$?.('tas-remove-frame');
+    if (remBtn) remBtn.disabled = disabled || !session || ended || (session.frame ?? 0) >= (session.length ?? 0);
+    const slotsWrap = this.$?.('tas-quick-slots');
+    if (slotsWrap && typeof slotsWrap.querySelectorAll === 'function') {
+      for (const pill of slotsWrap.querySelectorAll('[data-quick-slot]')) {
+        const id = pill.dataset.quickSlot;
+        const filled = Boolean(session?.hasSlot?.(id));
+        pill.dataset.filled = filled ? '1' : '0';
+        pill.disabled = disabled || !session;
+      }
+    }
+    const qs = this.$?.('tas-empty-quickstart');
+    if (qs) {
+      const showQs = Boolean(session) && (session.maps?.length ?? 0) <= 1 && (session.length ?? 0) === 0 && (session.ghostCount ?? 0) === 0;
+      qs.hidden = !showQs;
     }
     if (collapsingToNone) {
       this.cancelDeleteSlotAnim(slot);
@@ -10763,8 +11116,8 @@ export class TasUI {
       this.setTimelineFastScroll(true, { autoClearMs: 140 });
     }
     const leadOverscan = fastScroll
-      ? Math.min(160, Math.max(20, Math.ceil(scrollSpeedRows * 4.5 + 20)))
-      : Math.min(28, 12 + Math.ceil(absDeltaRows));
+      ? Math.min(48, Math.max(18, Math.ceil(scrollSpeedRows * 2.5 + 18)))
+      : Math.min(24, 10 + Math.ceil(absDeltaRows));
     const trailOverscan = fastScroll ? 14 : 12;
     const total = screen.total;
     const start = Math.max(0, screen.start - (scrollDir < 0 ? leadOverscan : scrollDir > 0 ? trailOverscan : trailOverscan));

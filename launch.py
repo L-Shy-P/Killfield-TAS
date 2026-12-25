@@ -274,6 +274,26 @@ def build_handler(app_dir: Path, data_dir: Path, app_manager: AppManager):
                 except Exception as exc:
                     self._json(500, {"error": str(exc)})
                 return
+            if path == f"{APP_API}/open-url":
+                if not self._allow_local():
+                    return
+                try:
+                    payload = self._read_small_json()
+                    url = str(payload.get("url") or "").strip()
+                    allowed = (
+                        "https://github.com/L-Shy-P/Killfield-TAS",
+                        "https://gitee.com/L_Shy_P/killfield-tas",
+                    )
+                    if not url or not any(url.startswith(prefix) for prefix in allowed):
+                        self._json(400, {"error": "Disallowed external URL"})
+                        return
+                    webbrowser.open(url, new=2)
+                    self._json(200, {"ok": True})
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self._json(500, {"error": str(exc)})
+                return
             if path == f"{APP_API}/open-dir":
                 if not self._allow_local():
                     return

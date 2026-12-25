@@ -84,6 +84,7 @@ export class Keyboard {
     this.clock = clock;
     this.keymap = keymap;
     this.onReroll = null;
+    this.onReplaySameMap = null;
     this.onResetScore = null;
     this.onPause = null;
     this.onFullscreen = null;
@@ -96,7 +97,11 @@ export class Keyboard {
 
     this._down = (e) => {
       if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (typeof document !== "undefined" && document.querySelector?.("dialog[open]")) return;
+      if (typeof document !== "undefined" && (
+        document.querySelector?.("dialog[open]") ||
+        document.getElementById("match-history-drawer")?.classList?.contains("open") ||
+        document.getElementById("fs-stats-menu")?.dataset?.open === "1"
+      )) return;
       const target = e.target;
       if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement
           && (target.matches("input, select, textarea, button") || target.isContentEditable)) {
@@ -124,7 +129,10 @@ export class Keyboard {
         return;
       }
       if (!kmAction && k === "r") {
-        if (!e.repeat && this.onReroll) this.onReroll();
+        if (!e.repeat) {
+          if (e.shiftKey && this.onReplaySameMap) this.onReplaySameMap();
+          else if (this.onReroll) this.onReroll();
+        }
         return;
       }
       if (!kmAction && k === "c") {

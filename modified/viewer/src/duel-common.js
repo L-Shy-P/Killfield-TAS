@@ -231,6 +231,38 @@ export class PublicDuelController {
     }
     return action;
   }
+  /** Fast observation-only advance for Prism 2 mid-round priming (skips expensive WASM rollouts
+   *  while preserving both `history` and the lightweight standoff/settlement scalar counters). */
+  observeOnlyObs(o, mask) {
+    if (!o || !o[865] || o[1005]) {
+      this.needsReset = true;
+      return;
+    }
+    if (this.needsReset || o[1006] < this.lastClock || o[1006] === 0) this.startRound(o);
+    this.lastClock = o[1006];
+    const observed = this.record(o, mask);
+    if (!o[877]) {
+      this.settlementAge++;
+      return;
+    }
+    const motionless = Math.hypot(o[872], o[873]) < 0.004 && Math.abs(o[874]) < 0.01 && !(observed & 1);
+    this.quietOpponentFrames = motionless ? this.quietOpponentFrames + 1 : 0;
+    if (this.quietOpponentFrames >= 360 && !(o[1000] > 0.35 && o[1028])) return;
+    const range = o[885] * (this.width + this.height);
+    const wallDetour = o[880] >= 0.032 && !o[890] && !o[895];
+    const still = Math.hypot(o[860], o[861]) < 0.018 && Math.hypot(o[872], o[873]) < 0.018;
+    this.idleFrames = still ? this.idleFrames + 1 : 0;
+    if (this.idleFrames >= 65 && !this.repositionFrames && (range > 1.35 || wallDetour) && !o[1028]) {
+      this.repositionFrames = 16;
+    }
+    if (!this.repositionFrames) return;
+    this.repositionFrames--;
+    if (!this.repositionFrames) this.idleFrames = 0;
+    if (!((range <= 1.25 && !wallDetour) || o[1028] || (o[895] && o[898] < 0.08)) && o[890] && !o[891] && o[864] && !o[1009]) {
+      this.repositionFrames = 0;
+      this.idleFrames = 0;
+    }
+  }
   surviveSettlement(observation, mask) {
     const age = this.settlementAge++;
     if (!observation[1028]) return 8;

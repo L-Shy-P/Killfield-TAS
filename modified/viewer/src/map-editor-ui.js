@@ -14,13 +14,13 @@
 import * as C from './constants.js?v=t10-ux7-20261130';
 import {
   MAP_COLOR_PRESETS, TANKTROUBLE_MAZE_COLOURS, sanitizeColour, colourLuminance,
-} from './theme-palette.js?v=tas-release-20261222a';
+} from './theme-palette.js?v=tas-release-20261225a';
 import {
-  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H, isMapOversizedForAi,
+  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H, isMapOversizedForAi, hasMapHoles,
   createBlankMap, cloneMapData, sanitizeMapEntry, canonicalMapHash,
   analyseCustomMap, groupIdenticalMaps, computePoolProbabilities,
-} from './map-library.js?v=tas-release-20261224a';
-import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261205';
+} from './map-library.js?v=tas-release-20261225a';
+import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261225a';
 
 const ROLE_FILLS = {
   red: { body: '#9e101b', turret: '#d82432', outline: '#08090b', accent: '#d82432', wedge: 'rgba(216,36,50,0.22)' },
@@ -63,7 +63,9 @@ function copyFor(lang) {
     saveBtn: zh ? '保存更改' : 'Save',
     saveClean: zh ? '已保存' : 'Saved',
     applyToTas: zh ? '应用到 TAS' : 'Use in TAS',
-    applyShort: zh ? '应用' : 'Use',
+    applyToPlay: zh ? '应用到对战' : 'Use in Play',
+    applyShort: zh ? 'TAS' : 'TAS',
+    applyPlayShort: zh ? '对战' : 'Play',
     close: zh ? '关闭' : 'Close',
     cancel: zh ? '取消' : 'Cancel',
     miniTitle: zh ? '编辑当前地图' : 'Edit current map',
@@ -93,6 +95,8 @@ function copyFor(lang) {
     warnSpawns: zh ? '所有出生点须互相连通' : 'Spawns must connect',
     warnOversizedAi: (w, h) => zh ? `超出 AI 范围（${w}×${h} > 12×10）· 无法运行 AI` : `Exceeds AI limit (${w}×${h} > 12×10) · No AI`,
     oversizedTag: zh ? '超 AI 范围 · 无法运行 AI' : 'Too large · No AI',
+    warnHolesAi: zh ? '含空洞/异形边界 · 不支持观测系 AI（T1.0/T0.8r2/T0.5/R2.1）' : 'Has holes · Observer AIs (T1.0/T0.8r2/T0.5/R2.1) unsupported',
+    holesTag: zh ? '含空洞 · 无观测 AI' : 'Holed · No observer AI',
     tabLibrary: zh ? '地图列表' : 'Library',
     tabRandom: zh ? '随机配置' : 'Random',
     newMap: zh ? '新建空白' : 'New map',
@@ -409,7 +413,11 @@ class SparseMazeModel {
       const [ori, sx, sy] = key.split(':');
       const gx = Number(sx) - b.minX;
       const gy = Number(sy) - b.minY;
-      if (gx >= 0 && gx < w && gy >= 0 && gy < h) wallSegments[`${ori}:${gx}:${gy}`] = col;
+      // Preserve painted top perimeter walls (gy === -1) and right perimeter walls (gx === w).
+      const inBounds = ori === 'h'
+        ? (gx >= 0 && gx < w && gy >= -1 && gy < h)
+        : (gx >= 0 && gx <= w && gy >= 0 && gy < h);
+      if (inBounds) wallSegments[`${ori}:${gx}:${gy}`] = col;
     }
     return {
       ...this.meta,
@@ -537,10 +545,10 @@ export function renderMapThumbnail(canvas, map, fallbackFloor = '#efede8', fallb
       const cell = cells[gx * h + gy];
       const x0 = ox + gx * s, y0 = oy + gy * s;
       const x1 = ox + (gx + 1) * s, y1 = oy + (gy + 1) * s;
-      if (!hasGround(gx, gy - 1)) strokeEdge(x0, y0, x1, y0, wallDef);
+      if (!hasGround(gx, gy - 1)) strokeEdge(x0, y0, x1, y0, wallSegs[`h:${gx}:${gy - 1}`] ?? wallDef);
       if (!hasGround(gx, gy + 1) || cell[1]) strokeEdge(x0, y1, x1, y1, wallSegs[`h:${gx}:${gy}`] ?? wallDef);
       if (!hasGround(gx - 1, gy) || cell[2]) strokeEdge(x0, y0, x0, y1, wallSegs[`v:${gx}:${gy}`] ?? wallDef);
-      if (!hasGround(gx + 1, gy)) strokeEdge(x1, y0, x1, y1, wallDef);
+      if (!hasGround(gx + 1, gy)) strokeEdge(x1, y0, x1, y1, wallSegs[`v:${gx + 1}:${gy}`] ?? wallDef);
     }
   }
   for (const sp of map.tankSpawns ?? []) {
@@ -552,16 +560,179 @@ export function renderMapThumbnail(canvas, map, fallbackFloor = '#efede8', fallb
 }
 
 /** Smooth animated auto-sizing Canvas2D maze editor widget. */
+const CLOSE_X_SVG = `<svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>`;
+
+/** Shared module-level Web Audio context so repeated mini-editor open/close never leaks AudioContexts. */
+const _sharedEditorAudio = { ctx: null, noiseBuf: null };
+
+/** Lightweight Web Audio synthesizer matching TankTrouble MazeCreator's 4 audio cues
+ *  (mazeSmash0..3, tile/wall slam thud, spawnHologramAppear/Disappear, sprayCan hiss).
+ *  Zero external audio assets required; respects the app's mute toggle. */
+class EditorSounds {
+  constructor(isEnabled = () => true) {
+    this.isEnabled = isEnabled;
+    this.lastSprayAt = 0;
+  }
+  _ensure() {
+    if (!this.isEnabled?.()) return null;
+    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AC) return null;
+    if (!_sharedEditorAudio.ctx || _sharedEditorAudio.ctx.state === 'closed') {
+      try {
+        const ctx = new AC();
+        const len = Math.floor(ctx.sampleRate * 0.45);
+        const noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        _sharedEditorAudio.ctx = ctx;
+        _sharedEditorAudio.noiseBuf = noiseBuf;
+      } catch {
+        return null;
+      }
+    }
+    const ctx = _sharedEditorAudio.ctx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  }
+  get noiseBuf() { return _sharedEditorAudio.noiseBuf; }
+  slamTile() {
+    const ctx = this._ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(118 + Math.random() * 14, t);
+    osc.frequency.exponentialRampToValueAtTime(38, t + 0.13);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.28, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.17);
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(520, t);
+      f.frequency.exponentialRampToValueAtTime(150, t + 0.12);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.001, t);
+      ng.gain.linearRampToValueAtTime(0.16, t + 0.005);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      n.connect(f).connect(ng).connect(ctx.destination);
+      n.start(t); n.stop(t + 0.14);
+    }
+  }
+  slamWall() {
+    const ctx = this._ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(165 + Math.random() * 24, t);
+    osc.frequency.exponentialRampToValueAtTime(56, t + 0.085);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.22, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.10);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.11);
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(680, t);
+      f.Q.value = 0.9;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.001, t);
+      ng.gain.linearRampToValueAtTime(0.12, t + 0.004);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      n.connect(f).connect(ng).connect(ctx.destination);
+      n.start(t); n.stop(t + 0.10);
+    }
+  }
+  smash(intensity = 1) {
+    const ctx = this._ensure();
+    if (!ctx || !this.noiseBuf) return;
+    const t = ctx.currentTime;
+    const variant = Math.floor(Math.random() * 4);
+    const pitch = [0.92, 1.0, 1.08, 1.16][variant];
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(98 * pitch, t);
+    osc.frequency.exponentialRampToValueAtTime(32, t + 0.14);
+    og.gain.setValueAtTime(0.001, t);
+    og.gain.linearRampToValueAtTime(0.18 * intensity, t + 0.005);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    osc.connect(og).connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.17);
+    const n = ctx.createBufferSource();
+    n.buffer = this.noiseBuf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(920 * pitch, t);
+    f.frequency.exponentialRampToValueAtTime(280 * pitch, t + 0.22);
+    f.Q.value = 0.65;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, t);
+    ng.gain.linearRampToValueAtTime(0.20 * intensity, t + 0.005);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    n.connect(f).connect(ng).connect(ctx.destination);
+    n.start(t, Math.random() * 0.1, 0.26);
+  }
+  spawnHologram(appear = true) {
+    const ctx = this._ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    const f0 = appear ? 420 : 620;
+    const f1 = appear ? 790 : 300;
+    osc.frequency.setValueAtTime(f0, t);
+    osc.frequency.exponentialRampToValueAtTime(f1, t + 0.12);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.11, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.15);
+  }
+  spray() {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastSprayAt < 72) return;
+    this.lastSprayAt = now;
+    const ctx = this._ensure();
+    if (!ctx || !this.noiseBuf) return;
+    const t = ctx.currentTime;
+    const n = ctx.createBufferSource();
+    n.buffer = this.noiseBuf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.setValueAtTime(2400 + Math.random() * 600, t);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, t);
+    ng.gain.linearRampToValueAtTime(0.055, t + 0.012);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+    n.connect(f).connect(ng).connect(ctx.destination);
+    n.start(t, Math.random() * 0.18, 0.09);
+  }
+}
+
 class MazeEditorSurface {
   constructor(root, {
     getLang = () => 'zh',
     getThemeColors = () => ({ ground: '#efede8', wall: '#3f4550', page: '#f3f1eb', dark: false }),
+    isSoundEnabled = () => true,
     onChange = null,
     compact = false,
   } = {}) {
     this.root = root;
     this.getLang = getLang;
     this.getThemeColors = getThemeColors;
+    this.sfx = new EditorSounds(isSoundEnabled);
     this.onChange = onChange;
     this.compact = compact;
 
@@ -678,22 +849,27 @@ class MazeEditorSurface {
     this.redoStack = [];
   }
 
-  commitMutation() {
+  commitMutation({ skipReachable = false } = {}) {
     this.model.prune();
     if (this.selectedSpawnKey && !this.model.spawns.has(this.selectedSpawnKey)) {
       this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
     }
-    this.reachableSet = this.model.reachableSet();
-    this.syncControls();
+    if (!skipReachable) this.reachableSet = this.model.reachableSet();
+    const data = this.model.toData();
+    const analysis = this.model.tiles.size < 2
+      ? { ok: false, solidCount: this.model.tiles.size, reachableCount: this.model.tiles.size, warnings: ['too_small'] }
+      : analyseCustomMap(data);
+    const dirty = canonicalMapHash(data) !== this.initialHash;
+    this.syncControls({ data, analysis });
     this.scheduleFrame();
-    this.onChange?.(this.getMap(), { dirty: this.dirty });
+    this.onChange?.(data, { dirty, analysis });
   }
 
   // ---- Animations (deduped so center-axis mirrored tiles NEVER double-pop/flash!) ----
   triggerPop(key, kind = 'tile') {
     const existing = this.popAnims.get(key);
     if (existing && existing.t < 0.04) return;
-    this.popAnims.set(key, { t: 0, dur: kind === 'spawn' ? 0.28 : 0.19, kind });
+    this.popAnims.set(key, { t: 0, dur: kind === 'spawn' ? 0.28 : kind === 'tile' ? 0.24 : 0.19, kind });
     this.scheduleFrame();
   }
 
@@ -711,165 +887,231 @@ class MazeEditorSurface {
     return [x1, y1, x1, y1 + s];
   }
 
+  _pushParticle(p) {
+    if (this.particles.length >= 240) this.particles.shift();
+    this.particles.push(p);
+  }
+
+  _edgeWorldCoords(ori, ex, ey) {
+    return ori === 'h' ? [ex, ey + 1, ex + 1, ey + 1] : [ex, ey, ex, ey + 1];
+  }
+
+  pxToWorld(px, py) {
+    const s = Math.max(1, this.view.s || 48);
+    return [(px - this.view.ox) / s, (py - this.view.oy) / s];
+  }
+
+  /** Heavy stone-slab slam FX: ground-hugging radial dust plumes (drawn UNDER walls!)
+   *  + tiny ejected grit + sharp impact shockwave + camera shake. */
   spawnBuildTileFX(gx, gy, color) {
-    const [x0, y0] = this.cellToPx(gx, gy);
-    const s = this.view.s;
-    const cx = x0 + s / 2, cy = y0 + s / 2;
+    const cx = gx + 0.5, cy = gy + 0.5;
+    // 4 edge-burst directional dust plumes + 4 corner plumes hugging the ground under walls.
+    const dirs = [
+      [0, -1], [1, 0], [0, 1], [-1, 0],
+      [-0.78, -0.78], [0.78, -0.78], [0.78, 0.78], [-0.78, 0.78],
+    ];
+    for (let i = 0; i < dirs.length; i++) {
+      const [dx, dy] = dirs[i];
+      const count = i < 4 ? 2 : 1;
+      for (let j = 0; j < count; j++) {
+        const spread = (Math.random() - 0.5) * 0.42;
+        const cos = Math.cos(spread), sin = Math.sin(spread);
+        const rx = dx * cos - dy * sin;
+        const ry = dx * sin + dy * cos;
+        const spd = (i < 4 ? 1.45 : 1.15) + Math.random() * 0.95;
+        this._pushParticle({
+          layer: 'under',
+          kind: 'slam-dust',
+          wx: cx + dx * 0.44 + (Math.random() - 0.5) * 0.14,
+          wy: cy + dy * 0.44 + (Math.random() - 0.5) * 0.14,
+          wvx: rx * spd,
+          wvy: ry * spd,
+          wSize: 0.13 + Math.random() * 0.08,
+          seed: Math.random() * 100,
+          rot: Math.random() * Math.PI * 2,
+          vr: (Math.random() - 0.5) * 2.2,
+          t: -0.05, dur: 0.34 + Math.random() * 0.16, color,
+        });
+      }
+    }
+    // Small fast grit specks ejected outward from under the slammed slab.
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
-      const spd = 28 + Math.random() * 34;
-      this.particles.push({
-        kind: 'wisp',
-        x: cx + Math.cos(a) * s * 0.28,
-        y: cy + Math.sin(a) * s * 0.28,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd,
-        size: 4 + Math.random() * 3,
-        seed: Math.random() * 100,
-        rot: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 2.5,
-        t: 0, dur: 0.28 + Math.random() * 0.12, color,
+      const spd = 1.6 + Math.random() * 1.4;
+      this._pushParticle({
+        layer: 'under',
+        kind: 'gravel',
+        wx: cx + Math.cos(a) * 0.46,
+        wy: cy + Math.sin(a) * 0.46,
+        wvx: Math.cos(a) * spd,
+        wvy: Math.sin(a) * spd,
+        z: 0, vz: 0.9 + Math.random() * 0.6, gravityZ: 5.5,
+        ww: 0.055 + Math.random() * 0.035, wh: 0.05 + Math.random() * 0.03,
+        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 14,
+        t: -0.04, dur: 0.32 + Math.random() * 0.14, color,
       });
     }
-    this.particles.push({
+    this._pushParticle({
+      layer: 'under',
       kind: 'tile-burst',
-      x: cx, y: cy, vx: 0, vy: 0, size: s,
-      rot: 0, vr: 0, t: 0, dur: 0.26, color,
+      wx: cx, wy: cy, wvx: 0, wvy: 0, wSize: 1.0,
+      rot: 0, vr: 0, t: -0.04, dur: 0.28, color,
     });
+    this.shake = Math.max(this.shake, 3.3);
     this.scheduleFrame();
   }
 
-  spawnWallDust(x1, y1, x2, y2, color) {
-    const horizontal = Math.abs(y2 - y1) < 0.01;
-    const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    for (let i = 0; i < 7; i++) {
-      const along = (i / 6 - 0.5) * len * 0.9;
+  spawnWallDustWorld(ori, ex, ey, color, { shakeStrength = 2.0, layer = 'under' } = {}) {
+    const [wx1, wy1, wx2, wy2] = this._edgeWorldCoords(ori, ex, ey);
+    const horizontal = ori === 'h';
+    const midX = (wx1 + wx2) / 2, midY = (wy1 + wy2) / 2;
+    for (let i = 0; i < 8; i++) {
+      const along = ((i + 0.5) / 8 - 0.5) * 0.92 + (Math.random() - 0.5) * 0.10;
       const side = i % 2 === 0 ? 1 : -1;
-      this.particles.push({
+      const spd = 0.85 + Math.random() * 0.72;
+      this._pushParticle({
+        layer,
         kind: 'wisp',
-        x: midX + (horizontal ? along : 0),
-        y: midY + (horizontal ? 0 : along),
-        vx: horizontal ? (Math.random() - 0.5) * 22 : side * (26 + Math.random() * 28),
-        vy: horizontal ? side * (26 + Math.random() * 28) : (Math.random() - 0.5) * 22,
-        size: 3.2 + Math.random() * 3.0,
+        wx: midX + (horizontal ? along : 0),
+        wy: midY + (horizontal ? 0 : along),
+        wvx: horizontal ? (Math.random() - 0.5) * 0.35 : side * spd,
+        wvy: horizontal ? side * spd : (Math.random() - 0.5) * 0.35,
+        wSize: 0.09 + Math.random() * 0.055,
         seed: Math.random() * 100,
         rot: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 3.2,
-        t: 0, dur: 0.34 + Math.random() * 0.16, color,
+        vr: (Math.random() - 0.5) * 2.8,
+        t: 0, dur: 0.36 + Math.random() * 0.18, color,
       });
     }
-    this.shake = Math.max(this.shake, 1.5);
+    for (const end of [-0.5, 0.5]) {
+      this._pushParticle({
+        layer,
+        kind: 'wisp',
+        wx: midX + (horizontal ? end : 0),
+        wy: midY + (horizontal ? 0 : end),
+        wvx: horizontal ? Math.sign(end) * (0.75 + Math.random() * 0.4) : (Math.random() - 0.5) * 0.45,
+        wvy: horizontal ? (Math.random() - 0.5) * 0.45 : Math.sign(end) * (0.75 + Math.random() * 0.4),
+        wSize: 0.08 + Math.random() * 0.04,
+        seed: Math.random() * 100,
+        rot: Math.random() * Math.PI * 2,
+        vr: (Math.random() - 0.5) * 2.8,
+        t: 0, dur: 0.32 + Math.random() * 0.14, color,
+      });
+    }
+    if (shakeStrength > 0) this.shake = Math.max(this.shake, shakeStrength);
     this.scheduleFrame();
   }
 
-  spawnWallShatter(x1, y1, x2, y2, color) {
-    // Rich angular masonry shards + jagged smoke wisps matching the broken wall color!
-    const horizontal = Math.abs(y2 - y1) < 0.01;
-    const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    const thick = Math.max(4.5, this.view.s / 10);
-    const pieces = 6 + Math.floor(Math.random() * 3);
+  spawnWallShatterWorld(ori, ex, ey, color, { shakeStrength = 3.0 } = {}) {
+    const [wx1, wy1, wx2, wy2] = this._edgeWorldCoords(ori, ex, ey);
+    const horizontal = ori === 'h';
+    const midX = (wx1 + wx2) / 2, midY = (wy1 + wy2) / 2;
+    const pieces = 5 + Math.floor(Math.random() * 3);
     for (let i = 0; i < pieces; i++) {
       const fc = (i + 0.5) / pieces - 0.5;
       const side = i % 2 === 0 ? 1 : -1;
       const slant = (Math.random() - 0.5) * 0.45;
-      this.particles.push({
+      this._pushParticle({
+        layer: 'over',
         kind: 'wall-shard',
-        x: midX + (horizontal ? fc * len : 0),
-        y: midY + (horizontal ? 0 : fc * len),
-        vx: (horizontal ? fc * 42 : side * (50 + Math.random() * 48)) + (Math.random() - 0.5) * 20,
-        vy: (horizontal ? side * (50 + Math.random() * 48) : fc * 42) - 16,
-        z: 0, vz: 0.85 + Math.random() * 0.75, gravityZ: 5.8,
-        w: Math.max(5.5, len / pieces + 2.5), h: thick * (0.75 + Math.random() * 0.5), slant,
-        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 8.5,
-        rest: 0, maxRest: 0.45 + Math.random() * 0.22, lands: true,
+        wx: midX + (horizontal ? fc : 0),
+        wy: midY + (horizontal ? 0 : fc),
+        wvx: (horizontal ? fc * 0.85 : side * (1.05 + Math.random() * 0.95)) + (Math.random() - 0.5) * 0.35,
+        wvy: (horizontal ? side * (1.05 + Math.random() * 0.95) : fc * 0.85) - 0.25,
+        z: 0, vz: 0.85 + Math.random() * 0.72, gravityZ: 5.8,
+        ww: Math.max(0.11, 1 / pieces + 0.045), wh: 0.085 + Math.random() * 0.045, slant,
+        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 8.2,
+        rest: 0, maxRest: 0.44 + Math.random() * 0.22, lands: true,
         t: 0, dur: 1.2, color,
       });
     }
     for (let i = 0; i < 6; i++) {
       const fc = (Math.random() - 0.5) * 0.9;
       const side = Math.random() < 0.5 ? 1 : -1;
-      this.particles.push({
+      this._pushParticle({
+        layer: 'over',
         kind: 'gravel',
-        x: midX + (horizontal ? fc * len : 0),
-        y: midY + (horizontal ? 0 : fc * len),
-        vx: horizontal ? (Math.random() - 0.5) * 45 : side * (62 + Math.random() * 55),
-        vy: horizontal ? side * (62 + Math.random() * 55) : (Math.random() - 0.5) * 45,
+        wx: midX + (horizontal ? fc : 0),
+        wy: midY + (horizontal ? 0 : fc),
+        wvx: horizontal ? (Math.random() - 0.5) * 0.9 : side * (1.25 + Math.random() * 1.1),
+        wvy: horizontal ? side * (1.25 + Math.random() * 1.1) : (Math.random() - 0.5) * 0.9,
         z: 0, vz: 1.1 + Math.random() * 0.8, gravityZ: 6.2,
-        w: 2.5 + Math.random() * 2.5, h: 2.5 + Math.random() * 2.5,
+        ww: 0.052 + Math.random() * 0.042, wh: 0.048 + Math.random() * 0.042,
         rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 16,
         t: 0, dur: 0.46 + Math.random() * 0.18, color,
       });
     }
-    this.spawnWallDust(x1, y1, x2, y2, color);
-    this.shake = Math.max(this.shake, 3.0);
+    this.spawnWallDustWorld(ori, ex, ey, color, { shakeStrength: 0, layer: 'under' });
+    if (shakeStrength > 0) this.shake = Math.max(this.shake, shakeStrength);
   }
 
   spawnTileCrumble(gx, gy, color) {
-    const [x0, y0] = this.cellToPx(gx, gy);
-    const s = this.view.s;
-    const cx = x0 + s / 2, cy = y0 + s / 2;
+    const cx = gx + 0.5, cy = gy + 0.5;
     const wedges = 6 + Math.floor(Math.random() * 2);
     for (let i = 0; i < wedges; i++) {
       const a0 = (i / wedges) * Math.PI * 2;
       const a1 = ((i + 1) / wedges) * Math.PI * 2;
       const am = (a0 + a1) / 2;
-      const spd = 28 + Math.random() * 44;
-      this.particles.push({
+      const spd = 0.55 + Math.random() * 0.85;
+      this._pushParticle({
+        layer: 'over',
         kind: 'slab',
-        x: cx + Math.cos(am) * s * 0.16, y: cy + Math.sin(am) * s * 0.16,
-        vx: Math.cos(am) * spd, vy: Math.sin(am) * spd,
-        z: 0, vz: 0.35 + Math.random() * 0.42, gravityZ: 4.8,
-        r0: s * (0.28 + Math.random() * 0.14), aSpan: a1 - a0,
+        wx: cx + Math.cos(am) * 0.16, wy: cy + Math.sin(am) * 0.16,
+        wvx: Math.cos(am) * spd, wvy: Math.sin(am) * spd,
+        z: 0, vz: 0.30 + Math.random() * 0.38, gravityZ: 5.0,
+        wr0: 0.28 + Math.random() * 0.14, aSpan: a1 - a0,
         rot: am, vr: (Math.random() - 0.5) * 3.8,
         t: 0, dur: 0.56 + Math.random() * 0.16, color, darken: true,
       });
     }
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 52 + Math.random() * 82;
-      this.particles.push({
+      const spd = 1.0 + Math.random() * 1.6;
+      this._pushParticle({
+        layer: 'over',
         kind: 'gravel',
-        x: cx + Math.cos(a) * s * 0.14, y: cy + Math.sin(a) * s * 0.14,
-        vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+        wx: cx + Math.cos(a) * 0.14, wy: cy + Math.sin(a) * 0.14,
+        wvx: Math.cos(a) * spd, wvy: Math.sin(a) * spd,
         z: 0, vz: 0.9 + Math.random() * 0.95, gravityZ: 5.2,
-        w: 3 + Math.random() * 3.8, h: 2.5 + Math.random() * 3.5,
+        ww: 0.06 + Math.random() * 0.075, wh: 0.05 + Math.random() * 0.065,
         rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 14,
         t: 0, dur: 0.48 + Math.random() * 0.2, color, darken: true,
       });
     }
+    // Dust stays strictly UNDER remaining walls so floor debris never smears across walls!
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-      this.particles.push({
-        kind: 'wisp',
-        x: cx + Math.cos(a) * s * 0.22, y: cy + Math.sin(a) * s * 0.22,
-        vx: Math.cos(a) * (24 + Math.random() * 32),
-        vy: Math.sin(a) * (24 + Math.random() * 32),
-        size: 4.5 + Math.random() * 4.5,
+      this._pushParticle({
+        layer: 'under',
+        kind: 'slam-dust',
+        wx: cx + Math.cos(a) * 0.22, wy: cy + Math.sin(a) * 0.22,
+        wvx: Math.cos(a) * (0.65 + Math.random() * 0.85),
+        wvy: Math.sin(a) * (0.65 + Math.random() * 0.85),
+        wSize: 0.12 + Math.random() * 0.085,
         seed: Math.random() * 100,
         rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 2.2,
-        t: 0, dur: 0.52 + Math.random() * 0.22, color,
+        t: 0, dur: 0.48 + Math.random() * 0.22, color,
       });
     }
     this.shake = Math.max(this.shake, 4.4);
     this.scheduleFrame();
   }
 
-  /** Spray-can mist cone, saturated splatter flecks & organic wet sheen. */
-  emitSprayBurst(px, py, color, count = 10) {
+  /** Spray-can mist cone in world coords so panning/zooming stays locked. */
+  emitSprayBurstWorld(wx, wy, color, count = 10) {
     for (let i = 0; i < count; i++) {
+      if (this.sprayMist.length >= 160) this.sprayMist.shift();
       const a = Math.random() * Math.PI * 2;
-      const dist = Math.random() * 14;
-      const spd = 18 + Math.random() * 68;
+      const dist = Math.random() * 0.26;
+      const spd = 0.36 + Math.random() * 1.35;
       const isMist = i % 3 === 0;
       this.sprayMist.push({
         kind: isMist ? 'mist' : 'drop',
-        x: px + Math.cos(a) * dist * 0.45,
-        y: py + Math.sin(a) * dist * 0.45,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd + (isMist ? 0 : 12),
-        size: isMist ? (7 + Math.random() * 10) : (1.5 + Math.random() * 3.0),
+        wx: wx + Math.cos(a) * dist * 0.45,
+        wy: wy + Math.sin(a) * dist * 0.45,
+        wvx: Math.cos(a) * spd,
+        wvy: Math.sin(a) * spd + (isMist ? 0 : 0.24),
+        wSize: isMist ? (0.14 + Math.random() * 0.18) : (0.03 + Math.random() * 0.055),
         t: 0,
         dur: isMist ? (0.34 + Math.random() * 0.20) : (0.48 + Math.random() * 0.30),
         color,
@@ -899,15 +1141,14 @@ class MazeEditorSurface {
     for (let gy = sb.minY; gy <= sb.maxY; gy++) {
       if (!this.model.hasTile(gx, gy)) continue;
       const col = this.model.floorColors.get(tk(gx, gy)) ?? floorDef;
-      const [x0, y0] = this.cellToPx(gx, gy);
-      const s = this.view.s;
       for (let i = 0; i < 6; i++) {
+        if (this.dissolveParticles.length >= 140) this.dissolveParticles.shift();
         this.dissolveParticles.push({
-          x: this.view.ox + sweepWorldX * s + (Math.random() - 0.5) * 6,
-          y: y0 + Math.random() * s,
-          vx: 16 + Math.random() * 58,
-          vy: (Math.random() - 0.5) * 44,
-          size: 2.2 + Math.random() * 3.8,
+          wx: sweepWorldX + (Math.random() - 0.5) * 0.12,
+          wy: gy + Math.random(),
+          wvx: 0.32 + Math.random() * 1.15,
+          wvy: (Math.random() - 0.5) * 0.85,
+          wSize: 0.045 + Math.random() * 0.075,
           t: 0,
           dur: 0.42 + Math.random() * 0.34,
           color: col,
@@ -969,13 +1210,21 @@ class MazeEditorSurface {
     const cyWorld = (sb.minY + sb.maxY + 1) / 2;
     return {
       cssW, cssH, availH, fitS, s,
+      cxWorld, cyWorld,
       ox: cssW / 2 - cxWorld * s + this.panX,
       oy: availH / 2 - cyWorld * s + this.panY,
       shownBounds: sb,
     };
   }
 
+  isVisible() {
+    if (!this.root?.isConnected) return false;
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    return !this.root.closest('[hidden]');
+  }
+
   hasActiveAnimations() {
+    if (!this.isVisible()) return false;
     if (this.popAnims.size || this.paintReveals.size || this.particles.length || this.dissolveParticles.length
         || this.sprayMist.length || this.spawnRings.length || this.mirrorAnim || this.hideHalfAnim || this.shake > 0.05) {
       return true;
@@ -985,7 +1234,10 @@ class MazeEditorSurface {
         || Math.abs(this.targetPanY - this.panY) > 0.25) {
       return true;
     }
-    if (this.model.spawns.size > 0) return true;
+    // Only keep idle rotation running if an active 360° spinning spawn exists while visible.
+    for (const sp of this.model.spawns.values()) {
+      if ((sp.angleSpread ?? 360) >= 360) return true;
+    }
     if ((this.tool === 'spawn' || this.tool === 'build') && this.hover) return true;
     if (this.view.ready) {
       const target = this.computeTargetView();
@@ -997,12 +1249,13 @@ class MazeEditorSurface {
   }
 
   scheduleFrame() {
-    if (this._raf) return;
+    if (this._raf || !this.isVisible()) return;
     this._raf = requestAnimationFrame((ts) => this.tick(ts));
   }
 
   tick(ts) {
     this._raf = 0;
+    if (!this.isVisible()) { this._lastTs = 0; return; }
     const dt = this._lastTs ? Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000)) : 1 / 60;
     this._lastTs = ts;
     this.spinAngle = (this.spinAngle + dt * 28) % 360;
@@ -1016,44 +1269,47 @@ class MazeEditorSurface {
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 22);
     for (const [k, a] of this.popAnims) { a.t += dt; if (a.t >= a.dur) this.popAnims.delete(k); }
     for (const [k, r] of this.paintReveals) { r.t += dt; if (r.t >= r.dur) this.paintReveals.delete(k); }
+    const removeAt = (arr, idx) => { const last = arr.length - 1; if (idx !== last) arr[idx] = arr[last]; arr.pop(); };
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.t += dt;
+      if (p.t < 0) continue;
       if (p.lands && p.landed) {
         p.rest += dt;
-        if (p.rest >= p.maxRest) this.particles.splice(i, 1);
+        if (p.rest >= p.maxRest) removeAt(this.particles, i);
         continue;
       }
-      if (p.t >= p.dur && !p.lands) { this.particles.splice(i, 1); continue; }
+      if (p.t >= p.dur && !p.lands) { removeAt(this.particles, i); continue; }
       if (p.gravityZ) {
         p.vz -= p.gravityZ * dt;
         p.z += p.vz * dt;
         if (p.lands && p.z <= 0 && p.vz < 0) {
           p.z = 0;
-          if (Math.abs(p.vz) > 0.7) { p.vz *= -0.32; p.vx *= 0.45; p.vy *= 0.45; p.vr *= 0.45; }
-          else { p.landed = true; p.vx = 0; p.vy = 0; p.vr = 0; }
+          if (Math.abs(p.vz) > 0.7) { p.vz *= -0.32; p.wvx *= 0.45; p.wvy *= 0.45; p.vr *= 0.45; }
+          else { p.landed = true; p.wvx = 0; p.wvy = 0; p.vr = 0; }
         }
       }
-      p.x += p.vx * dt; p.y += p.vy * dt;
-      if (p.gravity) p.vy += p.gravity * dt;
-      p.rot += p.vr * dt; p.vx *= Math.pow(0.28, dt); p.vy *= Math.pow(0.28, dt);
+      p.wx += p.wvx * dt; p.wy += p.wvy * dt;
+      p.rot += p.vr * dt;
+      const drag = p.kind === 'slam-dust' ? Math.pow(0.09, dt) : Math.pow(0.28, dt);
+      p.wvx *= drag; p.wvy *= drag;
     }
     for (let i = this.sprayMist.length - 1; i >= 0; i--) {
       const m = this.sprayMist[i];
       m.t += dt;
-      if (m.t >= m.dur) { this.sprayMist.splice(i, 1); continue; }
-      m.x += m.vx * dt; m.y += m.vy * dt;
-      m.vx *= Math.pow(0.08, dt);
-      m.vy *= Math.pow(0.10, dt);
+      if (m.t >= m.dur) { removeAt(this.sprayMist, i); continue; }
+      m.wx += m.wvx * dt; m.wy += m.wvy * dt;
+      m.wvx *= Math.pow(0.08, dt);
+      m.wvy *= Math.pow(0.10, dt);
     }
     for (let i = this.dissolveParticles.length - 1; i >= 0; i--) {
       const d = this.dissolveParticles[i];
       d.t += dt;
-      if (d.t >= d.dur) { this.dissolveParticles.splice(i, 1); continue; }
-      d.x += d.vx * dt;
-      d.y += d.vy * dt;
-      d.vx *= Math.pow(0.35, dt);
-      d.vy *= Math.pow(0.35, dt);
+      if (d.t >= d.dur) { removeAt(this.dissolveParticles, i); continue; }
+      d.wx += d.wvx * dt;
+      d.wy += d.wvy * dt;
+      d.wvx *= Math.pow(0.35, dt);
+      d.wvy *= Math.pow(0.35, dt);
     }
     if (this.mirrorAnim) {
       this.mirrorAnim.t += dt;
@@ -1192,7 +1448,7 @@ class MazeEditorSurface {
     this.scheduleFrame();
   }
 
-  syncControls() {
+  syncControls({ data: preData = null, analysis: preAnalysis = null } = {}) {
     const c = copyFor(this.getLang());
     for (const btn of this.root.querySelectorAll('[data-kme-tool]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.kmeTool === this.tool));
@@ -1246,18 +1502,20 @@ class MazeEditorSurface {
     const hint = this.root.querySelector('[data-kme-hint]');
     if (hint) hint.textContent = this.tool === 'spawn' ? c.hintSpawn : this.tool === 'paint' ? c.hintPaint : c.hintBuild;
 
-    const data = this.model.toData();
-    const analysis = this.model.tiles.size < 2
+    const data = preData ?? this.model.toData();
+    const analysis = preAnalysis ?? (this.model.tiles.size < 2
       ? { ok: false, solidCount: this.model.tiles.size, reachableCount: this.model.tiles.size, warnings: ['too_small'] }
-      : analyseCustomMap(data);
+      : analyseCustomMap(data));
     const pill = this.root.querySelector('[data-kme-status]');
     if (pill) {
       const oversized = Boolean(analysis.oversizedAi);
-      pill.dataset.ok = analysis.ok ? (oversized ? 'warn' : '1') : '0';
+      const holed = Boolean(analysis.hasHoles);
+      pill.dataset.ok = analysis.ok ? ((oversized || holed) ? 'warn' : '1') : '0';
       if (analysis.warnings.includes('too_small')) pill.textContent = c.warnSmall;
       else if (analysis.warnings.includes('enclosed_spawn')) pill.textContent = c.warnEnclosed;
       else if (analysis.warnings.includes('spawns_disconnected')) pill.textContent = c.warnSpawns;
       else if (oversized) pill.textContent = c.warnOversizedAi(data.width, data.height);
+      else if (holed) pill.textContent = c.warnHolesAi;
       else if (analysis.warnings.includes('single_spawn')) pill.textContent = c.warnSingleSpawn;
       else if (analysis.warnings.includes('disconnected_tiles')) pill.textContent = `${c.warnDisconnected} · ${analysis.reachableCount}/${analysis.solidCount}`;
       else pill.textContent = c.okLabel(analysis.solidCount, analysis.spawnCount);
@@ -1364,10 +1622,15 @@ class MazeEditorSurface {
         if (sp) {
           this.pushUndo();
           const [sx, sy] = pk(this.selectedSpawnKey);
-          this.spawnHologramRing(sx, sy, sp.role, true);
-          this.model.spawns.delete(this.selectedSpawnKey);
+          for (const [tx, ty] of this.mirrorTileCoords(sx, sy)) {
+            const partner = this.model.spawns.get(tk(tx, ty));
+            if (!partner) continue;
+            this.spawnHologramRing(tx, ty, partner.role, true);
+            this.model.spawns.delete(tk(tx, ty));
+          }
+          this.sfx.spawnHologram(false);
           this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
-          this.commitMutation();
+          this.commitMutation({ skipReachable: true });
         }
       } else if (act === 'undo' && this.undoStack.length) {
         this.redoStack.push(this.model.clone());
@@ -1422,9 +1685,14 @@ class MazeEditorSurface {
       if (clean) { this.paintColour = clean; this.paintColourChosen = true; this.syncControls(); }
     });
 
+    let sliderUndoArmed = false;
     const onAngleSlider = (field) => (e) => {
       const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
       if (!sel) return;
+      if (!sliderUndoArmed) {
+        this.pushUndo();
+        sliderUndoArmed = true;
+      }
       const val = Number(e.target.value);
       if (field === 'base') {
         sel.baseAngle = clampDeg(val);
@@ -1441,12 +1709,15 @@ class MazeEditorSurface {
           mSp.angleSpread = sel.angleSpread;
         }
       }
-      this.syncControls();
-      this.scheduleFrame();
-      this.onChange?.(this.getMap(), { dirty: this.dirty });
+      this.commitMutation({ skipReachable: true });
     };
-    this.root.querySelector('[data-kme-base]')?.addEventListener('input', onAngleSlider('base'));
-    this.root.querySelector('[data-kme-spread]')?.addEventListener('input', onAngleSlider('spread'));
+    const clearSliderUndo = () => { sliderUndoArmed = false; };
+    const baseSlider = this.root.querySelector('[data-kme-base]');
+    const spreadSlider = this.root.querySelector('[data-kme-spread]');
+    baseSlider?.addEventListener('input', onAngleSlider('base'));
+    spreadSlider?.addEventListener('input', onAngleSlider('spread'));
+    baseSlider?.addEventListener('change', clearSliderUndo);
+    spreadSlider?.addEventListener('change', clearSliderUndo);
 
     this.canvas.addEventListener('pointermove', (e) => this.handlePointerMove(e));
     this.canvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
@@ -1465,9 +1736,7 @@ class MazeEditorSurface {
       const factor = Math.exp(-e.deltaY * 0.0012);
       const nextZoom = Math.max(0.65, Math.min(2.6, this.targetZoom * factor));
       if (Math.abs(nextZoom - this.targetZoom) < 0.001) return;
-      const sb = target.shownBounds;
-      const cxWorld = (sb.minX + sb.maxX + 1) / 2;
-      const cyWorld = (sb.minY + sb.maxY + 1) / 2;
+      const { cxWorld, cyWorld } = target;
       const curS = target.fitS * this.targetZoom;
       const curOx = target.cssW / 2 - cxWorld * curS + this.targetPanX;
       const curOy = target.availH / 2 - cyWorld * curS + this.targetPanY;
@@ -1488,9 +1757,50 @@ class MazeEditorSurface {
     };
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
     this._onKeyDown = (e) => {
-      if (e.code === 'Space' && !e.repeat && this.canvas.matches(':hover')) {
-        this.spacePanning = true;
-        this.canvas.style.cursor = 'grab';
+      if (!this.isVisible()) return;
+      const ae = document.activeElement;
+      if (ae && (ae.matches?.('input, textarea, select') || ae.isContentEditable)) return;
+      const openDlg = document.querySelector('dialog[open]');
+      if (openDlg && !openDlg.contains(this.root)) return;
+      if (e.code === 'Space' && this.canvas.matches(':hover')) {
+        e.preventDefault();
+        if (!e.repeat) {
+          this.spacePanning = true;
+          this.canvas.style.cursor = 'grab';
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey && this.undoStack.length) {
+          e.preventDefault();
+          this.redoStack.push(this.model.clone());
+          this.model = this.undoStack.pop();
+          this.commitMutation();
+          return;
+        }
+        if ((k === 'y' || (k === 'z' && e.shiftKey)) && this.redoStack.length) {
+          e.preventDefault();
+          this.undoStack.push(this.model.clone());
+          this.model = this.redoStack.pop();
+          this.commitMutation();
+          return;
+        }
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === '1' || k === '2' || k === '3') {
+        this.tool = k === '1' ? 'build' : k === '2' ? 'spawn' : 'paint';
+        if (this.tool === 'spawn' && !this.selectedSpawnKey) this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        this.syncControls(); this.scheduleFrame(); return;
+      }
+      if (k === 'm') {
+        this.root.querySelector('[data-kme-act="mirror"]')?.click();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.tool === 'spawn' && this.selectedSpawnKey) {
+        e.preventDefault();
+        this.root.querySelector('[data-kme-act="remove-spawn"]')?.click();
       }
     };
     this._onKeyUp = (e) => {
@@ -1685,9 +1995,11 @@ class MazeEditorSurface {
               this.model.wallColors.set(`${ori}:${ex}:${ey}`, this.paintColour);
             }
             this.triggerPop(`w:${ori}:${ex}:${ey}`, 'wall');
-            this.spawnWallDust(x1, y1, x2, y2, this.paintColourChosen ? this.paintColour : wallDef);
+            this.spawnWallDustWorld(ori, ex, ey, this.paintColourChosen ? this.paintColour : wallDef);
+            this.sfx.slamWall();
           } else {
-            this.spawnWallShatter(x1, y1, x2, y2, prevColor);
+            this.spawnWallShatterWorld(ori, ex, ey, prevColor);
+            this.sfx.smash(0.78);
           }
         }
         return changed;
@@ -1710,17 +2022,39 @@ class MazeEditorSurface {
             this.triggerPop(`t:${tx},${ty}`, 'tile');
             this.spawnBuildTileFX(tx, ty, this.paintColourChosen ? this.paintColour : floorDef);
           }
+          this.sfx.slamTile();
           return true;
         }
-        // Remove tile(s) cleanly (keep at least 1 tile so map never vanishes!)
+        // Remove tile(s) cleanly (keep at least 1 tile) AND shatter any walls destroyed alongside them!
         const toDel = targets.filter(([tx, ty]) => this.model.hasTile(tx, ty) && !this.dragVisited.has(`t:${tx},${ty}`));
         if (!toDel.length || this.model.tiles.size - toDel.length < 1) return false;
+        const delSet = new Set(toDel.map(([tx, ty]) => tk(tx, ty)));
+        const candidateEdges = new Map();
+        const addEdge = (ori, ex, ey) => {
+          const ek = `${ori}:${ex}:${ey}`;
+          if (candidateEdges.has(ek)) return;
+          const had = ori === 'h' ? this.model.hasHWall(ex, ey) : this.model.hasVWall(ex, ey);
+          if (had) candidateEdges.set(ek, [ori, ex, ey, this.model.wallColors.get(ek) ?? wallDef]);
+        };
         for (const [tx, ty] of toDel) {
+          // 4 perimeter/adjacent edges of this tile
+          addEdge('h', tx, ty - 1);
+          addEdge('h', tx, ty);
+          addEdge('v', tx, ty);
+          addEdge('v', tx + 1, ty);
           const prevCol = this.model.floorColors.get(tk(tx, ty)) ?? floorDef;
           this.model.tiles.delete(tk(tx, ty));
           this.dragVisited.add(`t:${tx},${ty}`);
           this.spawnTileCrumble(tx, ty, prevCol);
         }
+        for (const [, [ori, ex, ey, col]] of candidateEdges) {
+          const stillHas = ori === 'h' ? this.model.hasHWall(ex, ey) : this.model.hasVWall(ex, ey);
+          // Only shatter edges that truly disappeared (walls retained as a surviving neighbor's outer boundary stay intact).
+          if (!stillHas) {
+            this.spawnWallShatterWorld(ori, ex, ey, col, { shakeStrength: 0 });
+          }
+        }
+        this.sfx.smash(1.0);
         this.model.prune();
         return true;
       }
@@ -1734,6 +2068,7 @@ class MazeEditorSurface {
         if (!this.model.spawns.has(key)) return false;
         this.selectedSpawnKey = key;
         this.spawnHologramRing(hit.gx, hit.gy, this.model.spawns.get(key).role);
+        this.sfx.spawnHologram(true);
         this.syncControls(); this.scheduleFrame();
         return false;
       }
@@ -1746,6 +2081,7 @@ class MazeEditorSurface {
           this.spawnHologramRing(tx, ty, sp.role, true);
           this.model.spawns.delete(tk(tx, ty));
         }
+        this.sfx.spawnHologram(false);
         this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
         return true;
       }
@@ -1757,6 +2093,7 @@ class MazeEditorSurface {
         this.triggerPop(`s:${tx},${ty}`, 'spawn');
         this.spawnHologramRing(tx, ty, role);
       });
+      this.sfx.spawnHologram(true);
       this.selectedSpawnKey = key;
       return true;
     }
@@ -1765,7 +2102,9 @@ class MazeEditorSurface {
       const now = performance.now();
       if (now - this.lastSprayEmit > 26) {
         this.lastSprayEmit = now;
-        this.emitSprayBurst(hit.px, hit.py, this.paintColour, 7);
+        const [wx, wy] = this.pxToWorld(hit.px, hit.py);
+        this.emitSprayBurstWorld(wx, wy, this.paintColour, 7);
+        this.sfx.spray();
       }
       // Stroke target is locked strictly on pointerdown (wall OR floor).
       if (dragMode.kind === 'paint-wall' && hit.edge) {
@@ -1777,12 +2116,13 @@ class MazeEditorSurface {
           if (prev.toLowerCase() === this.paintColour.toLowerCase()) continue;
           this.model.useThemeColors = false;
           this.model.wallColors.set(k, this.paintColour);
-          const [x1, y1, x2, y2] = this.edgeCoordsPx(ori, ex, ey);
-          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-          this.triggerPaintReveal(`${ori}:${ex},${ey}`, prev, this.paintColour, mx, my, { dur: 0.42 });
-          this.emitSprayBurst(mx, my, this.paintColour, 12);
+          const [wx1, wy1, wx2, wy2] = this._edgeWorldCoords(ori, ex, ey);
+          const [px1, py1, px2, py2] = this.edgeCoordsPx(ori, ex, ey);
+          this.triggerPaintReveal(`${ori}:${ex},${ey}`, prev, this.paintColour, (px1 + px2) / 2, (py1 + py2) / 2, { dur: 0.42 });
+          this.emitSprayBurstWorld((wx1 + wx2) / 2, (wy1 + wy2) / 2, this.paintColour, 12);
           changed = true;
         }
+        if (changed) this.sfx.spray();
         return changed;
       }
       if (dragMode.kind === 'paint-floor' && this.model.hasTile(hit.gx, hit.gy)) {
@@ -1796,9 +2136,10 @@ class MazeEditorSurface {
           this.model.floorColors.set(k, this.paintColour);
           const [cx, cy] = this.cellToPx(tx + 0.5, ty + 0.5);
           this.triggerPaintReveal(`f:${tx},${ty}`, prev, this.paintColour, cx, cy, { dur: 0.48 });
-          this.emitSprayBurst(cx, cy, this.paintColour, 14);
+          this.emitSprayBurstWorld(tx + 0.5, ty + 0.5, this.paintColour, 14);
           changed = true;
         }
+        if (changed) this.sfx.spray();
         return changed;
       }
     }
@@ -1860,7 +2201,9 @@ class MazeEditorSurface {
       if (hit.edge) dragMode = { kind: 'paint-wall' };
       else if (this.model.hasTile(hit.gx, hit.gy)) dragMode = { kind: 'paint-floor' };
       else { this.mirrorAxisX = null; return; }
-      this.emitSprayBurst(hit.px, hit.py, this.paintColour, 12);
+      const [wx, wy] = this.pxToWorld(hit.px, hit.py);
+      this.emitSprayBurstWorld(wx, wy, this.paintColour, 12);
+      this.sfx.spray();
     } else {
       dragMode = { kind: 'spawn', action: 'toggle' };
     }
@@ -2007,10 +2350,33 @@ class MazeEditorSurface {
         const x0 = ox + gx * s;
         const y0 = oy + gy * s;
         if (this.model.hasTile(gx, gy)) {
-          const sc = springScale(`t:${gx},${gy}`);
+          const tileAnim = this.popAnims.get(`t:${gx},${gy}`);
+          let sc = 1;
+          let liftY = 0;
+          let slamShadow = 0;
+          if (tileAnim && tileAnim.kind === 'tile') {
+            const p = Math.min(1, tileAnim.t / tileAnim.dur);
+            if (p < 0.38) {
+              const q = p / 0.38;
+              const drop = q * q * q;
+              sc = 1.24 - 0.27 * drop;
+              liftY = -s * 0.22 * (1 - drop);
+              slamShadow = 0.28 * (1 - drop);
+            } else {
+              const r = (p - 0.38) / 0.62;
+              sc = 0.97 + 0.03 * (1 - Math.pow(1 - r, 2.5));
+            }
+          } else {
+            sc = springScale(`t:${gx},${gy}`);
+          }
           const rev = this.paintReveals.get(`f:${gx},${gy}`);
           ctx.save();
           ctx.translate(x0 + s / 2, y0 + s / 2);
+          if (slamShadow > 0.01) {
+            ctx.fillStyle = `rgba(0,0,0,${slamShadow.toFixed(3)})`;
+            ctx.fillRect(-s * 0.48, -s * 0.46 + s * 0.08, s * 0.96, s * 0.92);
+          }
+          ctx.translate(0, liftY);
           ctx.scale(sc, sc);
           const targetFill = this.model.floorColors.get(tk(gx, gy)) ?? floorDef;
           ctx.fillStyle = (rev && rev.t < rev.dur) ? rev.fromColor : targetFill;
@@ -2080,12 +2446,9 @@ class MazeEditorSurface {
           if (!exists && !this.model.canAddTiles(targets)) continue;
           if (exists) {
             ctx.save();
-            ctx.filter = `blur(${(1.2 + pulse * 1.4).toFixed(2)}px)`;
-            ctx.fillStyle = isDark ? `rgba(21,24,31,${(0.45 + pulse * 0.25).toFixed(2)})` : `rgba(235,232,224,${(0.48 + pulse * 0.24).toFixed(2)})`;
+            ctx.fillStyle = isDark ? `rgba(21,24,31,${(0.36 + pulse * 0.22).toFixed(2)})` : `rgba(235,232,224,${(0.40 + pulse * 0.22).toFixed(2)})`;
             ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2);
-            ctx.restore();
-            ctx.save();
-            ctx.fillStyle = isDark ? `rgba(255,100,112,${(0.10 + pulse * 0.12).toFixed(2)})` : `rgba(216,36,50,${(0.08 + pulse * 0.10).toFixed(2)})`;
+            ctx.fillStyle = isDark ? `rgba(255,100,112,${(0.11 + pulse * 0.12).toFixed(2)})` : `rgba(216,36,50,${(0.08 + pulse * 0.11).toFixed(2)})`;
             ctx.fillRect(x0 + 2, y0 + 2, s - 4, s - 4);
             ctx.strokeStyle = isDark ? `rgba(255,112,124,${(0.42 + pulse * 0.34).toFixed(2)})` : `rgba(216,36,50,${(0.38 + pulse * 0.30).toFixed(2)})`;
             ctx.lineWidth = 1.5;
@@ -2108,6 +2471,75 @@ class MazeEditorSurface {
           ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2); ctx.restore();
         }
       }
+    }
+
+    const drawParticleItem = (p) => {
+      if (p.t < 0) return;
+      const prog = Math.min(1, p.t / p.dur);
+      let alpha = Math.max(0, 1 - prog * prog);
+      let zScale = 1;
+      if (p.lands) {
+        zScale = Math.max(0.7, 1 + (p.z ?? 0) * 0.42);
+        alpha = p.landed ? Math.max(0, 1 - p.rest / p.maxRest) : 1;
+      } else if (p.z !== undefined) {
+        zScale = Math.max(0.08, 1 + p.z * 0.35);
+      }
+      const px = ox + p.wx * s;
+      const py = oy + p.wy * s;
+      ctx.save(); ctx.translate(px, py); ctx.rotate(p.rot); ctx.scale(zScale, zScale);
+      ctx.globalAlpha = alpha;
+      if (p.kind === 'tile-burst') {
+        const r = p.wSize * s * (0.48 + prog * 0.24);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(1.2, (1 - prog) * 3.8);
+        ctx.globalAlpha = (1 - prog) * 0.72;
+        ctx.strokeRect(-r, -r, r * 2, r * 2);
+      } else if (p.kind === 'slam-dust' || p.kind === 'wisp' || p.kind === 'dust') {
+        const r = p.wSize * s * (p.kind === 'slam-dust' ? (0.72 + Math.pow(prog, 0.55) * 1.65) : (0.85 + prog * 1.15));
+        const sides = 7;
+        const baseA = p.kind === 'slam-dust' ? 0.54 : 0.44;
+        ctx.fillStyle = isDark
+          ? `rgba(212,218,228,${baseA})`
+          : `rgba(112,106,98,${p.kind === 'slam-dust' ? 0.42 : 0.34})`;
+        ctx.beginPath();
+        for (let si = 0; si < sides; si++) {
+          const a = (si / sides) * Math.PI * 2;
+          const rad = r * (0.64 + 0.46 * Math.abs(Math.sin((p.seed ?? 1) + si * 2.13)));
+          const vx = Math.cos(a) * rad, vy = Math.sin(a) * rad;
+          if (si === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.kind === 'wall-shard') {
+        const pw = p.ww * s, ph = p.wh * s;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-pw / 2 - p.slant * ph, -ph / 2);
+        ctx.lineTo(pw / 2 + p.slant * ph, -ph / 2);
+        ctx.lineTo(pw / 2 - p.slant * ph, ph / 2);
+        ctx.lineTo(-pw / 2 + p.slant * ph, ph / 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      } else if (p.kind === 'slab') {
+        const r0 = p.wr0 * s;
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.moveTo(0, 0);
+        ctx.arc(0, 0, r0, -p.aSpan / 2, p.aSpan / 2);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.30)'; ctx.lineWidth = 1.2; ctx.stroke();
+      } else {
+        const gw = p.ww * s, gh = p.wh * s;
+        ctx.fillStyle = p.color; ctx.fillRect(-gw / 2, -gh / 2, gw, gh);
+      }
+      ctx.restore();
+    };
+
+    // 2.5. Under-wall FX layer (floor slam dust, wall landing dust, floor crumble dust — NEVER paints over walls!)
+    for (const p of this.particles) {
+      if (p.layer === 'under') drawParticleItem(p);
     }
 
     // 4. Walls (auto perimeter + pop-in animated interior walls + organic paint wipe)
@@ -2260,15 +2692,13 @@ class MazeEditorSurface {
             ctx.lineWidth = wallWidth + 4; ctx.lineCap = 'round'; ctx.globalAlpha = 0.85;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
           } else if (isBreak) {
-            ctx.filter = `blur(${(1.4 + pulse * 1.8).toFixed(2)}px)`;
             ctx.strokeStyle = isDark ? '#15181f' : '#ebe8e0';
             ctx.lineWidth = wallWidth + 6; ctx.lineCap = 'round';
-            ctx.globalAlpha = 0.45 + pulse * 0.32;
+            ctx.globalAlpha = 0.32 + pulse * 0.24;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-            ctx.filter = 'none';
             ctx.strokeStyle = isDark ? '#ff6470' : '#d82432';
             ctx.lineWidth = wallWidth + 2; ctx.lineCap = 'round';
-            ctx.globalAlpha = 0.25 + pulse * 0.30;
+            ctx.globalAlpha = 0.32 + pulse * 0.30;
             ctx.setLineDash([5, 5]);
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
           } else {
@@ -2288,73 +2718,22 @@ class MazeEditorSurface {
       }
     }
 
-    // 8. Crumble slabs, bouncing wall shards, gravel & spray-can mist/splatter
+    // 8. Over-wall FX layer: crumble slabs, bouncing wall shards, gravel & spray-can mist/splatter
     for (const p of this.particles) {
-      let prog = Math.min(1, p.t / p.dur);
-      let alpha = Math.max(0, 1 - prog * prog);
-      let zScale = 1;
-      if (p.lands) {
-        zScale = Math.max(0.7, 1 + (p.z ?? 0) * 0.42);
-        alpha = p.landed ? Math.max(0, 1 - p.rest / p.maxRest) : 1;
-      } else if (p.z !== undefined) {
-        zScale = Math.max(0.08, 1 + p.z * 0.35);
-      }
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(zScale, zScale);
-      ctx.globalAlpha = alpha;
-      if (p.kind === 'tile-burst') {
-        const r = p.size * (0.48 + prog * 0.22);
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = Math.max(1.2, (1 - prog) * 3.5);
-        ctx.globalAlpha = (1 - prog) * 0.72;
-        ctx.strokeRect(-r, -r, r * 2, r * 2);
-      } else if (p.kind === 'wisp' || p.kind === 'dust') {
-        // Irregular angular smoke wisp (never a plain smooth circle!).
-        const r = p.size * (0.85 + prog * 1.15);
-        const sides = 7;
-        ctx.fillStyle = isDark ? 'rgba(205,212,222,0.44)' : 'rgba(116,110,102,0.36)';
-        ctx.beginPath();
-        for (let si = 0; si < sides; si++) {
-          const a = (si / sides) * Math.PI * 2;
-          const rad = r * (0.68 + 0.42 * Math.abs(Math.sin((p.seed ?? 1) + si * 2.13)));
-          const px = Math.cos(a) * rad, py = Math.sin(a) * rad;
-          if (si === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fill();
-      } else if (p.kind === 'wall-shard') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.moveTo(-p.w / 2 - p.slant * p.h, -p.h / 2);
-        ctx.lineTo(p.w / 2 + p.slant * p.h, -p.h / 2);
-        ctx.lineTo(p.w / 2 - p.slant * p.h, p.h / 2);
-        ctx.lineTo(-p.w / 2 + p.slant * p.h, p.h / 2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.28)';
-        ctx.lineWidth = 0.8;
-        ctx.stroke();
-      } else if (p.kind === 'slab') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath(); ctx.moveTo(0, 0);
-        ctx.arc(0, 0, p.r0, -p.aSpan / 2, p.aSpan / 2);
-        ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.30)'; ctx.lineWidth = 1.2; ctx.stroke();
-      } else {
-        ctx.fillStyle = p.color; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-      }
-      ctx.restore();
+      if (p.layer !== 'under') drawParticleItem(p);
     }
     for (const m of this.sprayMist) {
       const p = m.t / m.dur;
+      const mx = ox + m.wx * s, my = oy + m.wy * s, ms = m.wSize * s;
       ctx.save();
       if (m.kind === 'mist') {
         ctx.globalAlpha = (1 - p) * 0.24;
         ctx.fillStyle = m.color;
-        ctx.beginPath(); ctx.arc(m.x, m.y, m.size * (0.6 + p * 1.3), 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(mx, my, ms * (0.6 + p * 1.3), 0, Math.PI * 2); ctx.fill();
       } else {
         ctx.globalAlpha = (1 - p * p) * 0.85;
         ctx.fillStyle = m.color;
-        ctx.beginPath(); ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(mx, my, ms, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
     }
@@ -2371,13 +2750,14 @@ class MazeEditorSurface {
 
     ctx.restore(); // End optional hide-right-half clip
 
-    // 9. Right-to-left dissolve dust particles + Animated Symmetry Axis & Right-Half Curtain
+    // 9. Right-to-left dissolve dust particles (world-locked!) + Animated Symmetry Axis & Right-Half Curtain
     for (const d of this.dissolveParticles) {
       const p = d.t / d.dur;
+      const dx = ox + d.wx * s, dy = oy + d.wy * s, ds = d.wSize * s;
       ctx.save();
       ctx.globalAlpha = Math.max(0, (1 - p * p) * 0.85);
       ctx.fillStyle = d.color;
-      ctx.fillRect(d.x - d.size * 0.5, d.y - d.size * 0.5, d.size, d.size);
+      ctx.fillRect(dx - ds * 0.5, dy - ds * 0.5, ds, ds);
       ctx.restore();
     }
     if (this.mirror) {
@@ -2476,7 +2856,7 @@ class MazeEditorSurface {
 
 /** Compact inline modal ("小窗") opened from the TAS seed bar's "编辑" button. */
 export function openMiniMapEditor({
-  map, library, getLang = () => 'zh', getThemeColors, onApply,
+  map, library, getLang = () => 'zh', getThemeColors, isSoundEnabled = () => true, onApply,
 } = {}) {
   const c = copyFor(getLang());
   const dialog = document.createElement('dialog');
@@ -2484,7 +2864,7 @@ export function openMiniMapEditor({
   dialog.innerHTML = `
     <div class="tas-help-heading kme-mini-head">
       <div><h2>${c.miniTitle}</h2><p class="kme-mini-sub">${c.miniSub}</p></div>
-      <form method="dialog"><button type="submit" aria-label="${c.close}">×</button></form>
+      <form method="dialog"><button type="submit" aria-label="${c.close}">${CLOSE_X_SVG}</button></form>
     </div>
     <div class="kme-mini-body" data-mini-host></div>
     <div class="kme-mini-footer">
@@ -2499,12 +2879,12 @@ export function openMiniMapEditor({
   const applyBtn = dialog.querySelector('[data-mini-apply]');
   const updateApplyState = (dirty, ok = true) => {
     applyBtn.dataset.dirty = dirty ? '1' : '0';
-    applyBtn.disabled = !ok;
+    applyBtn.disabled = !dirty || !ok;
     applyBtn.textContent = dirty ? c.applyDirty : c.applyClean;
   };
   const editor = new MazeEditorSurface(dialog.querySelector('[data-mini-host]'), {
-    getLang, getThemeColors, compact: true,
-    onChange: (draft, { dirty }) => updateApplyState(dirty, analyseCustomMap(draft).ok),
+    getLang, getThemeColors, isSoundEnabled, compact: true,
+    onChange: (draft, { dirty, analysis }) => updateApplyState(dirty, (analysis ?? analyseCustomMap(draft)).ok),
   });
   editor.loadMap(map, { resetDirty: true });
 
@@ -2530,7 +2910,10 @@ export function openMiniMapEditor({
 export function mountMapsWorkspace(container, {
   library, getLang = () => 'zh',
   getThemeColors = () => ({ ground: '#efede8', wall: '#3f4550', page: '#f3f1eb', dark: false }),
+  isSoundEnabled = () => true,
+  saveExportFile = null,
   onApplyToTas = null,
+  onApplyToPlay = null,
 } = {}) {
   if (!container || !library) return null;
   let activeSubTab = 'library';
@@ -2538,10 +2921,34 @@ export function mountMapsWorkspace(container, {
   let search = '';
   let showArchived = false;
   let editingId = null;
+  let savedName = '';
+  let savedGroup = '';
+  let lastGeometryDirty = false;
+  let lastMapOk = true;
+  let armedDeleteKey = '';
+  let armedDeleteTimer = null;
   let statusText = '';
   let statusError = false;
   let editor = null;
   let eventsBound = false;
+
+  function syncWorkspaceSaveBtn() {
+    const c = copyFor(getLang());
+    const saveBtn = container.querySelector('[data-mw-act="save"]');
+    const useTasBtn = container.querySelector('[data-mw-act="apply-tas"]');
+    const usePlayBtn = container.querySelector('[data-mw-act="apply-play"]');
+    const curName = container.querySelector('[data-mw-name]')?.value?.trim() ?? '';
+    const curGroup = container.querySelector('[data-mw-group-input]')?.value?.trim() ?? '';
+    const metaDirty = curName !== savedName || curGroup !== savedGroup;
+    const anyDirty = lastGeometryDirty || metaDirty || !editingId;
+    if (saveBtn) {
+      saveBtn.dataset.dirty = anyDirty ? '1' : '0';
+      saveBtn.disabled = !lastMapOk || !anyDirty;
+      saveBtn.textContent = anyDirty ? c.saveBtn : c.saveClean;
+    }
+    if (useTasBtn) useTasBtn.disabled = !lastMapOk;
+    if (usePlayBtn) usePlayBtn.disabled = !lastMapOk;
+  }
 
   const setStatus = (msg, error = false) => {
     statusText = msg; statusError = error;
@@ -2587,6 +2994,7 @@ export function mountMapsWorkspace(container, {
             <div class="mw-editor-actions">
               <button type="button" data-mw-act="save-copy">${c.saveAsNew}</button>
               <button type="button" data-mw-act="save" class="mw-save-btn" data-dirty="0">${c.saveClean}</button>
+              <button type="button" class="mw-use-play-btn" data-mw-act="apply-play">${c.applyToPlay}</button>
               <button type="button" class="kme-apply-btn mw-use-tas-btn" data-mw-act="apply-tas" data-dirty="1">${c.applyToTas}</button>
             </div>
           </div>
@@ -2594,19 +3002,12 @@ export function mountMapsWorkspace(container, {
         </section>
       </div>`;
 
-    const saveBtn = container.querySelector('[data-mw-act="save"]');
-    const useTasBtn = container.querySelector('[data-mw-act="apply-tas"]');
     editor = new MazeEditorSurface(container.querySelector('[data-mw-editor-host]'), {
-      getLang, getThemeColors,
-      onChange: (draft, { dirty }) => {
-        const curC = copyFor(getLang());
-        const ok = analyseCustomMap(draft).ok;
-        if (saveBtn) {
-          saveBtn.dataset.dirty = dirty ? '1' : '0';
-          saveBtn.disabled = !ok;
-          saveBtn.textContent = dirty ? curC.saveBtn : curC.saveClean;
-        }
-        if (useTasBtn) useTasBtn.disabled = !ok;
+      getLang, getThemeColors, isSoundEnabled,
+      onChange: (draft, { dirty, analysis }) => {
+        lastGeometryDirty = dirty;
+        lastMapOk = (analysis ?? analyseCustomMap(draft)).ok;
+        syncWorkspaceSaveBtn();
       },
     });
     const seed = library.maps[0] ?? createBlankMap({
@@ -2620,14 +3021,19 @@ export function mountMapsWorkspace(container, {
     if (!eventsBound) { eventsBound = true; bindWorkspaceEvents(); }
   }
 
-  function loadIntoEditor(map) {
+  function loadIntoEditor(map, { resetDirty = true } = {}) {
     if (!editor || !map) return;
     editingId = library.getById(map.id)?.id ?? null;
     const nameIn = container.querySelector('[data-mw-name]');
     const groupIn = container.querySelector('[data-mw-group-input]');
     if (nameIn) nameIn.value = map.name ?? '';
     if (groupIn) groupIn.value = map.group ?? '';
-    editor.loadMap(map, { resetDirty: true });
+    if (resetDirty) {
+      savedName = (map.name ?? '').trim();
+      savedGroup = (map.group ?? '').trim();
+    }
+    editor.loadMap(map, { resetDirty });
+    syncWorkspaceSaveBtn();
   }
 
   function renderLibraryList() {
@@ -2676,7 +3082,7 @@ export function mountMapsWorkspace(container, {
             <strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong>
             ${g.count > 1 ? `<span class="mw-count-badge">${c.copyCount(g.count)}</span>` : ''}
             ${m.group ? `<span class="mw-group-tag">${escapeHtml(m.group)}</span>` : ''}
-            ${isMapOversizedForAi(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnOversizedAi(m.width, m.height))}">${escapeHtml(c.oversizedTag)}</span>` : ''}
+            ${isMapOversizedForAi(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnOversizedAi(m.width, m.height))}">${escapeHtml(c.oversizedTag)}</span>` : (hasMapHoles(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnHolesAi)}">${escapeHtml(c.holesTag)}</span>` : '')}
           </div>
           <div class="mw-card-meta">
             <span>${m.width}×${m.height}</span>
@@ -2685,6 +3091,7 @@ export function mountMapsWorkspace(container, {
           </div>
           <div class="mw-card-actions">
             <button type="button" class="mw-card-apply" data-mw-row="apply-tas" data-id="${m.id}">${c.applyShort}</button>
+            <button type="button" class="mw-card-apply-play" data-mw-row="apply-play" data-id="${m.id}">${c.applyPlayShort}</button>
             <button type="button" data-mw-row="edit" data-id="${m.id}">${c.edit}</button>
             <button type="button" data-mw-row="clone" data-id="${m.id}">${c.clone}</button>
             ${g.count > 1 ? `<button type="button" data-mw-row="minus" data-id="${g.ids[g.ids.length - 1]}">${c.reduceCopy}</button>` : ''}
@@ -2694,8 +3101,9 @@ export function mountMapsWorkspace(container, {
         </div>
       </article>`;
     }).join('');
+    const byId = new Map(library.maps.map((m) => [m.id, m]));
     for (const canvas of listHost.querySelectorAll('canvas[data-thumb-id]')) {
-      const m = library.getById(canvas.dataset.thumbId);
+      const m = byId.get(canvas.dataset.thumbId);
       if (m) renderMapThumbnail(canvas, m, theme.ground, theme.wall);
     }
   }
@@ -2763,26 +3171,44 @@ export function mountMapsWorkspace(container, {
         loadIntoEditor(createBlankMap({ width: 6, height: 4, name: c.untitled, defaultFloor: theme.ground, defaultWall: theme.wall }));
         return;
       }
-      if (act === 'save' || act === 'save-copy' || act === 'apply-tas') {
+      if (act === 'save' || act === 'save-copy' || act === 'apply-tas' || act === 'apply-play') {
         const draft = editor.getMap();
         if (!analyseCustomMap(draft).ok) return;
         draft.name = container.querySelector('[data-mw-name]').value.trim() || c.untitled;
         draft.group = container.querySelector('[data-mw-group-input]').value.trim();
-        const upsert = (act === 'save' || act === 'apply-tas') && !!editingId;
+        const upsert = (act === 'save' || act === 'apply-tas' || act === 'apply-play') && !!editingId;
         if (upsert) draft.id = editingId;
         const saved = library.saveMap(draft, { upsertById: upsert });
         editingId = saved.id;
+        savedName = (saved.name ?? '').trim();
+        savedGroup = (saved.group ?? '').trim();
         editor.markClean();
-        renderLibraryList();
+        syncWorkspaceSaveBtn();
         setStatus(c.mapSaved(saved.name));
         if (act === 'apply-tas') onApplyToTas?.(saved);
+        else if (act === 'apply-play') onApplyToPlay?.(saved);
         return;
       }
       if (act === 'export') {
         const blob = new Blob([library.exportJson()], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = 'killfield-maps.json'; a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const fallbackDl = () => {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a'); a.href = url; a.download = 'killfield-maps.json'; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+        if (typeof saveExportFile === 'function') {
+          Promise.resolve(saveExportFile('maps', blob, 'killfield-maps.json'))
+            .then((saved) => {
+              if (saved?.ok && saved.path) {
+                setStatus(c.zh ? `已导出至 ${saved.path}` : `Exported to ${saved.path}`);
+              } else {
+                fallbackDl();
+              }
+            })
+            .catch(() => fallbackDl());
+        } else {
+          fallbackDl();
+        }
         return;
       }
       if (act === 'import') { container.querySelector('[data-mw-file]')?.click(); return; }
@@ -2790,17 +3216,33 @@ export function mountMapsWorkspace(container, {
       if (rowAct) {
         const kind = rowAct.dataset.mwRow;
         if (kind === 'apply-tas') { const m = library.getById(rowAct.dataset.id); if (m) onApplyToTas?.(m); }
+        else if (kind === 'apply-play') { const m = library.getById(rowAct.dataset.id); if (m) onApplyToPlay?.(m); }
         else if (kind === 'edit') { const m = library.getById(rowAct.dataset.id); if (m) loadIntoEditor(m); }
-        else if (kind === 'clone') { library.cloneMap(rowAct.dataset.id); renderLibraryList(); }
-        else if (kind === 'minus') { library.removeOneById(rowAct.dataset.id); renderLibraryList(); }
+        else if (kind === 'clone') { library.cloneMap(rowAct.dataset.id); }
+        else if (kind === 'minus') { library.removeOneById(rowAct.dataset.id); }
         else if (kind === 'archive') {
           library.setArchivedGroup((rowAct.dataset.ids ?? '').split(',').filter(Boolean), rowAct.dataset.archived !== '1');
-          renderLibraryList();
         } else if (kind === 'delete') {
           const ids = (rowAct.dataset.ids ?? '').split(',').filter(Boolean);
-          library.deleteGroup(ids);
+          const armKey = ids.join(',');
+          if (armedDeleteKey !== armKey) {
+            armedDeleteKey = armKey;
+            clearTimeout(armedDeleteTimer);
+            rowAct.classList.add('dt-btn-confirm-arm');
+            rowAct.textContent = c.zh ? (ids.length > 1 ? `确认删 ${ids.length} 份` : '确认删除') : (ids.length > 1 ? `Delete ${ids.length}?` : 'Confirm?');
+            armedDeleteTimer = setTimeout(() => {
+              if (armedDeleteKey === armKey) {
+                armedDeleteKey = '';
+                rowAct.classList.remove('dt-btn-confirm-arm');
+                rowAct.textContent = c.remove;
+              }
+            }, 3500);
+            return;
+          }
+          clearTimeout(armedDeleteTimer);
+          armedDeleteKey = '';
           if (ids.includes(editingId)) editingId = null;
-          renderLibraryList();
+          library.deleteGroup(ids);
           setStatus(c.mapDeleted);
         }
         return;
@@ -2860,6 +3302,7 @@ export function mountMapsWorkspace(container, {
     });
 
     container.addEventListener('input', (event) => {
+      if (event.target.matches('[data-mw-name], [data-mw-group-input]')) { syncWorkspaceSaveBtn(); return; }
       if (event.target.matches('[data-mw-search]')) { search = event.target.value; renderLibraryList(); return; }
       if (event.target.matches('[data-rc-con][type="range"]')) {
         const b = event.target.closest('label')?.querySelector('b');
@@ -2876,7 +3319,31 @@ export function mountMapsWorkspace(container, {
   return {
     show() { renderLibraryList(); renderRandomPane(); requestAnimationFrame(() => editor?.scheduleFrame()); },
     refreshTheme() { renderLibraryList(); editor?.scheduleFrame(); },
-    setLanguage() { buildShell(); setStatus(statusText, statusError); },
+    setLanguage() {
+      // Preserve unsaved map draft & metadata inputs across live language switches!
+      const preservedDraft = editor ? editor.getMap() : null;
+      const preservedEditingId = editingId;
+      const preservedName = container.querySelector('[data-mw-name]')?.value ?? '';
+      const preservedGroup = container.querySelector('[data-mw-group-input]')?.value ?? '';
+      const preservedInitialHash = editor?.initialHash ?? null;
+      const preservedSavedName = savedName;
+      const preservedSavedGroup = savedGroup;
+      buildShell();
+      if (preservedDraft) {
+        editingId = preservedEditingId;
+        savedName = preservedSavedName;
+        savedGroup = preservedSavedGroup;
+        const nameIn = container.querySelector('[data-mw-name]');
+        const grpIn = container.querySelector('[data-mw-group-input]');
+        if (nameIn) nameIn.value = preservedName;
+        if (grpIn) grpIn.value = preservedGroup;
+        editor.loadMap(preservedDraft, { resetDirty: false });
+        if (preservedInitialHash) editor.initialHash = preservedInitialHash;
+        lastGeometryDirty = editor.dirty;
+        syncWorkspaceSaveBtn();
+      }
+      setStatus(statusText, statusError);
+    },
     destroy() { unsub(); editor?.destroy(); },
   };
 }

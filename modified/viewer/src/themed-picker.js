@@ -133,21 +133,38 @@ function open(record, focus = false, last = false) {
 
 function syncRecord(record) {
   const { select, trigger, picker, menu } = record;
-  const selected = [...select.options].find((option) => option.value === select.value);
-  trigger.querySelector('span').textContent = selected?.textContent ?? '';
+  const optByValue = new Map();
+  const opts = select.options;
+  for (let i = 0; i < opts.length; i++) optByValue.set(opts[i].value, opts[i]);
+  const selected = optByValue.get(select.value);
+  const nextLabelText = selected?.textContent ?? '';
+  const span = trigger.querySelector('span');
+  if (span && span.textContent !== nextLabelText) span.textContent = nextLabelText;
   const label = document.getElementById(picker.dataset.labelId)?.textContent ?? '';
-  trigger.setAttribute('aria-label', `${label}: ${selected?.textContent ?? ''}`);
-  trigger.disabled = select.disabled;
-  trigger.setAttribute('aria-disabled', String(select.disabled));
+  const nextAria = `${label}: ${nextLabelText}`;
+  if (trigger.getAttribute('aria-label') !== nextAria) trigger.setAttribute('aria-label', nextAria);
+  if (trigger.disabled !== select.disabled) trigger.disabled = select.disabled;
+  const disabledStr = String(select.disabled);
+  if (trigger.getAttribute('aria-disabled') !== disabledStr) trigger.setAttribute('aria-disabled', disabledStr);
   picker.classList.toggle('picker-disabled', select.disabled);
-  if (menu.id) trigger.setAttribute('aria-controls', menu.id);
-  optionButtons(record).forEach((button) => {
-    const option = [...select.options].find((candidate) => candidate.value === button.dataset.value);
-    if (option) { button.textContent = option.textContent; button.disabled = select.disabled || option.disabled; }
-    button.setAttribute('aria-selected', String(button.dataset.value === select.value));
-    button.tabIndex = active === record && !button.disabled ? 0 : -1;
-  });
-  if (active === record && select.disabled) closePickers();
+  if (menu.id && trigger.getAttribute('aria-controls') !== menu.id) trigger.setAttribute('aria-controls', menu.id);
+  const buttons = optionButtons(record);
+  const isOpen = active === record;
+  for (let i = 0; i < buttons.length; i++) {
+    const button = buttons[i];
+    const val = button.dataset.value;
+    const option = optByValue.get(val);
+    if (option) {
+      if (button.textContent !== option.textContent) button.textContent = option.textContent;
+      const nextDis = select.disabled || option.disabled;
+      if (button.disabled !== nextDis) button.disabled = nextDis;
+    }
+    const selStr = String(val === select.value);
+    if (button.getAttribute('aria-selected') !== selStr) button.setAttribute('aria-selected', selStr);
+    const nextTab = isOpen && !button.disabled ? 0 : -1;
+    if (button.tabIndex !== nextTab) button.tabIndex = nextTab;
+  }
+  if (isOpen && select.disabled) closePickers();
 }
 
 function choose(record, button) {

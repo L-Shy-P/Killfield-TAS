@@ -1,4 +1,4 @@
-import { isStatefulController } from './controllers.js?v=tas-release-20261224b';
+import { isStatefulController } from './controllers.js?v=tas-release-20261225a';
 
 /** 单席位生命周期与 TAS 回档。上下文（种子等）由外部提供，
  *  让 R2.1 之类自带随机数的策略也能在 TAS 中复现。 */
@@ -76,9 +76,15 @@ export class StatefulControllers {
   act(seat, controller, obs, mask, dodge) {
     return this.ensure(seat, controller).act(obs, mask, dodge, seat);
   }
-  /** 仅推进观测器状态（用于 R2.1 / T0.5 快速追帧）；不支持时返回 false。 */
-  observeOnly(seat, controller, syncTransition = 0) {
+  /** 仅推进观测器状态（R2.1 / T0.5 走无参 `observeOnly(seat, syncTransition)`；
+   *  Prism 2 预热走带观测数组的 `observeOnlyObs(obs, mask)`）；不支持时返回 false。 */
+  observeOnly(seat, controller, syncTransition = 0, obs = null, mask = null) {
     const inst = this.ensure(seat, controller);
+    if (obs !== null) {
+      if (typeof inst.observeOnlyObs !== 'function') return false;
+      inst.observeOnlyObs(obs, mask);
+      return true;
+    }
     if (typeof inst.observeOnly !== 'function') return false;
     inst.observeOnly(seat, syncTransition);
     return true;

@@ -2,8 +2,8 @@
    Theme: 跟随系统 / 浅色 / 深色 + 独立地图/战车/子弹配色编辑器
    - Uses View Transitions API for smooth cross-fades (with plain fallback).
    - UI theme covers only interface chrome + viewport outer surround (--arena-page-bg).
-   - Map colours (floor & walls) follow theme by default (toggleable), while
-     red tank, black tank, and bullets stay independent across theme switches.
+   - Light and dark modes store independent map colours (floor & walls), auto-picking
+     matching defaults when uncustomized; tanks and bullets stay shared across themes.
    - Surfaces derive from --paper / --surface / --ink / --accent via color-mix
      so custom palette edits flow cleanly across the whole UI.
    ============================================================ */
@@ -55,18 +55,31 @@ html[data-theme-fallback="1"] .tas-dialog {
 }
 
 /* ---- Top header, mode switch, utilities & config rows ---------------- */
+:root[data-theme="dark"] :where(button) {
+  background: var(--tas-control-background);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:root[data-theme="dark"] :where(button):hover:where(:enabled) {
+  background: var(--tas-control-hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
 :root[data-theme="dark"] .mode-switch {
   background: var(--dark-subtle);
   border-color: var(--line);
 }
 :root[data-theme="dark"] .mode-btn:not(.active):hover {
+  background: rgba(231, 229, 224, .08);
   color: var(--ink);
 }
 :root[data-theme="dark"] .mode-btn.active,
 :root[data-theme="dark"] .mode-btn.active:hover {
-  background: var(--ink);
-  color: var(--paper);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, .38);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 76%, #ffffff);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 46%, transparent),
+    0 2px 12px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 :root[data-theme="dark"] .viewer-utilities button:hover:where(:enabled) {
@@ -87,15 +100,36 @@ html[data-theme-fallback="1"] .tas-dialog {
   background: var(--surface);
   border-color: var(--line);
 }
-:root[data-theme="dark"] :is(.select-field, .range-field, .controller-picker, .config-row > .toggle, .watch-eval-card, .play-config .select-field, .play-config .range-field, .play-config .controller-picker) {
+:root[data-theme="dark"] .play-config {
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
+}
+:root[data-theme="dark"] :is(.select-field, .range-field, .controller-picker, .config-row > .toggle, .watch-eval-card, .play-config .select-field, .play-config .range-field) {
   background: var(--tas-control-background);
   border-color: var(--line);
   color: var(--ink);
 }
-:root[data-theme="dark"] .watch-pickers .controller-picker {
+:root[data-theme="dark"] :is(.watch-pickers, .play-config) .controller-picker {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+}
+:root[data-theme="dark"] .play-config .toggle[aria-pressed="true"],
+:root[data-theme="dark"] .watch-eval-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 2px 10px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:root[data-theme="dark"] .play-config .play-edit-map-btn {
+  background: color-mix(in srgb, var(--accent) 11%, var(--tas-control-background));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--accent);
+}
+:root[data-theme="dark"] .play-config .play-edit-map-btn:hover:where(:enabled) {
+  background: color-mix(in srgb, var(--accent) 20%, var(--tas-control-background));
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
 }
 :root[data-theme="dark"] .controller-trigger {
   color: var(--ink);
@@ -107,9 +141,17 @@ html[data-theme-fallback="1"] .tas-dialog {
   background: rgba(231, 229, 224, .24) !important;
   opacity: .75;
 }
-:root[data-theme="dark"] .picker-compact .controller-trigger:hover {
+:root[data-theme="dark"] .picker-compact .controller-trigger,
+:root[data-theme="dark"] .mw-group-picker-host .controller-trigger {
+  background: var(--tas-control-background);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .picker-compact .controller-trigger:hover,
+:root[data-theme="dark"] .mw-group-picker-host .controller-trigger:hover,
+:root[data-theme="dark"] .picker-compact.open .controller-trigger {
   background: var(--tas-control-hover);
-  border-color: var(--line-strong);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-strong));
 }
 :root[data-theme="dark"] :is(.controller-menu, .picker-popup-surface) {
   background: color-mix(in srgb, var(--surface) 94%, var(--ink) 6%);
@@ -127,7 +169,7 @@ html[data-theme-fallback="1"] .tas-dialog {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-:root[data-theme="dark"] .role-red .controller-menu button[aria-selected="true"] {
+:root[data-theme="dark"] :is(.role-red .controller-menu, .controller-menu.picker-popup.role-red) button[aria-selected="true"] {
   color: var(--red);
   background: var(--red-soft);
 }
@@ -135,11 +177,6 @@ html[data-theme-fallback="1"] .tas-dialog {
   background: var(--tas-control-background);
   border-color: var(--line-strong);
   color: var(--ink);
-}
-:root[data-theme="dark"] .watch-eval-toggle[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
-  color: var(--accent);
 }
 :root[data-theme="dark"] .record-notice {
   background: color-mix(in srgb, var(--surface) 95%, var(--ink) 5%);
@@ -172,7 +209,7 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .stage {
   background: var(--surface);
   border-color: var(--line);
-  box-shadow: var(--shadow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04), var(--shadow);
 }
 :root[data-theme="dark"] .stage-action-btn,
 :root[data-theme="dark"] .actions .ghost-btn {
@@ -183,6 +220,40 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .stage-action-btn:hover:where(:enabled) {
   background: var(--tas-control-hover);
   border-color: var(--line-strong);
+}
+/* Night-glow action hierarchy: #reroll accents, #reset-score hints red on hover, #fs-stats-toggle glows when open */
+:root[data-theme="dark"] #reroll {
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  color: var(--accent);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:root[data-theme="dark"] #reroll:hover:where(:enabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0e1617;
+  box-shadow: 0 3px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+:root[data-theme="dark"] #reset-score {
+  color: var(--muted);
+}
+:root[data-theme="dark"] #reset-score:hover:where(:enabled) {
+  background: color-mix(in srgb, var(--red) 15%, var(--surface));
+  border-color: color-mix(in srgb, var(--red) 50%, transparent);
+  color: #ff969c;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--red) 18%, transparent);
+}
+:root[data-theme="dark"] #fs-stats-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 2px 10px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:root[data-theme="dark"] .stage-toolbar .icon-btn.is-play-accent {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+:root[data-theme="dark"] .stage-toolbar .icon-btn.is-play-accent:hover:not(:disabled) {
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 46%, transparent);
 }
 :root[data-theme="dark"] :is(.tas-game-controls, #stage:not(:is(:fullscreen, :-webkit-full-screen, .pseudo-fullscreen))) .stage-toolbar .icon-btn {
   background: var(--tas-control-background);
@@ -262,7 +333,7 @@ html[data-theme-fallback="1"] .tas-dialog {
   border-color: var(--line);
 }
 
-:root[data-theme="dark"] .tas-panel :is(button, input:not([type="range"]), select) {
+:root[data-theme="dark"] .tas-panel :where(button, input:not([type="range"]), select) {
   background-color: var(--tas-control-background);
   border-color: var(--line);
   color: var(--ink);
@@ -272,7 +343,7 @@ html[data-theme-fallback="1"] .tas-dialog {
   border: 0 !important;
   box-shadow: none !important;
 }
-:root[data-theme="dark"] .tas-panel button:hover:where(:enabled) {
+:root[data-theme="dark"] .tas-panel :where(button):hover:where(:enabled) {
   background-color: var(--tas-control-hover);
   border-color: var(--line-strong);
 }
@@ -463,14 +534,15 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .tas-panel .tas-milestones .tas-mark-black span {
   color: var(--ink);
 }
-:root[data-theme="dark"] .tas-panel .tas-trim-btn,
+:root[data-theme="dark"] .tas-panel .tas-trim-btn {
+  background: var(--tas-control-background);
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
 :root[data-theme="dark"] .tas-panel .tas-quick-advance {
   background: var(--tas-control-background);
   border-color: var(--line-strong);
   color: var(--ink);
-}
-:root[data-theme="dark"] .tas-panel .tas-trim-btn {
-  color: var(--muted);
 }
 :root[data-theme="dark"] .tas-panel .tas-trim-btn:hover:where(:enabled) {
   border-color: color-mix(in srgb, var(--red) 55%, transparent);
@@ -553,6 +625,13 @@ html[data-theme-fallback="1"] .tas-dialog {
   background: transparent;
   border-color: transparent;
   color: rgba(231, 229, 224, .46);
+}
+:root[data-theme="dark"] .tas-table tr.tas-unsimulated td button:not(.tas-assist-ghost):not(.tas-assist-badge) {
+  color: rgba(231, 229, 224, .26);
+  background-image: repeating-linear-gradient(135deg, rgba(231, 229, 224, .06) 0 3px, transparent 3px 6px);
+}
+:root[data-theme="dark"] .tas-table tr.tas-unsimulated:hover td button {
+  background-image: none;
 }
 :root[data-theme="dark"] .tas-table td button[aria-pressed="true"] {
   background: var(--dark-key-black);
@@ -672,12 +751,14 @@ html[data-theme-fallback="1"] .tas-dialog {
   border-color: var(--red);
   color: #fff;
 }
-:root[data-theme="dark"] .tas-help-heading form button {
+:root[data-theme="dark"] .tas-help-heading form button,
+:root[data-theme="dark"] .model-dialog-heading form button {
   background: transparent;
   border-color: var(--line);
   color: var(--muted);
 }
-:root[data-theme="dark"] .tas-help-heading form button:hover {
+:root[data-theme="dark"] .tas-help-heading form button:hover,
+:root[data-theme="dark"] .model-dialog-heading form button:hover {
   background: rgba(231, 229, 224, .10);
   color: var(--ink);
 }
@@ -891,9 +972,24 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .tas-assist-chip input:checked + span .tas-chip-check::after {
   border-color: #0e1617;
 }
-:root[data-theme="dark"] .model-dialog-heading .model-tabs button[aria-selected="true"] {
-  background: var(--dark-elevated);
-  color: var(--accent);
+:root[data-theme="dark"] .model-dialog-heading .model-tabs button[aria-selected="true"],
+:root[data-theme="dark"] .desktop-tab[aria-selected="true"],
+:root[data-theme="dark"] .mw-subtabs button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
+  color: color-mix(in srgb, var(--accent) 76%, #ffffff) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 44%, transparent), 0 2px 8px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:root[data-theme="dark"] .desktop-win-btn:hover .desktop-win-pill {
+  background: rgba(231, 229, 224, .09);
+  border-color: var(--line);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+:root[data-theme="dark"] .desktop-win-btn.is-close:hover .desktop-win-pill {
+  background: #c42b1c;
+  border-color: rgba(242, 92, 78, .65);
+  color: #fff;
+  box-shadow: 0 0 12px rgba(216, 48, 56, .42);
 }
 :root[data-theme="dark"] .tas-project-list button,
 :root[data-theme="dark"] .tas-draft-list button {
@@ -1597,7 +1693,6 @@ html[data-theme-fallback="1"] .tas-dialog {
   color: #0e1314;
 }
 :root[data-theme="dark"] .history-replay-map-chip,
-:root[data-theme="dark"] .history-replay-tas-btn,
 :root[data-theme="dark"] .history-replay-exit-btn,
 :root[data-theme="dark"] .history-replay-icon-btn,
 :root[data-theme="dark"] .history-replay-speed-btn {
@@ -1606,6 +1701,7 @@ html[data-theme-fallback="1"] .tas-dialog {
   color: var(--ink);
 }
 :root[data-theme="dark"] .history-replay-tas-btn {
+  background: var(--dark-elevated);
   border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
   color: var(--accent);
 }
@@ -1881,8 +1977,143 @@ html[data-theme-fallback="1"] .tas-dialog {
   color: var(--muted);
 }
 
-/* Fix mode button dark hover legibility & 4-tab spacing */
-:root[data-theme="dark"] .mode-btn:not(.active):hover {
-  background: rgba(231, 229, 224, .08);
+/* Dark parity & WCAG 2.1 contrast completions (Wave 2) */
+:root[data-theme="dark"] .tas-drop-overlay {
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border-color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 78%, #ffffff);
+}
+:root[data-theme="dark"] #stage-loader-projects:hover,
+:root[data-theme="dark"] .tas-panel .tas-review-worst:hover:where(:enabled),
+:root[data-theme="dark"] .tas-panel .tas-review-worst[data-grade="blunder"]:hover:where(:enabled),
+:root[data-theme="dark"] .tas-table .tas-assist-badge[data-grade="blunder"][data-apply-intent="1"]:hover:where(:enabled),
+:root[data-theme="dark"] .tas-panel .tas-assist-badge[data-grade="blunder"][data-apply-intent="1"]:hover:where(:enabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #0e1617;
+}
+:root[data-theme="dark"] .touch-joystick {
+  border-color: rgba(231, 229, 224, .24);
+  background: rgba(26, 29, 34, .68);
+  box-shadow: inset 0 0 0 1px rgba(231, 229, 224, .10), 0 4px 16px rgba(0, 0, 0, .42);
+}
+:root[data-theme="dark"] .touch-knob {
+  background: rgba(231, 229, 224, .76);
+}
+:root[data-theme="dark"] .touch-fire {
+  background: rgba(26, 29, 34, .82);
+  border-color: color-mix(in srgb, var(--red) 82%, transparent);
+  color: #ff8e94;
+}
+:root[data-theme="dark"] .tas-win-delta[data-sign="pos"] {
+  color: #6fd39c;
+}
+:root[data-theme="dark"] .tas-win-meter {
+  background: rgba(231, 229, 224, .14);
+}
+:root[data-theme="dark"] .tas-review-win[data-seat-role="black"] {
+  --win-light: #a5b0c0;
+  --win-deep: #5e6a7c;
+}
+:root[data-theme="dark"] .tas-move-cell[data-fire-req="fire"] .tas-move-fire-req {
+  color: #fb923c;
+}
+:root[data-theme="dark"] .tas-move-cell[data-fire-req="hold"] .tas-move-fire-req {
+  background: rgba(231, 229, 224, .10);
+  color: #bab9b1;
+}
+:root[data-theme="dark"] .desktop-brand-icon,
+:root[data-theme="dark"] .desktop-head-icon {
+  background: rgba(231, 229, 224, .06);
+  border-color: rgba(231, 229, 224, .14);
+}
+:root[data-theme="dark"] .tas-table tbody tr.tas-event-row-death-double {
+  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
+}
+:root[data-theme="dark"] .tas-panel #tas-assist-open.tas-assist-btn[data-state="active"] {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 76%, #ffffff);
+}
+:root[data-theme="dark"] .tas-export-compat-warn {
+  border-color: rgba(242, 178, 76, 0.36);
+  background: rgba(242, 178, 76, 0.10);
+  color: #f4cb86;
+}
+:root[data-theme="dark"] .tas-export-compat-badge {
+  background: rgba(242, 178, 76, 0.20);
+  color: #fad798;
+}
+:root[data-theme="dark"] .tas-compat-summary {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+:root[data-theme="dark"] .tas-compat-item {
+  background: color-mix(in srgb, var(--surface) 84%, var(--ink) 4%);
+}
+:root[data-theme="dark"] .tas-compat-source {
+  background: rgba(231, 229, 224, 0.08);
+  color: var(--muted);
+}
+:root[data-theme="dark"] .tas-compat-tag[data-cause="version_too_new"] {
+  background: rgba(242, 178, 76, 0.18);
+  color: #f6cd84;
+}
+:root[data-theme="dark"] .tas-compat-tag[data-cause="unsupported_feature"] {
+  background: rgba(167, 139, 250, 0.18);
+  color: #c8b6ff;
+}
+:root[data-theme="dark"] .tas-compat-tag[data-cause="missing_controller"] {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: color-mix(in srgb, var(--accent) 82%, #ffffff);
+}
+:root[data-theme="dark"] .tas-compat-tag[data-cause="corrupt_data"] {
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+  color: #ff989e;
+}
+:root[data-theme="dark"] .watch-fixed-seed {
+  background: var(--surface);
+  border-color: var(--line-strong);
   color: var(--ink);
+}
+:root[data-theme="dark"] .play-compat-btn {
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 82%, #ffffff);
+}
+:root[data-theme="dark"] .play-compat-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0e1617;
+}
+:root[data-theme="dark"] .play-compat-btn.is-ghost {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+:root[data-theme="dark"] .play-compat-btn.is-ghost:hover {
+  background: rgba(231, 229, 224, 0.08);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .mw-use-play-btn {
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 82%, #ffffff);
+}
+:root[data-theme="dark"] .mw-use-play-btn:hover:where(:enabled) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .tas-slot-pill[data-filled="1"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 82%, #ffffff);
+}
+:root[data-theme="dark"] .tas-slot-pill[data-filled="1"]:hover:where(:enabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0e1617;
+}
+:root[data-theme="dark"] .tas-empty-quickstart {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }

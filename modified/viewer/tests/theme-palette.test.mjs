@@ -48,16 +48,25 @@ test('dark mode switches UI & map by default while keeping tanks and bullets unc
   assert.equal(normalizeThemePref('full-dark'), 'dark');
 });
 
-test('v2 state keeps map, tanks, and bullets independent of UI mode', () => {
+test('v2 state keeps per-mode map colours independent and entities unchanged across UI modes', () => {
   const st = sanitizePaletteState({
-    mapFollowsTheme: false,
     ui: { dark: { paper: '#101216' } },
-    map: { fixed: { arenaGround: '#223344', arenaWall: '#ddeeff' }, light: {}, dark: {} },
+    map: { light: { arenaGround: '#eae5d8' }, dark: { arenaGround: '#223344', arenaWall: '#ddeeff' } },
     entities: { tankRedBody: '#cc2233', bullet: '#ffaa00' },
   });
-  // Map stays fixed across light/dark when mapFollowsTheme is false.
-  assert.equal(resolveColour('light', 'arenaGround', st), '#223344');
+  // Map colours are remembered independently per UI mode (no follow toggle needed).
+  assert.equal(resolveColour('light', 'arenaGround', st), '#eae5d8');
   assert.equal(resolveColour('dark', 'arenaGround', st), '#223344');
+  assert.equal(resolveColour('light', 'arenaWall', st), PALETTE_DEFAULTS.light.arenaWall);
+  assert.equal(resolveColour('dark', 'arenaWall', st), '#ddeeff');
+  // Legacy `mapFollowsTheme: false` fixed colours migrate cleanly into empty mode slots.
+  const migrated = sanitizePaletteState({
+    mapFollowsTheme: false,
+    map: { fixed: { arenaGround: '#2a3440', arenaWall: '#b0bac8' }, light: {}, dark: {} },
+  });
+  assert.equal(resolveColour('light', 'arenaGround', migrated), '#2a3440');
+  assert.equal(resolveColour('dark', 'arenaGround', migrated), '#2a3440');
+  assert.equal('mapFollowsTheme' in migrated, false);
   // Entities are always identical across light/dark.
   assert.equal(resolveColour('light', 'tankRedBody', st), '#cc2233');
   assert.equal(resolveColour('dark', 'tankRedBody', st), '#cc2233');

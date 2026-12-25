@@ -193,6 +193,10 @@ export class HybridPolicy {
       ammoH: new Float32Array(64),
       ammoD: new Float32Array(4),
     };
+    this._lastMapObs = new Float32Array(MAP_DIM);
+    this._lastMapEmb = new Float32Array(128);
+    this._lastMapValid = false;
+    this._mapCache = new Map();
   }
 
   tensor(name) {
@@ -206,10 +210,65 @@ export class HybridPolicy {
   logits(observation, mask, dodge) {
     const t = this._t;
     const s = this._s;
-    toChwInto(observation, s.chw);
-    conv2dInto(s.chw, 7, 12, 10, t.map0W, t.map0B, 16, 1, s.c1);
-    conv2dInto(s.c1, 16, 12, 10, t.map2W, t.map2B, 32, 2, s.c2);
-    denseInto(s.c2, 0, 960, t.map5W, t.map5B, 128, s.map, "tanh");
+    let mapHit = false;
+    if (this._lastMapValid) {
+      let same = true;
+      const prev = this._lastMapObs;
+      for (let i = 0; i < MAP_DIM; i += 1) {
+        if (prev[i] !== observation[i]) { same = false; break; }
+      }
+      if (same) {
+        s.map.set(this._lastMapEmb);
+        mapHit = true;
+      }
+    }
+    let mapKey = null;
+    if (!mapHit) {
+      let h0 = 2166136261 >>> 0;
+      let h1 = 0x9e3779b9 >>> 0;
+      for (let i = 0; i < MAP_DIM; i += 1) {
+        const v = observation[i];
+        if (v !== 0) {
+          const q = (v * 1024) | 0;
+          h0 = Math.imul(h0 ^ ((i << 4) ^ q), 16777619) >>> 0;
+          h1 = Math.imul(h1 ^ (q + Math.imul(i, 31)), 2246822519) >>> 0;
+        }
+      }
+      mapKey = `${h0.toString(36)}:${h1.toString(36)}`;
+      const cached = this._mapCache.get(mapKey);
+      if (cached) {
+        let same = true;
+        const cobs = cached.obs;
+        for (let i = 0; i < MAP_DIM; i += 1) {
+          if (cobs[i] !== observation[i]) { same = false; break; }
+        }
+        if (same) {
+          this._mapCache.delete(mapKey);
+          this._mapCache.set(mapKey, cached);
+          s.map.set(cached.emb);
+          this._lastMapObs.set(cached.obs);
+          this._lastMapEmb.set(cached.emb);
+          this._lastMapValid = true;
+          mapHit = true;
+        }
+      }
+    }
+    if (!mapHit) {
+      toChwInto(observation, s.chw);
+      conv2dInto(s.chw, 7, 12, 10, t.map0W, t.map0B, 16, 1, s.c1);
+      conv2dInto(s.c1, 16, 12, 10, t.map2W, t.map2B, 32, 2, s.c2);
+      denseInto(s.c2, 0, 960, t.map5W, t.map5B, 128, s.map, "tanh");
+      const obsCopy = new Float32Array(MAP_DIM);
+      for (let i = 0; i < MAP_DIM; i += 1) obsCopy[i] = observation[i];
+      const embCopy = new Float32Array(s.map);
+      this._lastMapObs.set(obsCopy);
+      this._lastMapEmb.set(embCopy);
+      this._lastMapValid = true;
+      this._mapCache.set(mapKey, { obs: obsCopy, emb: embCopy });
+      if (this._mapCache.size > 32) {
+        this._mapCache.delete(this._mapCache.keys().next().value);
+      }
+    }
 
     const mean = s.mean;
     const peak = s.peak;

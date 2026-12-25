@@ -26,10 +26,10 @@
 
 import * as C from "./src/constants.js?v=t10-ux7-20261130";
 import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-20261224b";
-import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261215a";
+import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261225a";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
-import { createDesktopAppController } from "./src/desktop-app.js?v=desktop-exp-20261224c";
+import { createDesktopAppController } from "./src/desktop-app.js?v=tas-release-20261225a";
 import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
 import {
   PLAY_PACE_OPTIONS, PLAY_PACE_STORAGE_KEY, PLAY_FAST_SETTLE_STORAGE_KEY,
@@ -39,7 +39,7 @@ import {
   openingDelayFramesForPace, openingDelayWallSeconds,
   formatPlayMaskGlyphs, PlayStepInput,
 } from "./src/play-pace.js?v=tas-release-20261214c";
-import { HybridPolicy } from "./src/hybrid.js?v=t05-perf-20261128";
+import { HybridPolicy } from "./src/hybrid.js?v=tas-release-20261225a";
 import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
   syncControllerLanguage,
@@ -48,35 +48,35 @@ import {
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=tas-release-20261224b";
+} from "./src/controllers.js?v=tas-release-20261225a";
 import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261224b";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261225a";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261216a";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261225a";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261223b";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261222c";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261225a";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261225a";
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261216a";
 import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261214c";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261224d";
-import { MapLibrary, isMapOversizedForAi, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261224a";
-import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261224b";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261216a";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261225a";
+import { MapLibrary, canonicalMapHash, isMapOversizedForAi, hasMapHoles, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261225a";
+import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261225a";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261225a";
 import { TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isReservedNumpadCode } from "./src/tas-keymap.js?v=tas-release-20261215a";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
 } from "./src/tas-ranked-replay.js?v=record-20261126";
 import { createTasVideoEncoder, preserveFrozenBullets, FrozenBulletTracker } from "./src/tas-video.js?v=tas-release-20261216c";
-import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261205";
+import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261225a";
 import {
   THEME_PREFS, UI_MODES, PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
   ENTITY_DEFAULTS, MAP_DEFAULTS, MAP_COLOR_PRESETS,
   palettePresetsFor, matchesPreset, normalizeThemePref, resolveThemeMode, normalizeUiMode,
   sanitizeColour, sanitizePaletteState, resolveColour, cssOverrides, canvasPalette,
   isCustomised, countCustomEntries, colourLuminance, emptyPaletteState,
-} from "./src/theme-palette.js?v=tas-release-20261222a";
+} from "./src/theme-palette.js?v=tas-release-20261225a";
 
 const STEP_MS = 1000 / C.FPS; // 40 ms
 const MAX_CATCHUP_MS = 250;
@@ -160,7 +160,13 @@ const fsStatsWrap = document.getElementById("fs-stats-wrap");
 const fsStatsToggle = document.getElementById("fs-stats-toggle");
 const fsStatsMenu = document.getElementById("fs-stats-menu");
 const rerollButton = document.getElementById("reroll");
+const retryMapButton = document.getElementById("retry-map");
 const resetScoreButton = document.getElementById("reset-score");
+const playAiCompatStrip = document.getElementById("play-ai-compat-strip");
+const watchMapSelect = document.getElementById("watch-map");
+const watchMapLabel = document.getElementById("watch-map-label");
+const watchMapField = document.getElementById("watch-map-field");
+const watchFixedSeedInput = document.getElementById("watch-fixed-seed");
 const instantTurnButton = document.getElementById("instant-turn");
 const forwardAlignmentInput = document.getElementById("forward-alignment");
 const forwardAlignmentLabel = document.getElementById("forward-alignment-label");
@@ -227,7 +233,18 @@ const desktopApp = createDesktopAppController({
   getLang: () => lang,
   button: desktopAppButton,
   onModelStatusChange: () => { if (modelDialog?.open) renderModelDialog(); },
+  getFeedbackContext: () => ({
+    mode,
+    theme: themeMode,
+    seed: (mode === "tas" && tasSession) ? mapSeed(tasSession.config, tasSession.activeMapIndex) : currentSeed,
+    controllers: mode === "tas"
+      ? (tasSession?.controllersAt?.() ?? tasSession?.config?.controllers ?? [])
+      : mode === "play"
+        ? [playOpponentSelect?.value || "", "manual"]
+        : [controllerSelects[0]?.value || "", controllerSelects[1]?.value || ""],
+  }),
 });
+document.getElementById("footer-feedback-btn")?.addEventListener("click", () => desktopApp.openFeedback());
 const modelLoadPill = document.getElementById("model-load-pill");
 const modelLoadPillFill = document.getElementById("model-load-pill-fill");
 const modelLoadPillText = document.getElementById("model-load-pill-text");
@@ -236,9 +253,9 @@ const helpRows = document.getElementById("help-rows");
    Theme: 跟随系统 (默认) / 浅色 / 深色 + 独立地图/坦克/子弹配色.
 
    - UI theme covers only chrome + the outer viewport surround (--arena-page-bg).
-   - Map colours (floor & walls) are independent; by default `mapFollowsTheme`
-     is true so switching light ↔ dark shifts map tone while red tank, black
-     tank, and bullets remain byte-identical in colour.
+   - Map colours (floor & walls) are independent of UI theme and stored per UI
+     mode (`light` / `dark`): untouched modes automatically pick matching
+     defaults while manual choices are remembered independently per mode.
    --------------------------------------------------------------------------- */
 const THEME_STORAGE_KEY = "killfield-theme-v1";
 const PALETTE_STORAGE_KEY_V2 = "killfield-palette-v2";
@@ -282,27 +299,45 @@ let paletteCustom = loadPaletteCustom();
 /** Effective on-screen tank colours (independent of UI theme). */
 let tankPalette = { red: {}, black: {} };
 const mapLibrary = new MapLibrary();
-const tasCustomMapsByKey = new Map();
 let tasPoolSeqIndex = 0;
 let playPoolSeqIndex = 0;
 let playCustomMap = null;
 let playCustomMapNext = undefined;
+let watchPoolSeqIndex = 0;
+let watchCustomMap = null;
+let watchCustomMapNext = undefined;
+let watchDraws = 0;
+let playAiWarnDismissedKey = "";
+let tasInitPromise = null;
 const PLAY_MAP_STORAGE_KEY = "killfield-play-map-v1";
+const WATCH_MAP_STORAGE_KEY = "killfield-watch-map-v1";
+const WATCH_SEED_STORAGE_KEY = "killfield-watch-seed-v1";
 let playMapSelection = (() => {
   try { return localStorage.getItem(PLAY_MAP_STORAGE_KEY) || "seed"; } catch { return "seed"; }
 })();
+let watchMapSelection = (() => {
+  try { return localStorage.getItem(WATCH_MAP_STORAGE_KEY) || "seed"; } catch { return "seed"; }
+})();
+let watchFixedSeed = (() => {
+  try {
+    const raw = localStorage.getItem(WATCH_SEED_STORAGE_KEY);
+    const n = raw != null && /^\d+$/.test(raw) ? Number(raw) : 20261111;
+    return Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : 20261111;
+  } catch { return 20261111; }
+})();
 let mapsWorkspaceController = null;
 
-function activeTasMapKey(index = tasSession?.activeMapIndex ?? 0) {
-  const projId = tasProject?.id || "draft";
-  return `${projId}:${index}`;
-}
 function activeCustomMapForSlot(index = tasSession?.activeMapIndex ?? 0) {
-  return tasCustomMapsByKey.get(activeTasMapKey(index)) ?? null;
+  return tasSession?.maps?.[index]?.customMap ?? null;
 }
 const customMapVisualProvider = () => {
   if (mode === "tas") return activeCustomMapForSlot();
+  if (historyReplay && mode !== "tas") {
+    const idx = historyReplay.session?.activeMapIndex ?? 0;
+    return historyReplay.session?.maps?.[idx]?.customMap ?? null;
+  }
   if (mode === "play") return playCustomMap;
+  if (mode === "watch") return watchCustomMap;
   return null;
 };
 function currentMapEditorTheme() {
@@ -363,6 +398,85 @@ function resolvePlayCustomMap() {
   }
   return null;
 }
+function syncWatchMapControl() {
+  if (!watchMapSelect || !watchMapField) return;
+  const zh = lang === "zh";
+  if (watchMapLabel) watchMapLabel.textContent = zh ? "地图" : "Map";
+  const maps = mapLibrary.list({ includeArchived: false });
+  const options = [
+    { value: "seed", label: zh ? "随机种子" : "Random seed" },
+    { value: "fixed-seed", label: zh ? "固定种子" : "Fixed seed" },
+    { value: "list-seq", label: zh ? "自制 · 顺序" : "Library · Seq" },
+    { value: "list-rand", label: zh ? "自制 · 随机" : "Library · Rand" },
+    ...maps.map((m) => ({
+      value: `map:${m.id}`,
+      label: m.name || (zh ? `未命名 ${m.width}×${m.height}` : `Untitled ${m.width}×${m.height}`),
+    })),
+    { value: "__manage__", label: zh ? "配置地图列表…" : "Manage map list…" },
+  ];
+  const valid = options.some((o) => o.value === watchMapSelection);
+  if (!valid) watchMapSelection = "seed";
+  const prevValues = [...watchMapSelect.options].map((o) => `${o.value}:${o.textContent}`).join("|");
+  const nextValues = options.map((o) => `${o.value}:${o.label}`).join("|");
+  if (prevValues !== nextValues) {
+    watchMapSelect.innerHTML = options.map((o) =>
+      `<option value="${o.value.replace(/"/g, "&quot;")}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
+    ).join("");
+    const menu = watchMapField.querySelector(".controller-menu");
+    if (menu) {
+      menu.innerHTML = options.map((o) =>
+        `<button type="button" role="option" data-value="${o.value.replace(/"/g, "&quot;")}" aria-selected="${o.value === watchMapSelection}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
+      ).join("");
+    }
+  }
+  watchMapSelect.value = watchMapSelection;
+  syncPickers(watchMapField);
+  if (watchFixedSeedInput) {
+    watchFixedSeedInput.hidden = watchMapSelection !== "fixed-seed";
+    watchFixedSeedInput.placeholder = zh ? "种子号" : "Seed";
+    if (document.activeElement !== watchFixedSeedInput) {
+      watchFixedSeedInput.value = String(watchFixedSeed);
+    }
+  }
+}
+function resolveWatchCustomMap() {
+  if (watchMapSelection === "seed" || watchMapSelection === "fixed-seed") return null;
+  if (watchMapSelection.startsWith("map:")) {
+    return mapLibrary.getById(watchMapSelection.slice(4)) ?? null;
+  }
+  if (watchMapSelection === "list-seq" || watchMapSelection === "list-rand") {
+    const picked = pickNextMapFromPool({
+      mode: watchMapSelection,
+      index: watchPoolSeqIndex++,
+      maps: mapLibrary.maps,
+      randomConfig: mapLibrary.randomConfig,
+    });
+    return picked.kind === "custom" ? picked.map : null;
+  }
+  return null;
+}
+function applyCustomMapToPlay(savedMap) {
+  if (!savedMap) return false;
+  if (savedMap.id) {
+    playMapSelection = `map:${savedMap.id}`;
+    try { localStorage.setItem(PLAY_MAP_STORAGE_KEY, playMapSelection); } catch { /* optional */ }
+  }
+  playCustomMap = savedMap;
+  playCustomMapNext = undefined;
+  playAiWarnDismissedKey = "";
+  if (mode !== "play") {
+    setMode("play");
+  } else {
+    syncPlayMapControl();
+    newGame({ keepCustomMap: true });
+  }
+  return true;
+}
+function restartSameMap() {
+  if (mode === "tas" || mode === "maps") return;
+  if (historyReplay) stopHistoryReplay({ restoreLive: false });
+  newGame({ reuseSeed: true, keepCustomMap: true });
+}
 function openActivePlayMapEditor() {
   if (handle === null) return;
   const buf = renderBuffer();
@@ -375,6 +489,7 @@ function openActivePlayMapEditor() {
     library: mapLibrary,
     getLang: () => lang,
     getThemeColors: currentMapEditorTheme,
+    isSoundEnabled: () => sounds.enabled,
     onApply: async (savedMap) => {
       playCustomMap = savedMap;
       if (savedMap?.id) {
@@ -393,33 +508,30 @@ function openActivePlayMapEditor() {
     },
   });
 }
-function pushCustomMapToEngine(customMap, { applyNow = true, seed = null } = {}) {
-  if (!customMap || !wasm || !handle) return false;
-  if (typeof wasm.kf_tas_set_custom_maze !== "function") return false;
-  const ptrFn = typeof wasm.kf_tas_maze_scratch_ptr === "function" ? wasm.kf_tas_maze_scratch_ptr : wasm.kf_scratch_ptr;
+function pushCustomMapToHandle(engine, game, customMap, { applyNow = true, seed = null, roles = null } = {}) {
+  if (!customMap || !engine || !game) return false;
+  if (typeof engine.kf_tas_set_custom_maze !== "function") return false;
+  const ptrFn = typeof engine.kf_tas_maze_scratch_ptr === "function" ? engine.kf_tas_maze_scratch_ptr : engine.kf_scratch_ptr;
   if (typeof ptrFn !== "function") return false;
   const bytes = toEngineCellBytes(customMap);
-  const maxBytes = typeof wasm.kf_tas_maze_scratch_ptr === "function" ? 512 : 256;
+  const maxBytes = typeof engine.kf_tas_maze_scratch_ptr === "function" ? 512 : 256;
   if (bytes.length > maxBytes) return false;
   const ptr = ptrFn();
-  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-  const pickRng = new Rng(((seed ?? (tasMapConfig ? mapSeed(tasMapConfig, tasSession?.activeMapIndex ?? 0) : 1)) ^ 0x5f3759df) >>> 0);
-  const roles = [
-    typeof roleForSeat === "function" ? roleForSeat(0) : "red",
-    typeof roleForSeat === "function" ? roleForSeat(1) : "black",
-  ];
-  const [s0, s1] = pickCustomSpawnPair(customMap, roles, () => pickRng.random());
-  if (typeof wasm.kf_tas_set_custom_spawn_angles === "function") {
-    wasm.kf_tas_set_custom_spawn_angles(
-      handle,
+  new Uint8Array(engine.memory.buffer, ptr, bytes.length).set(bytes);
+  const pickRng = new Rng((((seed ?? 1) >>> 0) ^ 0x5f3759df) >>> 0);
+  const resolvedRoles = Array.isArray(roles) && roles.length === 2 ? roles : ["red", "black"];
+  const [s0, s1] = pickCustomSpawnPair(customMap, resolvedRoles, () => pickRng.random());
+  if (typeof engine.kf_tas_set_custom_spawn_angles === "function") {
+    engine.kf_tas_set_custom_spawn_angles(
+      game,
       s0 ? (s0.baseAngle ?? 0) : 0,
       s0 ? (s0.angleSpread ?? 360) : 360,
       s1 ? (s1.baseAngle ?? 0) : 0,
       s1 ? (s1.angleSpread ?? 360) : 360,
     );
   }
-  const ok = wasm.kf_tas_set_custom_maze(
-    handle,
+  const ok = engine.kf_tas_set_custom_maze(
+    game,
     customMap.width,
     customMap.height,
     ptr,
@@ -430,8 +542,18 @@ function pushCustomMapToEngine(customMap, { applyNow = true, seed = null } = {})
     s1 ? s1.y : -1,
     applyNow ? 1 : 0,
   );
-  if (ok === 1) renderer.mazePath = null;
   return ok === 1;
+}
+function pushCustomMapToEngine(customMap, { applyNow = true, seed = null } = {}) {
+  if (!customMap || !wasm || !handle) return false;
+  const resolvedSeed = seed ?? (tasMapConfig ? mapSeed(tasMapConfig, tasSession?.activeMapIndex ?? 0) : 1);
+  const roles = [
+    typeof roleForSeat === "function" ? roleForSeat(0) : "red",
+    typeof roleForSeat === "function" ? roleForSeat(1) : "black",
+  ];
+  const ok = pushCustomMapToHandle(wasm, handle, customMap, { applyNow, seed: resolvedSeed, roles });
+  if (ok) renderer.mazePath = null;
+  return ok;
 }
 function syncEngineRandomConstraints(randomConfig = mapLibrary.randomConfig, enabled = false) {
   if (!wasm || !handle || typeof wasm.kf_tas_set_maze_constraints !== "function") return;
@@ -451,36 +573,34 @@ function syncEngineRandomConstraints(randomConfig = mapLibrary.randomConfig, ena
     c.symmetric ? 1 : 0,
   );
 }
-function applyCustomMapToActiveTas(savedMap, { switchToTas = false } = {}) {
+async function applyCustomMapToActiveTas(savedMap, { switchToTas = false } = {}) {
   if (!savedMap) return false;
   if (switchToTas && mode !== "tas") setMode("tas");
-  if (handle === null || !wasm) return false;
-  const key = activeTasMapKey();
-  tasCustomMapsByKey.set(key, savedMap);
+  if (tasInitPromise) {
+    try { await tasInitPromise; } catch { /* fall through */ }
+  }
+  if (handle === null || !wasm || !tasSession || tasSession.disposed) return false;
+  if (tasSession.busy) {
+    tasUI?.status?.(lang === "zh" ? "正在演算中，请稍后再应用地图" : "Busy compiling; try applying the map again shortly", true);
+    return false;
+  }
   syncEngineRandomConstraints(mapLibrary.randomConfig, false);
-  const ok = pushCustomMapToEngine(savedMap, { applyNow: true });
-  if (!ok) return false;
-  // Reset AI runtimes & re-anchor frame-0 checkpoint onto the custom maze so
-  // stepping/rewinding/seeking/AI never revert to the old seed maze!
-  hybridQueues = {};
-  fableRuntime.reset();
-  statefulRuntime.reset(seatController);
-  primeStatefulRuntime.reset();
-  roundFrames = 0;
-  killfieldDelayFrames = 0;
-  const freshBuf = renderBuffer();
-  currentRound = freshBuf[9];
-  frozen = freshBuf[14] > 0.5;
   cancelTasAdvisoryWorker();
-  tasSession?.resetActiveMapFromCurrentState?.({ clearInputs: true });
+  try {
+    await tasSession.setMapCustomMap(savedMap, { clearInputs: true });
+  } catch (err) {
+    tasUI?.status?.(err?.message ?? String(err), true);
+    return false;
+  }
   renderer.mazePath = null;
   renderer.sizeDirty = true;
   tasPaintDirty = true;
-  previousRenderState = captureRenderState(freshBuf);
+  previousRenderState = captureRenderState(renderBuffer());
   tasUI?.afterSeek?.();
   paintTasNow();
   tasUI?.refresh?.();
-  tasUI?.status?.(lang === "zh" ? `已应用自制地图：${savedMap.name || "未命名"}` : `Applied custom map: ${savedMap.name || "Untitled"}`);
+  scheduleTasSave();
+  tasUI?.status?.(lang === "zh" ? `已应用自制地图：${savedMap.name || "未命名"}（支持 Ctrl+Z 撤销）` : `Applied custom map: ${savedMap.name || "Untitled"} (Ctrl+Z to undo)`);
   return true;
 }
 function openActiveTasMapEditor() {
@@ -496,8 +616,9 @@ function openActiveTasMapEditor() {
     library: mapLibrary,
     getLang: () => lang,
     getThemeColors: currentMapEditorTheme,
+    isSoundEnabled: () => sounds.enabled,
     onApply: async (savedMap) => {
-      applyCustomMapToActiveTas(savedMap);
+      await applyCustomMapToActiveTas(savedMap);
     },
   });
 }
@@ -511,11 +632,10 @@ async function rollRandomTasMap() {
       randomConfig: mapLibrary.randomConfig,
     });
     if (picked.kind === "custom" && picked.map) {
-      applyCustomMapToActiveTas(picked.map);
+      await applyCustomMapToActiveTas(picked.map);
       return true;
     }
     if (picked.kind === "random" && picked.randomConfig) {
-      tasCustomMapsByKey.delete(activeTasMapKey());
       wasm?.kf_tas_clear_custom_maze?.(handle);
       syncEngineRandomConstraints(picked.randomConfig, true);
       const nextSeed = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -527,13 +647,13 @@ async function rollRandomTasMap() {
         if (fg) THEME.ground = fg;
         if (wg) THEME.wall = wg;
       }
-      await tasUI.session.setMapSeed(nextSeed);
+      await tasUI.session.setMapSeed(nextSeed, { seekToStart: true });
       tasUI.afterSeek();
       paintTasNow();
       return true;
     }
   }
-  // Default seed mode: applySeed() calls clearCustomMapForActive() once right after.
+  // Default seed mode: applySeed() runs setMapSeed which clears any custom map atomically.
   cancelTasAdvisoryWorker();
   return false;
 }
@@ -544,20 +664,18 @@ function activePaletteItemBucket(itemId, mode = themeMode) {
   if (item.scope === "entity") {
     return { target: paletteCustom.entities, defaultVal: ENTITY_DEFAULTS[itemId] };
   }
+  const uiMode = normalizeUiMode(mode);
   if (item.scope === "map") {
-    if (paletteCustom.mapFollowsTheme === false) {
-      return { target: paletteCustom.map.fixed, defaultVal: MAP_DEFAULTS.light[itemId] };
-    }
-    const uiMode = normalizeUiMode(mode);
+    if (!paletteCustom.map[uiMode]) paletteCustom.map[uiMode] = {};
     return { target: paletteCustom.map[uiMode], defaultVal: MAP_DEFAULTS[uiMode][itemId] };
   }
-  const uiMode = normalizeUiMode(mode);
   if (!paletteCustom.ui[uiMode]) paletteCustom.ui[uiMode] = {};
   return { target: paletteCustom.ui[uiMode], defaultVal: PALETTE_DEFAULTS[uiMode][itemId] };
 }
 
 /** Repaint the canvas with the effective palette of the current UI mode. */
 function applyThemePalette() {
+  matchPaintDirty = true;
   const { theme, tanks } = canvasPalette(themeMode, paletteCustom);
   if (theme.page) THEME.page = theme.page;
   if (theme.ground) THEME.ground = theme.ground;
@@ -570,7 +688,20 @@ function applyThemePalette() {
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   const paper = resolveColour(themeMode, "paper", paletteCustom);
   if (metaTheme && paper) metaTheme.content = paper;
+  if (typeof renderer !== "undefined" && renderer) {
+    renderer.mazePath = null;
+    renderer.sizeDirty = true;
+  }
   themeRepaintHook?.();
+  if (typeof handle !== "undefined" && handle !== null && typeof draw === "function") {
+    if (mode === "tas" && typeof paintTasNow === "function") {
+      paintTasNow();
+    } else if (mode !== "maps") {
+      try {
+        draw(renderBuffer(), activeTankColors(), previousRenderState, 1, null);
+      } catch { /* next rAF paints cleanly */ }
+    }
+  }
   mapsWorkspaceController?.refreshTheme?.();
 }
 
@@ -731,21 +862,10 @@ function setMapColorPreset(ground, wall) {
   const g = sanitizeColour(ground);
   const w = sanitizeColour(wall);
   if (!g || !w) return;
-  const target = paletteCustom.mapFollowsTheme === false
-    ? paletteCustom.map.fixed
-    : paletteCustom.map[themeMode];
-  const defaults = paletteCustom.mapFollowsTheme === false ? MAP_DEFAULTS.light : MAP_DEFAULTS[themeMode];
+  const target = paletteCustom.map[themeMode] ?? (paletteCustom.map[themeMode] = {});
+  const defaults = MAP_DEFAULTS[themeMode];
   if (g === defaults.arenaGround) delete target.arenaGround; else target.arenaGround = g;
   if (w === defaults.arenaWall) delete target.arenaWall; else target.arenaWall = w;
-  savePaletteCustom();
-  applyThemePalette();
-  applyPaletteVars();
-  refreshAllPaletteRows();
-  updatePaletteChrome();
-}
-
-function setMapFollowsTheme(follows) {
-  paletteCustom.mapFollowsTheme = !!follows;
   savePaletteCustom();
   applyThemePalette();
   applyPaletteVars();
@@ -758,16 +878,12 @@ function applyPalettePreset(presetId) {
   if (!preset) return;
   const uiDefaults = PALETTE_DEFAULTS[themeMode] ?? PALETTE_DEFAULTS.light;
   const nextUi = {};
-  const mapTarget = paletteCustom.mapFollowsTheme === false
-    ? (paletteCustom.map.fixed = {})
-    : (paletteCustom.map[themeMode] = {});
-  const mapDefaults = paletteCustom.mapFollowsTheme === false ? MAP_DEFAULTS.light : MAP_DEFAULTS[themeMode];
   for (const [id, raw] of Object.entries(preset.values ?? {})) {
     const clean = sanitizeColour(raw);
     const meta = PALETTE_ITEMS.find((entry) => entry.id === id);
     if (!meta || !clean) continue;
+    // UI presets only update UI chrome tokens so a user's independent map palette is never clobbered.
     if (meta.scope === "ui" && clean !== uiDefaults[id]) nextUi[id] = clean;
-    if (meta.scope === "map" && clean !== mapDefaults[id]) mapTarget[id] = clean;
   }
   if (Object.keys(nextUi).length) paletteCustom.ui[themeMode] = nextUi;
   else delete paletteCustom.ui[themeMode];
@@ -780,8 +896,15 @@ function applyPalettePreset(presetId) {
 
 function resetPaletteMode() {
   delete paletteCustom.ui[themeMode];
-  if (paletteCustom.mapFollowsTheme === false) paletteCustom.map.fixed = {};
-  else paletteCustom.map[themeMode] = {};
+  paletteCustom.map[themeMode] = {};
+  savePaletteCustom();
+  applyPaletteVars();
+  applyThemePalette();
+  refreshAllPaletteRows();
+  updatePaletteChrome();
+}
+
+function resetPaletteEntities() {
   paletteCustom.entities = {};
   savePaletteCustom();
   applyPaletteVars();
@@ -805,7 +928,7 @@ function buildPaletteDialog() {
           <button type="button" data-palette-mode="dark" aria-pressed="false"></button>
         </div>
       </div>
-      <form method="dialog"><button type="submit" id="palette-close" aria-label="关闭配色">×</button></form>
+      <form method="dialog"><button type="submit" id="palette-close" aria-label="关闭配色"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></form>
     </div>
     <div class="palette-top-strip">
       <div class="palette-presets-col">
@@ -849,8 +972,7 @@ function buildPaletteDialog() {
     </div>
     <div class="palette-map-bar">
       <div class="palette-map-follow-row">
-        <span><strong id="palette-map-follow-title"></strong><small id="palette-map-follow-desc"></small></span>
-        <label class="tas-switch palette-follow-switch"><span id="palette-map-follow-label" class="palette-follow-label"></span><input id="palette-map-follow" type="checkbox" checked><span class="tas-switch-track" aria-hidden="true"></span></label>
+        <span><strong id="palette-map-title"></strong><small id="palette-map-desc"></small></span>
       </div>
       <div class="palette-map-presets" id="palette-map-presets" role="group"></div>
     </div>
@@ -858,6 +980,7 @@ function buildPaletteDialog() {
     <div class="palette-footer">
       <div class="palette-footer-left">
         <button type="button" id="palette-reset-mode"></button>
+        <button type="button" id="palette-reset-entities" hidden></button>
         <span class="palette-custom-count" id="palette-custom-count"></span>
       </div>
       <button type="button" id="palette-done" class="tas-dialog-confirm"></button>
@@ -866,13 +989,11 @@ function buildPaletteDialog() {
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
   dialog.querySelector("#palette-done").addEventListener("click", () => dialog.close());
   dialog.querySelector("#palette-reset-mode").addEventListener("click", () => resetPaletteMode());
+  dialog.querySelector("#palette-reset-entities").addEventListener("click", () => resetPaletteEntities());
   dialog.querySelector("#palette-mode-switch").addEventListener("click", (event) => {
     const btn = event.target.closest?.("[data-palette-mode]");
     if (!btn || btn.dataset.paletteMode === themePref) return;
     applyThemeMode(btn.dataset.paletteMode, { animate: false });
-  });
-  dialog.querySelector("#palette-map-follow").addEventListener("change", (event) => {
-    setMapFollowsTheme(event.target.checked);
   });
   dialog.querySelector("#palette-map-presets").addEventListener("click", (event) => {
     const btn = event.target.closest?.("[data-map-preset]");
@@ -997,14 +1118,10 @@ function updatePaletteChrome({ force = false } = {}) {
     btn.textContent = modeNames[m];
     btn.setAttribute("aria-pressed", String(m === themePref));
   }
-  const followBox = dialog.querySelector("#palette-map-follow");
-  if (followBox) followBox.checked = paletteCustom.mapFollowsTheme !== false;
-  dialog.querySelector("#palette-map-follow-title").textContent = zh ? "地图配色" : "Map colours";
-  dialog.querySelector("#palette-map-follow-desc").textContent = zh
-    ? "地图独立配色，不影响页面、坦克和子弹配色。"
-    : "Independent map colours; UI, tanks and bullets stay unaffected.";
-  const followLabel = dialog.querySelector("#palette-map-follow-label");
-  if (followLabel) followLabel.textContent = zh ? "跟随页面色调" : "Follow UI tone";
+  dialog.querySelector("#palette-map-title").textContent = zh ? "地图配色" : "Map colours";
+  dialog.querySelector("#palette-map-desc").textContent = zh
+    ? "浅色 / 深色界面各自独立保存对应的地图配色，未调整时自动匹配默认值；不影响坦克与子弹。"
+    : "Saved separately per Light / Dark UI (auto-matches when unset). Tanks and bullets stay unaffected.";
 
   const mapPresetHost = dialog.querySelector("#palette-map-presets");
   if (mapPresetHost) {
@@ -1043,10 +1160,18 @@ function updatePaletteChrome({ force = false } = {}) {
     const preset = presets.find((p) => p.id === btn.dataset.palettePreset);
     btn.setAttribute("aria-pressed", String(matchesPreset(themeMode, preset, paletteCustom)));
   }
-  const customCount = countCustomEntries(themeMode, paletteCustom);
+  const modeCustomCount = Object.keys(paletteCustom.ui?.[themeMode] ?? {}).length
+    + Object.keys(paletteCustom.map?.[themeMode] ?? {}).length;
+  const entityCustomCount = Object.keys(paletteCustom.entities ?? {}).length;
+  const customCount = modeCustomCount + entityCustomCount;
   const resetBtn = dialog.querySelector("#palette-reset-mode");
-  resetBtn.textContent = zh ? `恢复${modeLabel}与实体默认` : `Reset ${modeLabel} & entities`;
-  resetBtn.disabled = customCount === 0;
+  resetBtn.textContent = zh ? `恢复${modeLabel}与地图默认` : `Reset ${modeLabel} & map`;
+  resetBtn.disabled = modeCustomCount === 0;
+  const resetEntBtn = dialog.querySelector("#palette-reset-entities");
+  if (resetEntBtn) {
+    resetEntBtn.hidden = entityCustomCount === 0;
+    resetEntBtn.textContent = zh ? "重置坦克/子弹" : "Reset tanks & bullets";
+  }
   const countEl = dialog.querySelector("#palette-custom-count");
   if (countEl) {
     countEl.textContent = customCount
@@ -1066,7 +1191,7 @@ function syncPaletteDialog({ force = false } = {}) {
     ? "深浅色仅作用于界面与视窗外圈背景；地图、两方坦克与子弹均可独立调整。"
     : "Light/Dark only affects UI chrome & viewport surround. Map, tanks & bullets are independent.";
   const body = dialog.querySelector("#palette-body");
-  const sig = `${themeMode}/${paletteCustom.mapFollowsTheme !== false ? 1 : 0}/${lang}`;
+  const sig = `${themeMode}/${lang}`;
   if (body.dataset.paletteSig !== sig) {
     body.dataset.paletteSig = sig;
     const rows = [];
@@ -1418,7 +1543,7 @@ class Renderer {
 
   syncSize() {
     if (this.fixedSize) return;
-    if (!this.sizeDirty && this.sizeCheckTick++ % 15 !== 0) return;
+    if (!this.sizeDirty && (this.observer || this.sizeCheckTick++ % 15 !== 0)) return;
     this.sizeDirty = false;
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     const rect = this.canvas.getBoundingClientRect();
@@ -1442,19 +1567,17 @@ class Renderer {
 
   mazeWalls(buf, count) {
     const end = HEADER + count * 4;
-    let hash = (Math.imul(buf[9] | 0, 73856093) ^ Math.imul(buf[0] | 0, 19349663) ^ Math.imul(buf[1] | 0, 83492791) ^ count) >>> 0;
-    for (let p = HEADER; p < end; p += 4) {
-      hash = (Math.imul(hash ^ ((buf[p] * 4) | 0), 16777619) ^ Math.imul((buf[p + 1] * 4) | 0, 31) ^ Math.imul((buf[p + 2] * 4) | 0, 17) ^ ((buf[p + 3] * 4) | 0)) >>> 0;
-    }
-    const sig = `${hash}:${buf[2].toFixed(2)}:${count}`;
-    if (this.mazePath && this.mazePathSig === sig) return this.mazePath;
+    // O(1) fast-path validation on round/grid/scale/count + 4 boundary wall samples (invalidated on custom-maze / theme changes).
+    const mid = HEADER + ((count >> 1) * 4);
+    const fastKey = `${buf[9]}:${buf[0]}:${buf[1]}:${buf[2].toFixed(2)}:${count}:${count > 0 ? buf[HEADER] : 0}:${count > 0 ? buf[end - 1] : 0}:${count > 1 ? buf[mid] : 0}`;
+    if (this.mazePath && this.mazePathSig === fastKey) return this.mazePath;
     const path = new Path2D();
     for (let p = HEADER; p < end; p += 4) {
       path.moveTo(buf[p], buf[p + 1]);
       path.lineTo(buf[p + 2], buf[p + 3]);
     }
     this.mazePath = path;
-    this.mazePathSig = sig;
+    this.mazePathSig = fastKey;
     return path;
   }
 }
@@ -1956,17 +2079,20 @@ function draw(buf, colors, previous, alpha, localPlayer = null, output = rendere
     // different bullet now occupies this slot" and skip interpolation for it.
     const maxStep = C.BULLETSPEED * (scale / 50.0) * 1.5;
     const maxStepSq = maxStep * maxStep;
-    for (let i = 0; i < nBullets; i++) {
-      let old = sameRound ? previous.bullets[i] : null;
-      if (old) {
-        const dx = buf[bulletBase + i * 2] - old.x;
-        const dy = buf[bulletBase + i * 2 + 1] - old.y;
-        if (dx * dx + dy * dy > maxStepSq) old = null;
-      }
-      const bx = old ? old.x + (buf[bulletBase + i * 2] - old.x) * alpha : buf[bulletBase + i * 2];
-      const by = old ? old.y + (buf[bulletBase + i * 2 + 1] - old.y) * alpha : buf[bulletBase + i * 2 + 1];
+    if (nBullets > 0) {
       ctx.beginPath();
-      ctx.arc(ox + bx, oy + by, br, 0, Math.PI * 2);
+      for (let i = 0; i < nBullets; i++) {
+        let old = sameRound ? previous.bullets[i] : null;
+        if (old) {
+          const dx = buf[bulletBase + i * 2] - old.x;
+          const dy = buf[bulletBase + i * 2 + 1] - old.y;
+          if (dx * dx + dy * dy > maxStepSq) old = null;
+        }
+        const bx = ox + (old ? old.x + (buf[bulletBase + i * 2] - old.x) * alpha : buf[bulletBase + i * 2]);
+        const by = oy + (old ? old.y + (buf[bulletBase + i * 2 + 1] - old.y) * alpha : buf[bulletBase + i * 2 + 1]);
+        ctx.moveTo(bx + br, by);
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+      }
       ctx.fillStyle = bulletFill;
       ctx.fill();
     }
@@ -2998,7 +3124,7 @@ function confirmModelAction({
     modelConfirmDialog.innerHTML = `
       <div class="tas-help-heading">
         <h2 id="model-confirm-title"></h2>
-        <form method="dialog"><button type="submit" aria-label="${zh ? "关闭" : "Close"}">×</button></form>
+        <form method="dialog"><button type="submit" aria-label="${zh ? "关闭" : "Close"}"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></form>
       </div>
       <div id="model-confirm-body" class="model-confirm-body"></div>
       <div class="tas-dialog-actions">
@@ -3361,7 +3487,7 @@ function buildModelDialog() {
           <button type="button" role="tab" data-model-tab="imported" aria-selected="false"></button>
         </div>
       </div>
-      <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
+      <form method="dialog"><button type="submit" aria-label="关闭"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></form>
     </div>
     <div class="model-toolbar-bar" id="model-toolbar-bar">
       <span class="model-summary-pill" id="model-summary-pill"></span>
@@ -3752,10 +3878,12 @@ function applyLanguage() {
   watchRightLabel.textContent = s.watchRightLabel;
   playOpponentLabel.textContent = s.opponentLabel;
   rerollButton.textContent = s.reroll;
+  if (retryMapButton) retryMapButton.textContent = lang === "zh" ? "重试本图" : "Retry map";
   resetScoreButton.textContent = s.resetScore;
   syncInstantTurnButton();
   syncPlaySpeedControl();
   syncPlayMapControl();
+  syncWatchMapControl();
   syncForwardAlignmentControl();
   syncReactionDelayControl();
   syncOpeningDelayControl();
@@ -4045,6 +4173,8 @@ async function loadTasProject(id, options = {}) {
     let lastLoaderPaint = 0;
     await tasSession.importProjectAsync(project, {
       ...options,
+      allowSalvage: true,
+      lang,
       signal,
       actionCache,
       onProgress: (at, goal) => {
@@ -4074,6 +4204,9 @@ async function loadTasProject(id, options = {}) {
       },
     });
     tasSession.resetHistory();
+    if (tasSession.lastCompatibilityReport?.hasIssues) {
+      tasUI?.showCompatibilityReport?.(tasSession.lastCompatibilityReport, { title: projectTitle });
+    }
     tasProject = metadata;
     clearTimeout(tasDraftTimer);
     tasDraftTimer = null;
@@ -4351,6 +4484,7 @@ function startMatchRecording(manual = false) {
       seed: currentSeed, controllers,
       roles: [0, 1].map(seat => roleForSeat(seat)),
     },
+    initialCustomMap: play ? playCustomMap : null,
     meta: play
       ? {
         mode: 'play', controllers, opponent: controllers[0],
@@ -4982,7 +5116,11 @@ function renderMatchHistoryList() {
       menuItems.push({
         label: zh ? '重命名' : 'Rename',
         action: async () => {
-          const next = globalThis.prompt?.(zh ? '输入新的历史名称' : 'Rename history record', item.title)?.trim();
+          const next = await openThemedTextPrompt({
+            title: zh ? '重命名对战记录' : 'Rename match record',
+            value: item.title || '',
+            placeholder: zh ? '输入新名称…' : 'Enter new name…',
+          });
           if (!next || next === item.title) return;
           try {
             await tasProjects.updateMeta(item.id, { title: next });
@@ -5005,6 +5143,16 @@ function renderMatchHistoryList() {
         label: zh ? '删除' : 'Delete',
         danger: true,
         action: async () => {
+          const ok = await openModelConfirmDialog({
+            title: zh ? '删除对战记录' : 'Delete match record',
+            body: item.favorite
+              ? (zh ? `「${item.title}」已收藏，确定要永久删除吗？此操作无法撤销。` : `“${item.title}” is starred. Permanently delete it? This cannot be undone.`)
+              : (zh ? `确定删除「${item.title}」吗？此操作无法撤销。` : `Delete “${item.title}”? This cannot be undone.`),
+            confirmText: zh ? '删除' : 'Delete',
+            cancelText: zh ? '取消' : 'Cancel',
+            danger: true,
+          });
+          if (!ok) return;
           if (historyReplay?.id === item.id) stopHistoryReplay();
           await tasProjects.delete(item.id);
           setHistoryDrawerStatus(zh ? `已删除「${item.title}」` : `Deleted “${item.title}”`);
@@ -5118,11 +5266,69 @@ function syncHistoryReplayBar() {
   if (posEl) posEl.textContent = `${frame} / ${length}`;
 }
 
+let themedPromptDialog = null;
+function openThemedTextPrompt({ title, value = "", placeholder = "" }) {
+  const zh = lang === "zh";
+  if (!themedPromptDialog) {
+    themedPromptDialog = document.createElement("dialog");
+    themedPromptDialog.className = "tas-dialog model-confirm-dialog";
+    themedPromptDialog.innerHTML = `
+      <div class="tas-help-heading">
+        <h2 data-prompt-title></h2>
+        <form method="dialog"><button type="submit" aria-label="${zh ? "关闭" : "Close"}"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></form>
+      </div>
+      <div class="model-confirm-body">
+        <input type="text" data-prompt-input maxlength="96" class="dt-path-input" style="font-family:inherit;font-size:13px">
+      </div>
+      <div class="tas-dialog-actions">
+        <button type="button" data-prompt-cancel></button>
+        <button type="button" data-prompt-ok class="tas-dialog-confirm"></button>
+      </div>`;
+    document.body.append(themedPromptDialog);
+    themedPromptDialog.addEventListener("click", (ev) => {
+      if (ev.target === themedPromptDialog) themedPromptDialog.close("cancel");
+    });
+  }
+  const dlg = themedPromptDialog;
+  dlg.querySelector("[data-prompt-title]").textContent = title;
+  const input = dlg.querySelector("[data-prompt-input]");
+  input.value = value;
+  input.placeholder = placeholder;
+  const cancelBtn = dlg.querySelector("[data-prompt-cancel]");
+  const okBtn = dlg.querySelector("[data-prompt-ok]");
+  cancelBtn.textContent = zh ? "取消" : "Cancel";
+  okBtn.textContent = zh ? "确定" : "OK";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      input.removeEventListener("keydown", onKey);
+      dlg.removeEventListener("close", onClose);
+      if (dlg.open) dlg.close();
+      resolve(val);
+    };
+    const onOk = () => finish(input.value.trim());
+    const onCancel = () => finish(null);
+    const onKey = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); onOk(); } };
+    const onClose = () => finish(null);
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    input.addEventListener("keydown", onKey);
+    dlg.addEventListener("close", onClose, { once: true });
+    dlg.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
 function paintHistoryReplayFrame(alpha = 1) {
   const rep = historyReplay;
   if (!rep) return;
   const world = rep.adapter.read();
-  const colors = [0, 1].map(seat => ROLE_COLORS[rep.session.roles[seat]]);
+  const colors = [0, 1].map(seat => themedRoleColor(rep.session.roles[seat]));
   draw(world, colors, rep.previousRenderState, alpha, null);
   const controllers = rep.session.controllersAt?.() ?? rep.session.config.controllers;
   const zh = lang === 'zh';
@@ -5190,7 +5396,7 @@ async function startHistoryReplay(item) {
     const cloneProj = structuredClone(record.project);
     cloneProj.activeMapIndex = 0;
     for (const m of cloneProj.maps) m.frame = 0;
-    await replaySession.importProjectAsync(cloneProj);
+    await replaySession.importProjectAsync(cloneProj, { allowSalvage: true, lang });
     if (seq !== historyReplayLoadSeq || mode === 'tas') {
       replaySession.dispose();
       adapter.dispose();
@@ -5673,13 +5879,22 @@ function matchDisplaySeats() {
   return roleForSeat(0) === "red" ? [0, 1] : [1, 0];
 }
 
+let _lastSwatchSig = ["", ""];
+let matchPaintDirty = true;
+function markMatchPaintDirty() { matchPaintDirty = true; }
+
 function syncTeamColors() {
   const colors = activeTankColors();
   const displaySeats = matchDisplaySeats();
   displaySeats.forEach((seat, slot) => {
     if (!swatches[slot]) return;
-    swatches[slot].style.background = colors[seat].turret;
-    swatches[slot].style.borderColor = colors[seat].base;
+    const bg = colors[seat].turret;
+    const bc = colors[seat].base;
+    const sig = `${bg}|${bc}`;
+    if (_lastSwatchSig[slot] === sig) return;
+    _lastSwatchSig[slot] = sig;
+    swatches[slot].style.background = bg;
+    swatches[slot].style.borderColor = bc;
   });
 }
 
@@ -5728,7 +5943,7 @@ function syncFsStatsMenu() {
   fsStatsMenu.append(note);
   for (const item of items) {
     const label = document.createElement("label");
-    label.className = "fs-stats-item";
+    label.className = "mw-check fs-stats-item";
     label.dataset.role = item.key.startsWith("red") ? "red" : "black";
     const input = document.createElement("input");
     input.type = "checkbox";
@@ -5742,8 +5957,10 @@ function syncFsStatsMenu() {
 }
 
 function resetScore() {
+  matchPaintDirty = true;
   if (historyReplay) stopHistoryReplay();
   matchScore = [0, 0];
+  watchDraws = 0;
   streak.current = 0;
   matchStats.red.shutout = 0;
   matchStats.red.winStreak = 0;
@@ -5763,6 +5980,7 @@ function applyRoundEnd(winner) {
   // -1: no winner yet.
   if (winner === 2) {
     // Mutual destruction / draw: win streak resets to 0, shutout streak is preserved!
+    if (mode === "watch") watchDraws += 1;
     matchStats.red.winStreak = 0;
     matchStats.black.winStreak = 0;
     streak.current = 0;
@@ -5832,11 +6050,18 @@ function ensureV7Runtime() {
   return v7RuntimePromise;
 }
 
-function newGame() {
+function newGame({ reuseSeed = false, keepCustomMap = false } = {}) {
+  matchPaintDirty = true;
+  renderer.mazePath = null;
   if (mode === "tas") { tasUI.create(); return; }
   if (historyReplay) stopHistoryReplay({ restoreLive: false });
   matchNeedsModelReload = false;
-  const seed = (Math.random() * 0xffffffff) >>> 0;
+  playAiWarnDismissedKey = "";
+  const seed = reuseSeed && Number.isInteger(currentSeed)
+    ? currentSeed
+    : (mode === "watch" && watchMapSelection === "fixed-seed"
+      ? watchFixedSeed
+      : ((Math.random() * 0xffffffff) >>> 0));
   const controllers = mode === "play"
     ? [playOpponentSelect.value, null]
     : controllerSelects.map((select) => select.value);
@@ -5909,8 +6134,10 @@ function newGame() {
     // The planner's opponent model must be honest here — a human is not
     // Laika's script — so opp_l1 is always on when Killfield is playing.
     const opponent = playOpponentSelect.value;
-    playCustomMap = resolvePlayCustomMap();
+    playCustomMap = keepCustomMap ? playCustomMap : resolvePlayCustomMap();
     playCustomMapNext = undefined;
+    watchCustomMap = null;
+    watchCustomMapNext = undefined;
     handle = wasm.kf_new(seed, opponent === "laika" ? 1 : 0);
     if (playCustomMap && typeof wasm.kf_tas_set_custom_maze === "function") {
       pushCustomMapToEngine(playCustomMap, { applyNow: true, seed });
@@ -5926,11 +6153,17 @@ function newGame() {
   } else {
     playCustomMap = null;
     playCustomMapNext = undefined;
+    watchCustomMap = keepCustomMap ? watchCustomMap : resolveWatchCustomMap();
+    watchCustomMapNext = undefined;
     renderer.mazePath = null;
     seatController = controllers;
     let laikaMask = 0;
     seatController.forEach((c, i) => { if (c === "laika") laikaMask |= (1 << i); });
     handle = wasm.kf_new(seed, laikaMask);
+    if (watchCustomMap && typeof wasm.kf_tas_set_custom_maze === "function") {
+      pushCustomMapToEngine(watchCustomMap, { applyNow: true, seed });
+    }
+    syncWatchMapControl();
     hybridSeats = [];
     seatController.forEach((c, i) => {
       if (c === "killfield") {
@@ -5999,8 +6232,11 @@ function setMode(next) {
   requestAnimationFrame(() => document.documentElement.classList.remove("mode-switching"));
 
   hideStageLoader();
+  matchPaintDirty = true;
   if (historyReplay) stopHistoryReplay({ restoreLive: false });
-  if (next === "tas" && historyDrawerOpen) setHistoryDrawerOpen(false);
+  if ((next === "tas" || next === "maps") && historyDrawerOpen) setHistoryDrawerOpen(false);
+  if (typeof setFsStatsMenuOpen === "function") setFsStatsMenuOpen(false);
+  if (next === "maps" && matchIsFullscreen()) toggleFullscreen();
   if (next !== mode) finalizeMatchRecording();
   if (mode === "tas" && next !== "tas") {
     tasUI?.stopRecording();
@@ -6035,6 +6271,7 @@ function setMode(next) {
   syncInstantTurnButton();
   syncPlaySpeedControl();
   syncPlayMapControl();
+  syncWatchMapControl();
   document.querySelector(".actions").hidden = next === "tas" || next === "maps";
   tasUI?.setActive(next === "tas");
   mountTasGameControls();
@@ -6042,6 +6279,7 @@ function setMode(next) {
   syncRecordControls();
   if (next === "maps") {
     paused = true;
+    syncPauseButton();
     mapsWorkspaceController?.show?.();
     return;
   }
@@ -6055,7 +6293,11 @@ function setMode(next) {
       v7Seats = [];
     }
     paused = true;
-    if (tasSession === null) initializeTasProject();
+    if (tasSession === null) {
+      if (!tasInitPromise) {
+        tasInitPromise = initializeTasProject().finally(() => { tasInitPromise = null; });
+      }
+    }
     else if (pendingTasProjectId) {
       const id = pendingTasProjectId;
       pendingTasProjectId = null;
@@ -6098,6 +6340,7 @@ function setMode(next) {
   paused = next === "play" && !isPlayStepMode();
   if (leavingTas && next === "watch") paused = false;
   matchScore = [0, 0];
+  watchDraws = 0;
   streak = loadStreak();
   streak.current = 0;
   saveStreak();
@@ -6146,8 +6389,22 @@ function updateScoreboard() {
   let text = frozen ? s.roundOver(currentRound) : s.round(currentRound);
   if (mode === "play" && playCustomMap && isMapOversizedForAi(playCustomMap)) {
     text += lang === "zh"
-      ? ` · ⚠ 超出 AI 范围（${playCustomMap.width}×${playCustomMap.height} > 12×10）· 无法运行 AI`
-      : ` · ⚠ Exceeds AI limit (${playCustomMap.width}×${playCustomMap.height} > 12×10) · No AI`;
+      ? ` · ⚠ 超出 AI 范围（${playCustomMap.width}×${playCustomMap.height} > 12×10）· AI 已停用`
+      : ` · ⚠ Exceeds AI limit (${playCustomMap.width}×${playCustomMap.height} > 12×10) · AI paused`;
+  } else if (mode === "play" && playCustomMap && hasMapHoles(playCustomMap) &&
+      hybridSeats.some(({ controller }) => isObserverController(controller))) {
+    text += lang === "zh"
+      ? " · ⚠ 含空洞地图不支持当前观测系 AI（请切换 Hybrid / Killfield / Laika）"
+      : " · ⚠ Holed map unsupported by observer AI (switch to Hybrid / Killfield / Laika)";
+  } else if (mode === "watch" && watchCustomMap && isMapOversizedForAi(watchCustomMap) && hybridSeats.length) {
+    text += lang === "zh"
+      ? ` · ⚠ 超出神经网络范围（${watchCustomMap.width}×${watchCustomMap.height} > 12×10）· 仅引擎 AI 可运行`
+      : ` · ⚠ Exceeds neural AI limit (${watchCustomMap.width}×${watchCustomMap.height} > 12×10)`;
+  } else if (mode === "watch" && watchCustomMap && hasMapHoles(watchCustomMap) &&
+      hybridSeats.some(({ controller }) => isObserverController(controller))) {
+    text += lang === "zh"
+      ? " · ⚠ 含空洞地图不支持观测系 AI"
+      : " · ⚠ Holed map unsupported by observer AI";
   }
   const formatOpeningWait = () => {
     const wallSecs = openingDelayWallSeconds(killfieldDelayFrames, playPace);
@@ -6172,10 +6429,53 @@ function updateScoreboard() {
     }
   }
   if (roundline.textContent !== text) roundline.textContent = text;
-  const streakText = s.streakLine(streak.current, streak.longest);
-  if (streakline.textContent !== streakText) streakline.textContent = streakText;
+  if (mode === "watch") {
+    const zh = lang === "zh";
+    const totalDone = matchScore[0] + matchScore[1] + watchDraws;
+    const wText = zh
+      ? `已完成 ${totalDone} 局 · 平局 ${watchDraws}${watchMapSelection === "fixed-seed" ? ` · 种子 ${currentSeed}` : ""}`
+      : `${totalDone} played · ${watchDraws} draw${watchDraws === 1 ? "" : "s"}${watchMapSelection === "fixed-seed" ? ` · seed ${currentSeed}` : ""}`;
+    if (streakline.textContent !== wText) streakline.textContent = wText;
+  } else {
+    const streakText = s.streakLine(streak.current, streak.longest);
+    if (streakline.textContent !== streakText) streakline.textContent = streakText;
+  }
+  syncPlayAiCompatStrip();
   if (mode === "watch") updateWatchEvalCard();
   if (mode === "play") syncPlayStepHud();
+}
+
+function syncPlayAiCompatStrip() {
+  if (!playAiCompatStrip) return;
+  const zh = lang === "zh";
+  const oversized = mode === "play" && playCustomMap && isMapOversizedForAi(playCustomMap) && hybridSeats.length > 0;
+  const holedBlocked = mode === "play" && playCustomMap && !oversized && hasMapHoles(playCustomMap) &&
+    hybridSeats.some(({ controller }) => isObserverController(controller));
+  const warnKey = oversized ? `over:${playCustomMap.id ?? ""}:${playOpponentSelect?.value}`
+    : (holedBlocked ? `hole:${playCustomMap.id ?? ""}:${playOpponentSelect?.value}` : "");
+  if (!warnKey || playAiWarnDismissedKey === warnKey) {
+    playAiCompatStrip.hidden = true;
+    return;
+  }
+  if (playAiCompatStrip.dataset.key !== `${warnKey}:${lang}`) {
+    playAiCompatStrip.dataset.key = `${warnKey}:${lang}`;
+    const opts = oversized
+      ? [
+        { id: "killfield", label: zh ? "换用 Killfield" : "Switch to Killfield" },
+        { id: "laika", label: zh ? "换用 Laika" : "Switch to Laika" },
+        { id: "__dismiss__", label: zh ? "继续试驾" : "Test drive solo" },
+      ]
+      : [
+        { id: "hybrid", label: zh ? "换用 Hybrid" : "Switch to Hybrid" },
+        { id: "killfield", label: zh ? "换用 Killfield" : "Switch to Killfield" },
+        { id: "laika", label: zh ? "换用 Laika" : "Switch to Laika" },
+        { id: "__dismiss__", label: zh ? "继续试驾" : "Test drive solo" },
+      ];
+    playAiCompatStrip.innerHTML = opts.map((o) =>
+      `<button type="button" class="play-compat-btn${o.id === "__dismiss__" ? " is-ghost" : ""}" data-compat-ai="${o.id}">${o.label}</button>`
+    ).join("");
+  }
+  playAiCompatStrip.hidden = false;
 }
 
 /** Run the Hybrid policy for every seat assigned to it and hand its action
@@ -6188,11 +6488,17 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
   // neutral; once it lifts, actions are pushed to a FIFO and only the
   // oldest one is actuated once the queue is deep enough.
   const opponentPaused = mode === "play" && killfieldDelayFrames > 0;
+  const liveCustomMap = mode === "play"
+    ? (typeof playCustomMap !== "undefined" ? playCustomMap : null)
+    : (mode === "watch" ? (typeof watchCustomMap !== "undefined" ? watchCustomMap : null) : null);
+  const liveMapOversized = !!(liveCustomMap && typeof isMapOversizedForAi === "function" && isMapOversizedForAi(liveCustomMap));
+  const liveMapHoled = !!(liveCustomMap && typeof hasMapHoles === "function" && hasMapHoles(liveCustomMap));
   const actions = [null, null];
   for (const { seat, controller } of hybridSeats) {
-    if (opponentPaused) {
+    const blockedByCustomMap = liveMapOversized || (liveMapHoled && typeof isObserverController === "function" && isObserverController(controller));
+    if (opponentPaused || blockedByCustomMap) {
       wasm.kf_set_hybrid_action(handle, seat, HYBRID_NEUTRAL_ACTION);
-      if (isStatefulController(controller)) statefulRuntime.applied(seat, HYBRID_NEUTRAL_ACTION);
+      if (isStatefulController(controller) && !blockedByCustomMap) statefulRuntime.applied(seat, HYBRID_NEUTRAL_ACTION);
       actions[seat] = HYBRID_NEUTRAL_ACTION;
       continue;
     }
@@ -6268,6 +6574,7 @@ function resolvePolicyAction(engine, game, seat, controller, opponent, runtime, 
 }
 
 function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recordedActions = null, discreteHumanMask = null } = {}) {
+  matchPaintDirty = true;
   // kf_step drives any attached Laika/MPC agent internally, so unlike
   // killfield's JS loop this only needs to push human input and any Hybrid
   // seat's chosen action before stepping.
@@ -6333,11 +6640,15 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
   if (typeof matchRecorder !== 'undefined' && matchRecorder?.active && !tasInputs
       && typeof wasm.kf_tas_actions === "function") {
     const packed = wasm.kf_tas_actions(handle);
+    const nextRecCustom = (flags & 1) && mode === "play"
+      ? (playCustomMapNext !== undefined ? playCustomMapNext : null)
+      : null;
     matchRecorder.append({
       aiMasks: [packed & 255, (packed >> 8) & 255],
       human: humanFrame,
       flags,
       winner: (flags & 64) ? buf[15] : null,
+      nextCustomMap: nextRecCustom,
     });
     if (flags & 1) {
       checkpointMatchRecording({ refreshDrawer: true });
@@ -6352,6 +6663,10 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
     if (mode === "play" && typeof playCustomMapNext !== "undefined" && playCustomMapNext !== undefined) {
       playCustomMap = playCustomMapNext;
       playCustomMapNext = undefined;
+      renderer.mazePath = null;
+    } else if (mode === "watch" && typeof watchCustomMapNext !== "undefined" && watchCustomMapNext !== undefined) {
+      watchCustomMap = watchCustomMapNext;
+      watchCustomMapNext = undefined;
       renderer.mazePath = null;
     }
     roundFrames = 0;
@@ -6373,6 +6688,15 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
       } else {
         wasm.kf_tas_clear_custom_maze?.(handle);
         playCustomMapNext = null;
+      }
+    } else if (mode === "watch" && typeof watchMapSelection === "string" && watchMapSelection !== "seed" && watchMapSelection !== "fixed-seed" && typeof wasm?.kf_tas_set_custom_maze === "function") {
+      const nextMap = resolveWatchCustomMap();
+      if (nextMap) {
+        pushCustomMapToEngine(nextMap, { applyNow: false, seed: ((currentSeed || 1) + currentRound) >>> 0 });
+        watchCustomMapNext = nextMap;
+      } else {
+        wasm.kf_tas_clear_custom_maze?.(handle);
+        watchCustomMapNext = null;
       }
     }
   }
@@ -6613,7 +6937,7 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261210a", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261225a", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
@@ -7269,6 +7593,10 @@ const tasAdapter = {
   },
   observePrimeSeat(seat, controller) {
     if (isObserverController(controller) && primeStatefulRuntime.observeOnly(seat, controller, 0)) return;
+    if (controller === "prism2") {
+      const { buf, mask } = this._readHybridObs(seat);
+      if (primeStatefulRuntime.observeOnly(seat, controller, 0, buf, mask)) return;
+    }
     if (!this._seatCanAct(seat)) return;
     const { buf, mask, dodge } = this._readHybridObs(seat);
     primeStatefulRuntime.act(seat, controller, buf, mask, dodge);
@@ -7286,7 +7614,7 @@ const tasAdapter = {
   releaseStatefulSeat(saved) {
     statefulRuntime.releaseSeat(saved);
   },
-  reset(config) {
+  reset(config, opts = {}) {
     wasm = tasWasm;
     handleEngine = tasWasm;
     v7Seats = [];
@@ -7294,11 +7622,16 @@ const tasAdapter = {
     if (handle !== null) wasm.kf_free(handle);
     seatController = config.controllers.slice();
     tasMapConfig = config;
+    this._preparedNextCustom = undefined;
+    this._preparedNextSeed = undefined;
     const { game, policySeats, ranked } = newTasGame(wasm, config);
     handle = game;
-    const activeCustom = typeof activeCustomMapForSlot === "function" ? activeCustomMapForSlot(0) : null;
-    if (activeCustom && typeof pushCustomMapToEngine === "function") {
-      pushCustomMapToEngine(activeCustom, { applyNow: true, seed: config.seed });
+    const initialCustom = opts?.customMap ?? null;
+    if (initialCustom) {
+      pushCustomMapToHandle(wasm, handle, initialCustom, { applyNow: true, seed: mapSeed(config, 0), roles: config.roles });
+      renderer.mazePath = null;
+    } else {
+      wasm?.kf_tas_clear_custom_maze?.(handle);
     }
     hybridSeats = policySeats;
     tasRankedOpponent = ranked;
@@ -7317,6 +7650,19 @@ const tasAdapter = {
     resetTasClock();
     syncTeamColors();
   },
+  prepareNextCustomMap(nextCustomMap, nextSeed) {
+    if (handle === null || !wasm) return;
+    const mapVal = nextCustomMap ?? null;
+    const seedVal = nextSeed ?? null;
+    if (this._preparedNextCustom === mapVal && this._preparedNextSeed === seedVal) return;
+    this._preparedNextCustom = mapVal;
+    this._preparedNextSeed = seedVal;
+    if (mapVal) {
+      pushCustomMapToHandle(wasm, handle, mapVal, { applyNow: false, seed: seedVal ?? 1, roles: tasMapConfig?.roles });
+    } else {
+      wasm.kf_tas_clear_custom_maze?.(handle);
+    }
+  },
   capture() {
     const engine = wasm.kf_snapshot(handle);
     if (!engine) throw new Error("TAS snapshot allocation failed");
@@ -7333,6 +7679,8 @@ const tasAdapter = {
   },
   restore(snapshot, { background = false } = {}) {
     if (wasm.kf_restore(handle, snapshot.engine) !== 1) throw new Error("TAS restore failed");
+    this._preparedNextCustom = undefined;
+    this._preparedNextSeed = undefined;
     const state = snapshot.js;
     ({ currentRound, frozen, roundFrames, killfieldDelayFrames, matchSeed } = state);
     matchScore = state.matchScore.slice();
@@ -7370,6 +7718,10 @@ const tasAdapter = {
     if (primeLaika) wasm.kf_tas_plan_laika_now(handle, intentSeat);
     const nextRoundSeed = tasMapConfig.mapSeeds ? mapSeed(tasMapConfig, currentRound) : null;
     const flags = tick({ tasInputs: inputs, silent: options.silent, nextRoundSeed, recordedActions: options.recordedActions ?? null });
+    if (flags & 1) {
+      this._preparedNextCustom = undefined;
+      this._preparedNextSeed = undefined;
+    }
     if (!options.background) {
       if (flags & 1) renderer.mazePath = null;
       tasPaintDirty = true;
@@ -7381,6 +7733,7 @@ const tasAdapter = {
 function createVideoReplay(engine, module) {
   const runtime = new FableControllers(module);
   let game = null, config, controllers, policySeats, ranked, round, lastFlags = 0, lastInput, lastAction;
+  let preparedCustom = undefined, preparedSeed = undefined;
   const read = () => renderBuffer(engine, game);
   const stateful = new StatefulControllers(controller => policyForController(policies, controller), read, () => ({ seed: config?.seed ?? 0 }));
   const primeStateful = new StatefulControllers(controller => policyForController(policies, controller), read, () => ({ seed: config?.seed ?? 0 }));
@@ -7413,15 +7766,35 @@ function createVideoReplay(engine, module) {
     get lastFlags() { return lastFlags; },
     get lastInput() { return lastInput; },
     get lastAction() { return lastAction; },
-    reset(nextConfig) {
+    reset(nextConfig, opts = {}) {
       dispose();
       config = nextConfig;
       controllers = config.controllers;
+      preparedCustom = undefined;
+      preparedSeed = undefined;
       ({ game, policySeats, ranked } = newTasGame(engine, config));
+      if (opts?.customMap) {
+        pushCustomMapToHandle(engine, game, opts.customMap, { applyNow: true, seed: mapSeed(config, 0), roles: config.roles });
+      } else {
+        engine?.kf_tas_clear_custom_maze?.(game);
+      }
       runtime.reset();
       stateful.reset(config.controllers);
       round = read()[9];
       lastFlags = 0;
+    },
+    prepareNextCustomMap(nextCustomMap, nextSeed) {
+      if (game === null || !engine) return;
+      const mapVal = nextCustomMap ?? null;
+      const seedVal = nextSeed ?? null;
+      if (preparedCustom === mapVal && preparedSeed === seedVal) return;
+      preparedCustom = mapVal;
+      preparedSeed = seedVal;
+      if (mapVal) {
+        pushCustomMapToHandle(engine, game, mapVal, { applyNow: false, seed: seedVal ?? 1, roles: config?.roles });
+      } else {
+        engine.kf_tas_clear_custom_maze?.(game);
+      }
     },
     step(inputs, options = {}) {
       lastInput = inputs;
@@ -7477,7 +7850,11 @@ function createVideoReplay(engine, module) {
       ranked?.afterStep(engine, game, lastFlags);
       const stepBuf = read();
       if (stepBuf[14] > 0.5 && stepBuf[13] > 0.5 && typeof frozenBullets !== "undefined") frozenBullets.observe(stepBuf);
-      if (lastFlags & 1) round = stepBuf[9];
+      if (lastFlags & 1) {
+        round = stepBuf[9];
+        preparedCustom = undefined;
+        preparedSeed = undefined;
+      }
       return lastFlags;
     },
     roundEnded: () => read()[14] > 0.5,
@@ -7492,6 +7869,10 @@ function createVideoReplay(engine, module) {
     },
     observePrimeSeat: (seat, controller) => {
       if (isObserverController(controller) && primeStateful.observeOnly(seat, controller, 0)) return;
+      if (controller === "prism2") {
+        const { buf, mask } = readObs(seat);
+        if (primeStateful.observeOnly(seat, controller, 0, buf, mask)) return;
+      }
       if (!seatCanAct(seat)) return;
       const { buf, mask, dodge } = readObs(seat);
       primeStateful.act(seat, controller, buf, mask, dodge);
@@ -7510,6 +7891,8 @@ function createVideoReplay(engine, module) {
     restore(saved) {
       const { snapshot, fable } = saved;
       if (engine.kf_restore(game, snapshot) !== 1) throw new Error("TAS restore failed");
+      preparedCustom = undefined;
+      preparedSeed = undefined;
       round = read()[9];
       ({ controllers, policySeats } = saved);
       runtime.restore(fable);
@@ -7665,7 +8048,7 @@ function drawVideoScoreboard(ctx, names, colors, world, width, height, redSeat =
 
 async function exportTasVideo(module, {
   width, height, fps = C.FPS, audio = true, mapIndices = null, filename: requestedName = "",
-  project: explicitProject = null, title: explicitTitle = "", signal, onProgress,
+  project: explicitProject = null, actionCache: explicitActionCache = null, title: explicitTitle = "", signal, onProgress,
 }) {
   throwIfSeekCancelled(signal);
   if (![25, 30, 60].includes(fps)) throw new RangeError("Unsupported export frame rate");
@@ -7712,11 +8095,31 @@ async function exportTasVideo(module, {
     });
     await replay.importProjectAsync(project, {
       signal,
-      ...(explicitProject ? {} : { actionCache: tasSession.exportActionCache() }),
+      allowSalvage: true,
+      lang,
+      ...(explicitProject
+        ? (explicitActionCache ? { actionCache: explicitActionCache } : {})
+        : { actionCache: tasSession.exportActionCache() }),
     });
     // Keep the recorded red/black pairing in the exported film and scoreboard.
     const colors = [0, 1].map((seat) => ROLE_COLORS[replay.roles[seat]]);
     const scoreboardHeight = Math.round(height * (66 / 1080));
+    const scoreboardCanvas = renderCanvas(width, scoreboardHeight);
+    const scoreboardCtx = scoreboardCanvas.getContext("2d");
+    let scoreboardCacheKey = "";
+    const worldPool = [null, null];
+    let worldPoolIdx = 0;
+    const snapshotWorld = (src) => {
+      const idx = worldPoolIdx;
+      worldPoolIdx ^= 1;
+      let dst = worldPool[idx];
+      if (!dst || dst.length !== src.length) {
+        dst = new Float32Array(src.length);
+        worldPool[idx] = dst;
+      }
+      dst.set(src);
+      return dst;
+    };
     const events = [];
     let completed = 0, steps = 0, left, painted, paintedControllers;
     let yieldAt = performance.now() + 32, progressAt = 0;
@@ -7724,7 +8127,12 @@ async function exportTasVideo(module, {
     function paint(right, alpha) {
       if ((!right || alpha === 0) && sameStillVideoFrame(painted, left.world) &&
           left.controllers.every((controller, seat) => controller === paintedControllers?.[seat])) return true;
-      const video = { scoreboardHeight, shake: left.world[4], shakeSample: tasShakeSample(left.frame, alpha) };
+      const video = {
+        scoreboardHeight,
+        shake: left.world[4],
+        shakeSample: tasShakeSample(left.frame, alpha),
+        customMapVisuals: left.customMap ?? null,
+      };
       if (right && alpha > 0) {
         left.poses ??= captureRenderState(left.world);
         draw(right, colors, left.poses, alpha, null, output, video);
@@ -7733,10 +8141,21 @@ async function exportTasVideo(module, {
         draw(left.world, colors, null, 1, null, output, video);
         painted = left.world;
       }
-      const names = left.controllers.map(controller => controller === "manual"
-        ? (lang === "zh" ? "玩家" : "Player") : CONTROLLER_NAMES[controller]);
       const redSeat = project.roles?.[0] === "red" ? 0 : 1;
-      drawVideoScoreboard(output.ctx, names, colors, left.world, width, scoreboardHeight, redSeat);
+      const sbKey = `${left.world[9] | 0}:${left.world[10] | 0}:${left.world[11] | 0}:${left.controllers[0]}:${left.controllers[1]}:${redSeat}:${lang}`;
+      if (scoreboardCtx) {
+        if (sbKey !== scoreboardCacheKey) {
+          scoreboardCacheKey = sbKey;
+          const names = left.controllers.map(controller => controller === "manual"
+            ? (lang === "zh" ? "玩家" : "Player") : CONTROLLER_NAMES[controller]);
+          drawVideoScoreboard(scoreboardCtx, names, colors, left.world, width, scoreboardHeight, redSeat);
+        }
+        output.ctx.drawImage(scoreboardCanvas, 0, 0);
+      } else {
+        const names = left.controllers.map(controller => controller === "manual"
+          ? (lang === "zh" ? "玩家" : "Player") : CONTROLLER_NAMES[controller]);
+        drawVideoScoreboard(output.ctx, names, colors, left.world, width, scoreboardHeight, redSeat);
+      }
       paintedControllers = left.controllers;
       return false;
     }
@@ -7772,7 +8191,12 @@ async function exportTasVideo(module, {
     onProgress?.({ completed, total: estimate });
     if (selectedSet.has(0)) {
       const world0 = adapter.read();
-      left = { world: world0.slice(), frame: replay.frame, controllers: replay.controllersAt() };
+      left = {
+        world: snapshotWorld(world0),
+        frame: replay.frame,
+        controllers: replay.controllersAt(),
+        customMap: replay.maps[replay.activeMapIndex]?.customMap ?? null,
+      };
       steps = 1;
     }
     while (true) {
@@ -7794,7 +8218,12 @@ async function exportTasVideo(module, {
         // Entering a selected map from an unselected previous map: capture its Frame 0 cleanly.
         if (crossedToMap !== null && selectedSet.has(crossedToMap) && !enteredTrailingEmptyMap) {
           const world = adapter.read();
-          left = { world: world.slice(), frame: replay.frame, controllers: replay.controllersAt() };
+          left = {
+            world: snapshotWorld(world),
+            frame: replay.frame,
+            controllers: replay.controllersAt(),
+            customMap: replay.maps[replay.activeMapIndex]?.customMap ?? null,
+          };
           steps++;
         }
         await yieldIfDue(performance.now());
@@ -7813,7 +8242,12 @@ async function exportTasVideo(module, {
       await emitInterval(world);
       const flags = adapter.lastFlags & SOUND_EVENT_MASK;
       if (effects && flags) events.push([steps * VIDEO_AUDIO_RATE / C.FPS, flags]);
-      left = { world: world.slice(), frame: replay.frame, controllers: replay.controllersAt() };
+      left = {
+        world: snapshotWorld(world),
+        frame: replay.frame,
+        controllers: replay.controllersAt(),
+        customMap: replay.maps[replay.activeMapIndex]?.customMap ?? null,
+      };
       steps++;
     }
     await emitInterval(null);
@@ -7880,6 +8314,13 @@ function syncImmediateHumanFire() {
 }
 
 function frame(now) {
+  if (mode === "maps") {
+    // Hidden stage in Maps workspace: zero canvas draw / DOM updates while editing custom maps.
+    last = now;
+    accumulator = 0;
+    requestAnimationFrame(frame);
+    return;
+  }
   if (mode === "tas") {
     const elapsed = Math.max(0, Math.min(MAX_CATCHUP_MS, now - last));
     last = now;
@@ -7946,8 +8387,15 @@ function frame(now) {
     rep.last = now;
     if (rep.paused) {
       rep.accumulator = 0;
+      if (matchPaintDirty || renderer.sizeDirty) {
+        matchPaintDirty = false;
+        paintHistoryReplayFrame(1);
+      }
+      requestAnimationFrame(frame);
+      return;
     } else {
       rep.accumulator = Math.min(MAX_CATCHUP_MS, rep.accumulator + elapsed * rep.speed);
+      const deadline = performance.now() + TAS_STEP_SLICE_MS;
       while (rep.accumulator >= STEP_MS && !rep.paused) {
         rep.accumulator -= STEP_MS;
         rep.previousRenderState = captureRenderState(rep.adapter.read());
@@ -7965,8 +8413,10 @@ function frame(now) {
         } else if (rep.adapter.lastFlags) {
           playSoundsForFlags(rep.adapter.lastFlags);
         }
+        if (performance.now() >= deadline) break;
       }
     }
+    matchPaintDirty = false;
     const alpha = rep.paused || !rep.previousRenderState ? 1 : Math.min(1, rep.accumulator / STEP_MS);
     paintHistoryReplayFrame(alpha);
     requestAnimationFrame(frame);
@@ -7991,14 +8441,20 @@ function frame(now) {
         previousRenderState = null;
       }
       const alpha = previousRenderState ? Math.min(1, accumulator / STEP_MS) : 1;
+      matchPaintDirty = false;
       draw(renderBuffer(), activeTankColors(), previousRenderState, alpha, null);
+      updateScoreboard();
+      if (typeof syncPlayStepHud === "function") syncPlayStepHud();
     } else {
       last = now;
       accumulator = 0;
-      draw(renderBuffer(), activeTankColors(), null, 1, null);
+      if (matchPaintDirty || renderer.sizeDirty) {
+        matchPaintDirty = false;
+        draw(renderBuffer(), activeTankColors(), null, 1, null);
+        updateScoreboard();
+        if (typeof syncPlayStepHud === "function") syncPlayStepHud();
+      }
     }
-    updateScoreboard();
-    if (typeof syncPlayStepHud === "function") syncPlayStepHud();
     if (matchRecorder?.limitReached) rolloverMatchRecording();
     syncRecordClock();
     requestAnimationFrame(frame);
@@ -8018,26 +8474,44 @@ function frame(now) {
     // Observer inference is synchronous. When several ticks are due, draw between
     // batches rather than multiplying one model stall by six catch-up ticks.
     // Deferred ticks still execute their full policy on the next animation turn.
-    const slice = mode === "watch" && budget.steps > 1 &&
-      hybridSeats.some(({ controller }) => isObserverController(controller));
+    const heavyStateful = hybridSeats.some(({ controller }) => isObserverController(controller) || controller === "prism2");
+    const slice = mode === "watch" && budget.steps > 1 && heavyStateful;
     const deadline = slice ? performance.now() + WATCH_OBSERVER_CATCHUP_SLICE_MS : Infinity;
-    accumulator = runSimulationBudget(budget, activeStepMs, () => {
-      previousRenderState = captureRenderState(renderBuffer());
-      tick();
-    }, slice ? () => performance.now() >= deadline : null);
+    const playStepCap = mode === "play" && heavyStateful ? 1 : Infinity;
+    let executed = 0;
+    try {
+      accumulator = runSimulationBudget(budget, activeStepMs, () => {
+        previousRenderState = captureRenderState(renderBuffer());
+        tick();
+        executed += 1;
+      }, slice ? () => performance.now() >= deadline : (playStepCap < Infinity ? () => executed >= playStepCap : null));
+    } catch (err) {
+      console.error("[Killfield] Simulation tick error:", err);
+      paused = true;
+      accumulator = 0;
+      syncPauseButton();
+      if (roundline) {
+        const msg = err?.message || String(err);
+        roundline.textContent = lang === "zh" ? `⚠ 对局运行出错，已自动暂停：${msg}` : `⚠ Simulation error (paused): ${msg}`;
+      }
+    }
   }
-  const renderAlpha = paused ? 1 : Math.min(1, accumulator / activeStepMs);
-  const localPlayer = predictHumanForRender(renderBuffer(), renderAlpha);
-  // Re-fetch renderBuffer() after predictHumanForRender() in case kf_predict_human_pose grew WASM memory.
-  draw(renderBuffer(), activeTankColors(), previousRenderState, renderAlpha, localPlayer);
-  updateScoreboard();
-  if (mode === "play" && typeof syncPlayStepHud === "function") syncPlayStepHud();
+  if (!paused || matchPaintDirty || renderer.sizeDirty) {
+    matchPaintDirty = false;
+    const renderAlpha = paused ? 1 : Math.min(1, accumulator / activeStepMs);
+    const localPlayer = predictHumanForRender(renderBuffer(), renderAlpha);
+    // Re-fetch renderBuffer() after predictHumanForRender() in case kf_predict_human_pose grew WASM memory.
+    draw(renderBuffer(), activeTankColors(), previousRenderState, renderAlpha, localPlayer);
+    updateScoreboard();
+    if (mode === "play" && typeof syncPlayStepHud === "function") syncPlayStepHud();
+  }
   if (matchRecorder?.limitReached) rolloverMatchRecording();
   syncRecordClock();
   requestAnimationFrame(frame);
 }
 
 function togglePause() {
+  matchPaintDirty = true;
   if (mode === "tas" && tasUI.busy) return;
   if (mode === "tas") { tasUI.togglePlayback(); return; }
   if (historyReplay) {
@@ -8101,6 +8575,7 @@ function syncStageButtonTooltips() {
     if (keys) el.dataset.tipKeys = keys;
     else delete el.dataset.tipKeys;
   };
+  setTip(retryMapButton, zh ? "重试本图" : "Retry map", zh ? "保持当前迷宫种子或自制图不变，立即重开本局" : "Restart the exact same maze seed or custom map immediately", "Shift+R");
   setTip(rerollButton, zh ? "换一张迷宫" : "New maze", zh ? "立即重新生成下一局地图（按当前地图选择规则）" : "Start a fresh maze following the active map mode", "R");
   setTip(resetScoreButton, zh ? "清零比分" : "Reset score", zh ? "清空当前双方比分、零封与连胜计数并开启新对局" : "Reset scores and current shutout/win streaks", "C");
   setTip(touchVisibilityButton, zh ? "触控按键" : "Touch controls", zh ? "显示或隐藏屏幕上的触控摇杆与开火键（适合手机或平板操作）" : "Show or hide on-screen joystick & fire button for touch devices");
@@ -8291,11 +8766,28 @@ function matchIsFullscreen() {
   return mode !== "tas" && (fullscreenElement() === stage || stage.classList.contains("pseudo-fullscreen"));
 }
 
+function setFsStatsMenuOpen(open) {
+  if (!fsStatsMenu || !fsStatsToggle) return;
+  const next = Boolean(open);
+  if (next) {
+    syncFsStatsMenu();
+    fsStatsMenu.hidden = false;
+    void fsStatsMenu.offsetWidth;
+    fsStatsMenu.dataset.open = "1";
+    setMatchChromeVisible(true, { keepOpen: true });
+  } else {
+    fsStatsMenu.dataset.open = "0";
+    setTimeout(() => { if (fsStatsMenu.dataset.open !== "1") fsStatsMenu.hidden = true; }, 190);
+  }
+  fsStatsToggle.setAttribute("aria-expanded", String(next));
+}
+
 function setMatchChromeVisible(visible, { keepOpen = false } = {}) {
   clearTimeout(matchChromeTimer);
   matchChromeTimer = null;
   const active = matchIsFullscreen();
   const hidden = active && !visible;
+  if (hidden && fsStatsMenu?.dataset?.open === "1") setFsStatsMenuOpen(false);
   stage.classList.toggle("match-chrome-hidden", hidden);
   const hudRight = document.getElementById("stage-hud-right");
   if (hudRight) hudRight.inert = hidden;
@@ -8676,6 +9168,10 @@ async function boot() {
           '3d55a87153bef421c2ebe0a94cccd67c6f80fe9405ea205f9e39926b12db6e47',
           'ca41f9ffbb7fd8fe1aa38c0c2b6dbd8174d5d004e6504c70967dec508a01a1a8',
         ],
+        customMapSaltAt: (index) => {
+          const custom = activeCustomMapForSlot(index);
+          return custom ? canonicalMapHash(custom) : null;
+        },
       });
       return tasSession;
     },
@@ -8746,7 +9242,10 @@ async function boot() {
       const project = unwrapTasProjectData(record?.project);
       await ensureProjectControllersReady(project, { activeOnly: true, showLoader: true });
       cancelTasAdvisoryWorker();
-      await tasSession.importProjectAsync(project, { actionCache: record.actionCache });
+      await tasSession.importProjectAsync(project, { actionCache: record.actionCache, allowSalvage: true, lang });
+      if (tasSession.lastCompatibilityReport?.hasIssues) {
+        tasUI?.showCompatibilityReport?.(tasSession.lastCompatibilityReport, { title: record.label || '' });
+      }
       return tasSession;
     },
     draftStatus: () => tasDrafts.lastStatus,
@@ -8762,10 +9261,10 @@ async function boot() {
     isCustomMapActive: (idx) => !!activeCustomMapForSlot(idx),
     isActiveMapOversizedAi: (idx) => isMapOversizedForAi(activeCustomMapForSlot(idx)),
     clearCustomMapForActive: () => {
-      tasCustomMapsByKey.delete(activeTasMapKey());
+      const had = !!activeCustomMapForSlot();
       wasm?.kf_tas_clear_custom_maze?.(handle);
       syncEngineRandomConstraints(mapLibrary.randomConfig, false);
-      applyThemePalette();
+      return had;
     },
     getMapGenMode: () => mapLibrary.genMode,
     setMapGenMode: (next) => mapLibrary.setGenMode(next),
@@ -8773,7 +9272,7 @@ async function boot() {
     openMapsWorkspace: () => setMode("maps"),
     applyCustomMapById: (id) => {
       const m = mapLibrary.getById(id);
-      if (m) applyCustomMapToActiveTas(m);
+      if (m) void applyCustomMapToActiveTas(m);
     },
     saveExportFile: (category, blob, filename) => desktopApp.isAvailable() ? desktopApp.saveExportFile(category, blob, filename) : Promise.resolve(null),
     openExportFolder: (category, filePath) => desktopApp.isAvailable() ? desktopApp.openFolder(category, filePath) : Promise.resolve(null),
@@ -8781,6 +9280,7 @@ async function boot() {
 
   mapLibrary.subscribe(() => {
     syncPlayMapControl();
+    syncWatchMapControl();
     tasUI?.syncMapGenPicker?.();
   });
 
@@ -8789,8 +9289,13 @@ async function boot() {
       library: mapLibrary,
       getLang: () => lang,
       getThemeColors: currentMapEditorTheme,
+      isSoundEnabled: () => sounds.enabled,
+      saveExportFile: (category, blob, filename) => desktopApp.isAvailable() ? desktopApp.saveExportFile(category, blob, filename) : Promise.resolve(null),
       onApplyToTas: (savedMap) => {
-        if (savedMap) applyCustomMapToActiveTas(savedMap, { switchToTas: true });
+        if (savedMap) void applyCustomMapToActiveTas(savedMap, { switchToTas: true });
+      },
+      onApplyToPlay: (savedMap) => {
+        if (savedMap) applyCustomMapToPlay(savedMap);
       },
     });
   }
@@ -8809,7 +9314,8 @@ async function boot() {
   document.addEventListener("webkitfullscreenchange", syncFullscreenButton);
   screen.orientation?.addEventListener?.("change", syncOrientationHint);
 
-  keyboard.onReroll = newGame;
+  keyboard.onReroll = () => newGame();
+  keyboard.onReplaySameMap = () => restartSameMap();
   keyboard.onResetScore = resetScore;
   keyboard.onPause = togglePause;
   keyboard.onFullscreen = toggleFullscreen;
@@ -8825,7 +9331,58 @@ async function boot() {
     syncImmediateHumanFire();
   };
   rerollButton.addEventListener("click", () => newGame());
+  retryMapButton?.addEventListener("click", () => restartSameMap());
   resetScoreButton.addEventListener("click", () => resetScore());
+  playAiCompatStrip?.addEventListener("click", (ev) => {
+    const btn = ev.target?.closest?.("[data-compat-ai]");
+    if (!btn) return;
+    const targetAi = btn.dataset.compatAi;
+    if (targetAi === "__dismiss__") {
+      const key = playAiCompatStrip.dataset.key?.replace(/:(zh|en)$/, "") ?? "";
+      playAiWarnDismissedKey = key;
+      playAiCompatStrip.hidden = true;
+      return;
+    }
+    if (playOpponentSelect && targetAi) {
+      playOpponentSelect.value = targetAi;
+      syncPickers(playOpponentSelect.closest("[data-theme-picker]"));
+      newGame({ reuseSeed: true, keepCustomMap: true });
+    }
+  });
+  watchMapSelect?.addEventListener("change", () => {
+    const val = watchMapSelect.value || "seed";
+    if (val === "__manage__") {
+      watchMapSelect.value = watchMapSelection;
+      syncPickers(watchMapField);
+      setMode("maps");
+      return;
+    }
+    watchMapSelection = val;
+    try { localStorage.setItem(WATCH_MAP_STORAGE_KEY, watchMapSelection); } catch { /* optional */ }
+    syncWatchMapControl();
+    if (mode === "watch") newGame();
+    document.activeElement?.blur?.();
+  });
+  watchFixedSeedInput?.addEventListener("change", () => {
+    const raw = watchFixedSeedInput.value.trim();
+    if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 0 && n <= 0xffffffff) {
+        watchFixedSeed = n;
+        try { localStorage.setItem(WATCH_SEED_STORAGE_KEY, String(n)); } catch { /* optional */ }
+        if (mode === "watch" && watchMapSelection === "fixed-seed") newGame();
+        return;
+      }
+    }
+    watchFixedSeedInput.value = String(watchFixedSeed);
+  });
+  watchFixedSeedInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      watchFixedSeedInput.dispatchEvent(new Event("change"));
+      watchFixedSeedInput.blur();
+    }
+  });
   instantTurnButton.addEventListener("click", toggleInstantTurn);
   playFastSettleButton?.addEventListener("click", () => {
     playFastSettle = !playFastSettle;
@@ -8932,19 +9489,7 @@ async function boot() {
   fsStatsToggle?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (!fsStatsMenu) return;
-    const isOpen = fsStatsMenu.dataset.open === "1";
-    const next = !isOpen;
-    if (next) {
-      syncFsStatsMenu();
-      fsStatsMenu.hidden = false;
-      void fsStatsMenu.offsetWidth;
-      fsStatsMenu.dataset.open = "1";
-      setMatchChromeVisible(true, { keepOpen: true });
-    } else {
-      fsStatsMenu.dataset.open = "0";
-      setTimeout(() => { if (fsStatsMenu.dataset.open !== "1") fsStatsMenu.hidden = true; }, 190);
-    }
-    fsStatsToggle.setAttribute("aria-expanded", String(next));
+    setFsStatsMenuOpen(fsStatsMenu.dataset.open !== "1");
   });
   fsStatsMenu?.addEventListener("change", (ev) => {
     const key = ev.target?.dataset?.statKey;
@@ -8955,9 +9500,7 @@ async function boot() {
   });
   document.addEventListener("click", (ev) => {
     if (fsStatsMenu && fsStatsMenu.dataset.open === "1" && !ev.target?.closest?.("#fs-stats-wrap")) {
-      fsStatsMenu.dataset.open = "0";
-      setTimeout(() => { if (fsStatsMenu.dataset.open !== "1") fsStatsMenu.hidden = true; }, 190);
-      fsStatsToggle?.setAttribute("aria-expanded", "false");
+      setFsStatsMenuOpen(false);
     }
   });
   playEditMapButton?.addEventListener("click", () => openActivePlayMapEditor());
@@ -8996,6 +9539,7 @@ async function boot() {
   // Tab and keyboard activation, popups and editable controls retain focus.
   stage.addEventListener("mousedown", event => {
     if (mode !== "play" || event.button !== 0 || document.querySelector("dialog[open]")) return;
+    if (event.target?.closest?.("#fs-stats-wrap")) return;
     const button = event.target?.closest?.(".stage-toolbar button, .stage-match-actions button");
     if (!button || button.disabled) return;
     event.preventDefault();
@@ -9006,6 +9550,7 @@ async function boot() {
   // stays on the control; open menus, dialogs and editable inputs keep focus.
   window.addEventListener("click", event => {
     if (!(event.detail > 0) || document.querySelector("dialog[open]")) return;
+    if (event.target?.closest?.("#fs-stats-wrap")) return;
     const button = event.target?.closest?.("button");
     if (!button || button.disabled || button.closest("dialog")) return;
     if (button.matches(".mode-btn")) {
@@ -9019,8 +9564,45 @@ async function boot() {
     if (button.matches('[role="option"]') || button.closest(".stage-toolbar, .stage-match-actions, #play-config, #watch-config, #viewer-utilities"))
       canvas.focus({ preventScroll: true });
   });
+  // Global drag-and-drop safety net: prevent accidental browser navigation to raw JSON text
+  // and route dropped project / map-library files directly into their importers.
+  window.addEventListener("dragover", (event) => {
+    if (event.dataTransfer?.types && [...event.dataTransfer.types].includes("Files")) {
+      event.preventDefault();
+    }
+  });
+  window.addEventListener("drop", (event) => {
+    if (event.defaultPrevented) return;
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (!files.length) return;
+    event.preventDefault();
+    const jsonFile = files.find((f) => /\.json$/i.test(f.name) || f.type === "application/json");
+    if (!jsonFile) return;
+    jsonFile.text().then(async (txt) => {
+      let parsed = null;
+      try { parsed = JSON.parse(txt); } catch { return; }
+      if (parsed && (Array.isArray(parsed.maps) && parsed.version === 1 && !parsed.format)) {
+        const added = mapLibrary.importJson(txt);
+        setMode("maps");
+        mapsWorkspaceController?.show?.();
+        if (roundline) roundline.textContent = lang === "zh" ? `已导入 ${added.length} 张自制地图` : `Imported ${added.length} custom map(s)`;
+        return;
+      }
+      if (parsed && (parsed.format === TAS_FORMAT || parsed.project?.format === TAS_FORMAT)) {
+        if (mode !== "tas") setMode("tas");
+        await tasInitPromise;
+        await tasUI?.importProjectText?.(txt, jsonFile.name.replace(/\.json$/i, ""));
+      }
+    }).catch(() => {});
+  });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('dialog[open], .controller-trigger[aria-expanded="true"]')) return;
+    if (fsStatsMenu?.dataset?.open === "1") {
+      event.preventDefault();
+      setFsStatsMenuOpen(false);
+      fsStatsToggle?.focus();
+      return;
+    }
     if (historyDrawerOpen) {
       event.preventDefault();
       setHistoryDrawerOpen(false);

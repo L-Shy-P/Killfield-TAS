@@ -1,45 +1,29 @@
 {
   "format": "killfield-tas-release-manifest",
   "schema": 1,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "minShellVersion": "0.2.0",
-  "releasedAt": "2026-12-24T08:40:36Z",
+  "releasedAt": "2026-12-25T11:41:57Z",
   "changelog": [
     {
-      "type": "ux",
-      "text": "更新弹窗复刻模型库柔和青色按钮与分类标签，精简标题与版本说明，来源按规范大小写完整列出"
-    },
-    {
-      "type": "ux",
-      "text": "顶栏版本号检测到新版本后固定宽度显示「更新 vX.Y.Z」，避免挤压其他按钮，点击进入常规更新页"
-    },
-    {
-      "type": "ux",
-      "text": "红黑编辑方切换按钮并入播放/删除工具栏，释放时间轴纵向空间，并补充「结算后输入已保留」悬浮说明"
+      "type": "feat",
+      "text": "自制地图支持随 TAS 工程保存、分享与视频渲染，新增前向/后向兼容性诊断与最大保留抢救机制"
     },
     {
       "type": "feat",
-      "text": "对战「统计」改为常驻下拉菜单并添加平滑展开动画，支持窗口与全屏随时配置"
-    },
-    {
-      "type": "fix",
-      "text": "修复对战全屏拖动标题栏导致退出全屏、窗口化顶栏重叠与「隐藏触控」文案"
+      "text": "地图页新增应用到对战，观战支持地图/固定种子选择与平局统计，对战新增重试本图 (Shift+R)"
     },
     {
       "type": "ux",
-      "text": "地图编辑器新增建造动效、多边形碎裂烟雾与砖块碎屑，统一拖动预览与实际操作，优化新建/保存按钮配色"
+      "text": "统一暗夜微光与浅色对比度，完善反馈草稿保护与外部浏览器跳转，导出接入自定义目录"
     },
     {
-      "type": "feat",
-      "text": "放开自定义地图至 16×10，超出 12×10 时在编辑器、地图库、TAS 与对战界面常驻提示无法运行 AI"
-    },
-    {
-      "type": "fix",
-      "text": "捕获并汉化模型 unreachable 异常，统一全模块中英文模型名称，修复「自定义地图」字体与截断"
+      "type": "perf",
+      "text": "消除隐藏/暂停画布空转、后台 Worker 改 MessageChannel 让步、新增 Hybrid 地图 CNN 缓存与 R2.1 池化上限"
     },
     {
       "type": "fix",
-      "text": "去除深色观战红黑选择器底框，实时评估关闭时胜率条置灰"
+      "text": "修复反馈页报错、Prism 2 无参观测、地图外墙喷漆丢失与兼容性误报 length 字段"
     }
   ],
   "fileBaseUrls": {
@@ -174,8 +158,8 @@
       "sha256": "adb7c378309e912972cf88884c9361b651bc10db453f20c3dda9cf7a5b60c145"
     },
     "index.html": {
-      "size": 26868,
-      "sha256": "0e09f893a78c6b27be95dbb1e8f2f623b9f548da1181b3f3cfa3efb3e7eb308b"
+      "size": 28806,
+      "sha256": "73157d44b99ffbe79369603db3887b097239a3a95933779bbec423b4fac1cc7a"
     },
     "kf_engine.wasm": {
       "size": 284868,
@@ -186,8 +170,8 @@
       "sha256": "7897299e3b105a1960191c5d6d7e626fed977b25974e5a692b63d1d4bcfcbe25"
     },
     "src/advisory-worker.js": {
-      "size": 14153,
-      "sha256": "c402a65c79d7ef20638f6a9eb8e8a17cdbe985887b7ba9b89b133941c91d935f"
+      "size": 15765,
+      "sha256": "1c5e3156f850d19b41c5a4369d602b323e9a472eb9674b10f34fce5ee81fdf99"
     },
     "src/audio.js": {
       "size": 5734,
@@ -198,44 +182,44 @@
       "sha256": "84bd0139eea62d03712802a4df9e7cc3f89f9d21a245dcbe876ef6d0bf4638f2"
     },
     "src/controllers.js": {
-      "size": 27658,
-      "sha256": "0897e46c5fabfeb02894e5c3b0ba18199be4d383c06c812f63c2df26342fb2d4"
+      "size": 27665,
+      "sha256": "404181d10eb1908b6a6b798e88b77d4a4b16e22bc42f36323a54a39c7b138693"
     },
     "src/desktop-app.js": {
-      "size": 44503,
-      "sha256": "2e2bcbf0a18ae78c9a5e8aef5f8ad8477dd1347b48a22cd2245362ab1a1b5d75"
+      "size": 61865,
+      "sha256": "1fd824ead8f8781075e1a758f6bfa801ab9b92c35ba6c5986103fd3444719780"
     },
     "src/duel-common.js": {
-      "size": 9946,
-      "sha256": "46b95b26443327e30ce0e5b7bd1831302053cc54877ae672776581a7df9bca03"
+      "size": 11477,
+      "sha256": "3de52f0d5b781ae238daa9ed8750e7f52f2608d5b81da57a4816df978a352308"
     },
     "src/fable.js": {
       "size": 2345,
       "sha256": "a85b95b0c6a19d691a5970567273043d1b4089c3e7efb95b74609fdb98c7905b"
     },
     "src/hybrid.js": {
-      "size": 11867,
-      "sha256": "e9a94ee2309085995315b443f0d9abfa3bbce3e94427dd14389673f74bbe3738"
+      "size": 13918,
+      "sha256": "199a00a9950dc6713b815594e5c0f18242f0a86022bc4ac815c8881a0b77fb21"
     },
     "src/i18n.js": {
       "size": 15752,
       "sha256": "86bc370cfbf08f8ed2667974a9a728d5b09221af5bef9536070037a62cb8ecf5"
     },
     "src/input.js": {
-      "size": 22037,
-      "sha256": "f21b344d102dbd20a6ec93fe95adc075dd41d0819cbd48bf1b230ab253db8ce5"
+      "size": 22362,
+      "sha256": "2dc8e1d9b808ba83dc409bd1dde35d30c26d3ea1850f288ed077aeb2d6aa47e7"
     },
     "src/low-latency.js": {
       "size": 1996,
       "sha256": "b34220f64b6bc2fa5dbc53e42a445651136efa51219c9c8cccb03ebe59883f3a"
     },
     "src/map-editor-ui.js": {
-      "size": 132393,
-      "sha256": "c947314d94d83a594d16b3cc4ad424a4db388e6f522addcf1557139a811f724b"
+      "size": 153259,
+      "sha256": "2121ed978220c6bf8955e3f076a4e80f6da1664b38d69d0c1c0cdab320df7bfc"
     },
     "src/map-library.js": {
-      "size": 29966,
-      "sha256": "0c3639076060cb800798c10efb8499cbea84b380f0975300fc2afa882fb4a55f"
+      "size": 30288,
+      "sha256": "e95f13452d034c215a6f78b4e2cd343e0706cd1d3cd3d233a493569ee5ed6e64"
     },
     "src/play-pace.js": {
       "size": 11924,
@@ -250,12 +234,12 @@
       "sha256": "cd42c985c8c0a8355107e8a684fe975ad6e31479ac5b082278b1a2b1f07ad970"
     },
     "src/prism2.js": {
-      "size": 7449,
-      "sha256": "21d004e50e4024555669a5f773a4edbf557d95ac17c023fc26780610080882a3"
+      "size": 7455,
+      "sha256": "a373e111cf28892b71f9a7bbf1b07abd8fb27c56ac34bfbb10ee4697988986d9"
     },
     "src/r21.js": {
-      "size": 34984,
-      "sha256": "bc92ba2758c0ab6351fad7c7645166ab3ae9d8b4e3937961b6c2161f4ca16937"
+      "size": 36411,
+      "sha256": "4205a1eda27c8eeaae70951871c6832b09ce06ec9c0c1713ed9d3d714f68dba2"
     },
     "src/ranked-replay-codec.js": {
       "size": 8302,
@@ -266,8 +250,12 @@
       "sha256": "729ab0fbee4b1bc872bf0748534463c3186aa841bb0f8a1c558d6814fd6cefa7"
     },
     "src/stateful-controllers.js": {
-      "size": 5189,
-      "sha256": "d920457775d24ec49949caab6f6b634fd4050db64fc8efd4de29761c025e0bdc"
+      "size": 5467,
+      "sha256": "c4b933a5c19104de64bfd8c6d60e4ace10cb535d3821fc598fac543c28e8aeb3"
+    },
+    "src/tas-compat.js": {
+      "size": 38415,
+      "sha256": "7dd2e421e669a875132aabb7825e6ea3b528833e124cb1bf7dc79b3fad8688b2"
     },
     "src/tas-drafts.js": {
       "size": 13293,
@@ -282,16 +270,16 @@
       "sha256": "4559b3789ab5d9980270266ddbfa5ea8f412d19b4a3adf396d039f5d2f03c3cb"
     },
     "src/tas-match-recorder.js": {
-      "size": 8344,
-      "sha256": "524c06907b2cd4512f4860fa73d98d84ebd6f17957d8bf7051839280a97cac57"
+      "size": 8794,
+      "sha256": "00834fc861a20aa175b3dbc39b9fa9d8386949d796413635c37ce6b202d078a6"
     },
     "src/tas-project-library.js": {
       "size": 21107,
       "sha256": "74ceb9b0e6d91febc347ded8938355637766a738142e29b2043bb235e433b9f1"
     },
     "src/tas-project.js": {
-      "size": 124240,
-      "sha256": "17adf927096476c6acd31b672709401d6af9e26d7f026d40e9e97debe985081d"
+      "size": 139321,
+      "sha256": "cfa1758d12bd3f513bc3d9a98ba89e3d458e0e6e89898c678409230dabb9a10f"
     },
     "src/tas-ranked-replay.js": {
       "size": 8233,
@@ -299,27 +287,27 @@
     },
     "src/tas-scoring.js": {
       "size": 19465,
-      "sha256": "80aabe1cd64ceb0fe66e2187cd590e0942c04cd6f9714f10c51cc302e50e5eb6"
+      "sha256": "cbb8e4fee7d808707891c455559d0e4eb417e6929577d783bbc9115f792ec784"
     },
     "src/tas-ui.js": {
-      "size": 550192,
-      "sha256": "9ee1a58308f773587dd8cd5ec8ab6cc0fcbd0ea15eebd8c8606907b38340bbda"
+      "size": 569722,
+      "sha256": "72e4ec50e23f9eb4dacd1b440b9383d7a668b01c2e61ad82ea63f96372d38a54"
     },
     "src/tas-video.js": {
       "size": 21639,
       "sha256": "2b3fd25bb633f3d8252b7c55f47f472a65ab42031d2985a7f21d94cabe6b52e9"
     },
     "src/tas.js": {
-      "size": 28260,
-      "sha256": "13f6cac0a92fd7b7e37e1adc098ca27006b3b46345bba8555e1bff56cdd79b1d"
+      "size": 28340,
+      "sha256": "a0891e2b38cc445cb8962c86f4417108c0ba42acee0e898c281211d713e83296"
     },
     "src/theme-palette.js": {
-      "size": 20590,
-      "sha256": "d7ddc76129b579c18c323336ced0de8b477bd1cf2b0694af86aa2a66c8c0876d"
+      "size": 20866,
+      "sha256": "c9984cb44268f6fa759ca3dc8cab9c2ada3ff013c9d887e197e2889750846aa6"
     },
     "src/themed-picker.js": {
-      "size": 11885,
-      "sha256": "29d4771e220c7f8cd43fe81bd96269cb03a47f02e373ba33b8d9c4c929b254ea"
+      "size": 12665,
+      "sha256": "0ab335d2cce1783d422863b0729a2c23e60e0fb8a1563e306533978def1fc2a1"
     },
     "src/tuning.js": {
       "size": 3321,
@@ -354,16 +342,16 @@
       "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
     },
     "style.css": {
-      "size": 337485,
-      "sha256": "317bb5fc27dfab2faa471e5173644319e13a9cf8c90dfbae65090d814aaf3ab7"
+      "size": 348229,
+      "sha256": "69e7a8a07e27e27c403576ffae484eeb921f2d835c284cc873148258f44084ab"
     },
     "theme.css": {
-      "size": 65849,
-      "sha256": "8a8eeaf1397f98f191115b98437a08ee3b415bee045c54edb2c90100e1d39d21"
+      "size": 75872,
+      "sha256": "9cff7e124f6372f492a8802b5e1b2790b98d121118d3945c8eb8edb83507491f"
     },
     "viewer.js": {
-      "size": 400359,
-      "sha256": "25fe3632f0ecf8e9face135c38cb710da34d57435af958885a12634b31497ecf"
+      "size": 426662,
+      "sha256": "86aec2fe4a8de8f3092e501b6c84febb135518924244131d38964a12848c51fc"
     }
   }
 }

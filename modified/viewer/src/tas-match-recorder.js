@@ -16,24 +16,27 @@
  * Frames are grouped into one map per engine round, exactly like TasProject:
  * the frame that reports NewRound is the last frame of the previous map.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, seatRolesValue } from './tas.js?v=tas-release-20261216a';
-import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=tas-release-20261216a';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, seatRolesValue } from './tas.js?v=tas-release-20261225a';
+import { RECORDED_PROJECT_VERSION, TAS_PROJECT_VERSION } from './tas-project.js?v=tas-release-20261225a';
 import { rankedAction } from './tas-ranked-replay.js?v=record-20261126';
+import { attachCompatEnvelope, sanitizeEmbeddedCustomMap } from './tas-compat.js?v=tas-release-20261225a';
 
 export const NO_ACTION = 255;
 export const MATCH_REPLAY_OPPONENTS = Object.freeze(['hybrid', 'laika', 'killfield']);
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-function emptyMap(index) {
+function emptyMap(index, customMap = null) {
+  const checked = customMap ? sanitizeEmbeddedCustomMap(customMap) : null;
   return {
     id: `map-${index + 1}`, inputs: [], frame: 0,
+    ...(checked?.ok ? { customMap: checked.map } : {}),
     completed: false, endFrame: null, paddingFrames: 0,
   };
 }
 
 export class MatchRecorder {
-  constructor({ identity, config, meta }) {
+  constructor({ identity, config, meta, initialCustomMap = null }) {
     this.identity = clone(identity);
     this.config = { seed: config.seed, controllers: [...config.controllers] };
     // Presentation only: which role (red / black) each seat wore on screen.
@@ -42,7 +45,7 @@ export class MatchRecorder {
     const roles = seatRolesValue(config.roles);
     if (roles) this.config.roles = roles;
     this.meta = { ...meta };
-    this.maps = [emptyMap(0)];
+    this.maps = [emptyMap(0, initialCustomMap)];
     this.pendingEdges = [];
     this.winners = [];
     this.usesStrengths = false;
@@ -84,7 +87,7 @@ export class MatchRecorder {
 
   /** Append the frame that just stepped.
    *  `aiMasks` is the packed kf_tas_actions() result for both seats. */
-  append({ aiMasks, human, flags = 0, winner = null }) {
+  append({ aiMasks, human, flags = 0, winner = null, nextCustomMap = null }) {
     if (this.finished) return;
     if (this.frameCount >= TAS_MAX_FRAMES) { this.limitReached = true; return; }
     const seat = this.humanSeat;
@@ -129,16 +132,21 @@ export class MatchRecorder {
     if (flags & 1) {
       map.completed = true;
       map.endFrame = map.inputs.length;
-      this.maps.push(emptyMap(this.maps.length));
+      this.maps.push(emptyMap(this.maps.length, nextCustomMap));
     }
   }
 
   /** Build a portable TAS project object without ending the live recording. */
   snapshot() {
-    const maps = this.maps.map((map) => ({ ...map, inputs: map.inputs.map((input) => [...input]), frame: 0 }));
+    const maps = this.maps.map((map) => ({
+      ...map,
+      inputs: map.inputs.map((input) => [...input]),
+      ...(map.customMap ? { customMap: clone(map.customMap) } : {}),
+      frame: 0,
+    }));
     while (maps.length > 1 && !maps[maps.length - 1].inputs.length) maps.pop();
     if (!maps.length || !maps.some((map) => map.inputs.length)) return null;
-    return {
+    return attachCompatEnvelope({
       format: TAS_FORMAT,
       version: this.usesStrengths ? RECORDED_PROJECT_VERSION : TAS_PROJECT_VERSION,
       fps: TAS_FPS,
@@ -147,7 +155,7 @@ export class MatchRecorder {
       activeMapIndex: 0,
       maps,
       slots: [],
-    };
+    });
   }
 
   finish() {

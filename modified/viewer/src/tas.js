@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261224b';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;
@@ -167,7 +167,7 @@ export class TasSession {
     this.slots = new Map();
     this.busy = false;
     this.disposed = false;
-    adapter.reset(this.config);
+    adapter.reset(this.config, options.initialCustomMap ? { customMap: options.initialCustomMap } : undefined);
     this.checkpoints.set(0, { snapshot: adapter.capture(), bookmark: false });
   }
 

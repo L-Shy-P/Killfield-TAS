@@ -2,7 +2,7 @@
  * Desktop App, Incremental Auto-Updater, and On-Demand Large Model Downloader UI controller.
  * Completely dormant when served statically (e.g. Hugging Face Spaces) where `/api/app/info` is absent.
  */
-import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261205";
+import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261225a";
 
 const APP_API = "/api/app";
 
@@ -36,10 +36,39 @@ async function fetchJson(url, options = {}) {
   return body;
 }
 
+const CLOSE_X_SVG = `<svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>`;
+const GITHUB_ISSUES_NEW = "https://github.com/L-Shy-P/Killfield-TAS/issues/new";
+const GITEE_ISSUES_NEW = "https://gitee.com/L_Shy_P/killfield-tas/issues/new";
+const FEEDBACK_DRAFT_KEY = "killfield-feedback-draft-v1";
+const MAX_FEEDBACK_URL_BODY_ENCODED = 1500;
+
+function loadFeedbackDraft() {
+  const base = { kind: "bug", title: "", body: "", includeEnv: true };
+  try {
+    const raw = globalThis.sessionStorage?.getItem(FEEDBACK_DRAFT_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      if (["bug", "feat", "ux", "other"].includes(parsed.kind)) base.kind = parsed.kind;
+      if (typeof parsed.title === "string") base.title = parsed.title.slice(0, 100);
+      if (typeof parsed.body === "string") base.body = parsed.body.slice(0, 2000);
+      if (typeof parsed.includeEnv === "boolean") base.includeEnv = parsed.includeEnv;
+    }
+  } catch { /* private mode */ }
+  return base;
+}
+
+function persistFeedbackDraft(draft) {
+  try {
+    globalThis.sessionStorage?.setItem(FEEDBACK_DRAFT_KEY, JSON.stringify(draft));
+  } catch { /* ignore */ }
+}
+
 export function createDesktopAppController({
   getLang = () => "zh",
   button = null,
   onModelStatusChange = () => {},
+  getFeedbackContext = () => ({}),
 } = {}) {
   let available = false;
   let info = null;
@@ -48,8 +77,10 @@ export function createDesktopAppController({
   let checking = false;
   let applying = false;
   let dialog = null;
-  let activeTab = "overview"; // "overview" | "models"
+  let activeTab = "overview"; // "overview" | "models" | "paths" | "feedback"
   let advancedOpen = false;
+  let feedbackDraft = loadFeedbackDraft();
+  let armedConfirm = { key: "", timer: null };
   let toastText = "";
   let toastKind = "ok";
   let toastTimer = null;
@@ -60,6 +91,50 @@ export function createDesktopAppController({
   const isZh = () => getLang() === "zh";
 
   let lastMaximized = false;
+
+  function clearArmedConfirm() {
+    clearTimeout(armedConfirm.timer);
+    armedConfirm = { key: "", timer: null };
+  }
+
+  function isArmed(key) {
+    return armedConfirm.key === key;
+  }
+
+  function armConfirm(key, onTimeout) {
+    clearArmedConfirm();
+    armedConfirm.key = key;
+    armedConfirm.timer = setTimeout(() => {
+      if (armedConfirm.key === key) {
+        armedConfirm = { key: "", timer: null };
+        onTimeout?.();
+      }
+    }, 3500);
+  }
+
+  function isDialogEditingProtected() {
+    if (!dialog?.open) return false;
+    if (activeTab === "feedback") return true;
+    const ae = typeof document !== "undefined" ? document.activeElement : null;
+    if (!ae || !dialog.contains(ae)) return false;
+    const tag = ae.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
+  async function openExternalUrl(url) {
+    if (available) {
+      try {
+        await fetchJson(`${APP_API}/open-url`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        return true;
+      } catch { /* fallback below */ }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    return true;
+  }
 
   function setToast(text, kind = "ok") {
     toastText = text;
@@ -88,9 +163,12 @@ export function createDesktopAppController({
     const minBtn = document.getElementById("desktop-win-min");
     const maxBtn = document.getElementById("desktop-win-max");
     const closeBtn = document.getElementById("desktop-win-close");
-    if (minBtn) minBtn.title = zh ? "最小化" : "Minimize";
-    if (maxBtn) maxBtn.title = lastMaximized ? (zh ? "还原" : "Restore") : (zh ? "最大化" : "Maximize");
-    if (closeBtn) closeBtn.title = zh ? "关闭" : "Close";
+    const minLabel = zh ? "最小化" : "Minimize";
+    const maxLabel = lastMaximized ? (zh ? "还原" : "Restore") : (zh ? "最大化" : "Maximize");
+    const closeLabel = zh ? "关闭" : "Close";
+    if (minBtn) { minBtn.title = minLabel; minBtn.setAttribute("aria-label", minLabel); }
+    if (maxBtn) { maxBtn.title = maxLabel; maxBtn.setAttribute("aria-label", maxLabel); }
+    if (closeBtn) { closeBtn.title = closeLabel; closeBtn.setAttribute("aria-label", closeLabel); }
   }
 
   function syncToolbarButton() {
@@ -134,7 +212,7 @@ export function createDesktopAppController({
       if (data.updateState?.lastCheck) lastCheck = data.updateState.lastCheck;
       syncToolbarButton();
       onModelStatusChange(modelsMap);
-      if (dialog?.open) renderDialog();
+      if (dialog?.open) renderDialog({ background: true });
       return data;
     } catch {
       available = false;
@@ -151,7 +229,7 @@ export function createDesktopAppController({
       modelsMap = data.models || Object.create(null);
       if (info) info.models = modelsMap;
       onModelStatusChange(modelsMap);
-      if (dialog?.open) renderDialog();
+      if (dialog?.open) renderDialog({ background: true });
     } catch { /* non-fatal */ }
     return modelsMap;
   }
@@ -206,7 +284,7 @@ export function createDesktopAppController({
           const cur = modelsMap[modelId];
           if (info) info.models = modelsMap;
           onModelStatusChange(modelsMap);
-          if (dialog?.open) renderDialog();
+          if (dialog?.open) renderDialog({ background: true });
 
           if (!cur) throw new Error(zh ? "无法查询模型下载状态" : "Model download status unavailable");
           const speedLabel = formatSpeed(cur.speedBps);
@@ -280,7 +358,7 @@ export function createDesktopAppController({
       return lastCheck;
     } finally {
       checking = false;
-      if (dialog?.open) renderDialog();
+      if (dialog?.open) renderDialog({ background: true });
     }
   }
 
@@ -397,8 +475,9 @@ export function createDesktopAppController({
             <button type="button" role="tab" class="desktop-tab" data-tab="overview" aria-selected="true"></button>
             <button type="button" role="tab" class="desktop-tab" data-tab="models" aria-selected="false"></button>
             <button type="button" role="tab" class="desktop-tab" data-tab="paths" aria-selected="false"></button>
+            <button type="button" role="tab" class="desktop-tab" data-tab="feedback" aria-selected="false"></button>
           </div>
-          <form method="dialog"><button type="submit" aria-label="Close">×</button></form>
+          <form method="dialog"><button type="submit" aria-label="Close">${CLOSE_X_SVG}</button></form>
         </div>
       </div>
       <div id="desktop-app-body" class="desktop-app-body"></div>
@@ -409,13 +488,28 @@ export function createDesktopAppController({
     });
     dialog.querySelector("#desktop-tabs")?.addEventListener("click", (event) => {
       const tabBtn = event.target?.closest?.(".desktop-tab");
-      if (!tabBtn) return;
+      if (!tabBtn || tabBtn.hidden) return;
       const next = tabBtn.dataset.tab;
       if (next && next !== activeTab) {
+        clearArmedConfirm();
         activeTab = next;
         renderDialog();
       }
     });
+    dialog.querySelector("#desktop-tabs")?.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const visibleTabs = [...dialog.querySelectorAll(".desktop-tab")].filter((t) => !t.hidden);
+      if (visibleTabs.length < 2) return;
+      const curIdx = visibleTabs.findIndex((t) => t.dataset.tab === activeTab);
+      if (curIdx < 0) return;
+      event.preventDefault();
+      const nextIdx = (curIdx + (event.key === "ArrowRight" ? 1 : visibleTabs.length - 1)) % visibleTabs.length;
+      clearArmedConfirm();
+      activeTab = visibleTabs[nextIdx].dataset.tab;
+      renderDialog();
+      dialog.querySelector(`.desktop-tab[data-tab="${activeTab}"]`)?.focus();
+    });
+    dialog.addEventListener("close", () => clearArmedConfirm());
     document.body.append(dialog);
     return dialog;
   }
@@ -731,57 +825,201 @@ export function createDesktopAppController({
     `;
   }
 
-  function renderDialog() {
+  function buildFeedbackMarkdown(zh) {
+    const kinds = {
+      bug: zh ? "Bug 报告" : "Bug report",
+      feat: zh ? "功能建议" : "Feature request",
+      ux: zh ? "体验问题" : "UX issue",
+      other: zh ? "其他" : "Other",
+    };
+    const kindLabel = kinds[feedbackDraft.kind] || kinds.bug;
+    const prefix = `[${feedbackDraft.kind.toUpperCase()}] `;
+    const title = `${prefix}${(feedbackDraft.title || "").trim() || (zh ? "问题反馈" : "Feedback")}`;
+    const desc = (feedbackDraft.body || "").trim() || (zh ? "（请补充复现步骤或期望效果）" : "(Add repro steps or expected behavior)");
+    const sections = [`### ${kindLabel}\n\n${desc}`];
+    if (feedbackDraft.includeEnv) {
+      const ctx = getFeedbackContext?.() || {};
+      const ver = info?.version ? `v${info.version}` : "web";
+      const env = info?.desktop ? "Desktop (Tauri)" : "Local / Web";
+      const screen = typeof window !== "undefined" ? `${window.innerWidth}×${window.innerHeight}` : "-";
+      const ua = typeof navigator !== "undefined" ? navigator.userAgent : "-";
+      const envLines = [
+        `- Version: \`${ver}\` (${env})`,
+        `- Mode: \`${ctx.mode || "-"}\` · Theme: \`${ctx.theme || "-"}\``,
+        ctx.controllers?.length ? `- Controllers: \`${ctx.controllers.join(" vs ")}\`` : "",
+        ctx.seed != null ? `- Seed: \`${ctx.seed}\`` : "",
+        `- Viewport: \`${screen}\``,
+        `- UA: \`${ua}\``,
+      ].filter(Boolean);
+      sections.push(`### Environment\n\n${envLines.join("\n")}`);
+    }
+    return { title, body: sections.join("\n\n") };
+  }
+
+  function renderFeedbackTab(zh) {
+    const kinds = [
+      { id: "bug", label: zh ? "Bug 报告" : "Bug" },
+      { id: "feat", label: zh ? "功能建议" : "Feature" },
+      { id: "ux", label: zh ? "体验问题" : "UX" },
+      { id: "other", label: zh ? "其他" : "Other" },
+    ];
+    const envPreview = buildFeedbackMarkdown(zh).body;
+    const bodyLen = (feedbackDraft.body || "").length;
+    return `
+      <div class="dt-group">
+        <div class="dt-row dt-row-stack">
+          <div class="dt-row-head">
+            <div class="dt-row-text">
+              <strong>${zh ? "问题类型" : "Category"}</strong>
+            </div>
+            <button type="button" class="dt-btn dt-btn-sm dt-btn-ghost" id="desktop-fb-clear">${zh ? "清空草稿" : "Clear"}</button>
+          </div>
+          <div class="dt-fb-kinds" role="group">
+            ${kinds.map((k) => `<button type="button" class="dt-btn dt-btn-sm dt-fb-kind" data-fb-kind="${k.id}" aria-pressed="${feedbackDraft.kind === k.id ? "true" : "false"}">${escapeHtml(k.label)}</button>`).join("")}
+          </div>
+        </div>
+        <div class="dt-row dt-row-stack">
+          <label class="dt-input-field">
+            <span>${zh ? "标题" : "Title"}</span>
+            <input type="text" id="desktop-fb-title" maxlength="100" value="${escapeAttr(feedbackDraft.title)}" placeholder="${zh ? "简述问题或建议…" : "Short summary…"}">
+          </label>
+          <label class="dt-input-field">
+            <span class="dt-fb-head"><span>${zh ? "详细描述" : "Description"}</span><span class="dt-fb-counter" id="desktop-fb-counter">${bodyLen} / 2000</span></span>
+            <textarea id="desktop-fb-body" class="dt-fb-textarea" rows="4" maxlength="2000" placeholder="${zh ? "复现步骤、实际现象或期望改进…" : "Steps to reproduce, actual vs expected…"}">${escapeHtml(feedbackDraft.body)}</textarea>
+          </label>
+        </div>
+        <div class="dt-row">
+          <div class="dt-row-text">
+            <strong>${zh ? "附带环境信息" : "Attach environment info"}</strong>
+            <span>${zh ? "自动包含版本、模式、当前 AI、窗口尺寸与系统信息" : "Version, mode, active AIs, viewport & OS"}</span>
+          </div>
+          <button type="button" role="switch" id="desktop-fb-env" class="dt-switch" aria-checked="${feedbackDraft.includeEnv ? "true" : "false"}">
+            <span class="dt-switch-thumb"></span>
+          </button>
+        </div>
+        <details class="dt-fb-preview">
+          <summary>${zh ? "预览提交的 Markdown 内容" : "Preview generated Markdown"}</summary>
+          <pre id="desktop-fb-preview-code">${escapeHtml(envPreview)}</pre>
+        </details>
+      </div>
+      <div class="dt-callout">${zh
+        ? "GitHub / Gitee 官方接口不允许完全免账号直发 Issue（客户端内嵌令牌存在安全风险）。点击下方按钮会在系统默认浏览器中预填内容并打开提交页；若内容较长会自动复制到剪贴板防截断。"
+        : "GitHub / Gitee do not allow anonymous API issue creation without a server token. Buttons open your browser with a pre-filled Issue (long text is auto-copied to clipboard to prevent URL truncation)."}</div>
+      <div class="dt-fb-actions">
+        <button type="button" class="dt-btn" id="desktop-fb-copy">${zh ? "复制 Markdown" : "Copy Markdown"}</button>
+        <div class="dt-btn-pair">
+          <button type="button" class="dt-btn dt-btn-accent" id="desktop-fb-gitee">${zh ? "前往 Gitee 提交" : "Open Gitee Issue"}</button>
+          <button type="button" class="dt-btn dt-btn-accent" id="desktop-fb-github">${zh ? "前往 GitHub 提交" : "Open GitHub Issue"}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDialog({ background = false } = {}) {
     const dlg = buildDialog();
     const zh = isZh();
-    dlg.querySelector("#desktop-app-title").textContent = zh ? "更新与设置" : "Updates & Settings";
+    const webFeedbackOnly = !info;
+    if (webFeedbackOnly) activeTab = "feedback";
+
+    dlg.querySelector("#desktop-app-title").textContent = webFeedbackOnly
+      ? (zh ? "问题反馈" : "Feedback")
+      : (zh ? "更新与设置" : "Updates & Settings");
+
+    const closeBtn = dlg.querySelector(".desktop-dialog-head form button");
+    if (closeBtn) closeBtn.setAttribute("aria-label", zh ? "关闭" : "Close");
 
     const subEl = dlg.querySelector("#desktop-app-subtitle");
-    if (subEl && info) {
-      subEl.textContent = info.desktop ? (zh ? "桌面版" : "Desktop") : (zh ? "本地版" : "Local");
+    if (subEl) {
+      subEl.textContent = info
+        ? (info.desktop ? (zh ? "桌面版" : "Desktop") : (zh ? "本地版" : "Local"))
+        : (zh ? "网页版" : "Web");
     }
 
     const tabs = dlg.querySelectorAll(".desktop-tab");
     if (tabs[0]) {
+      tabs[0].hidden = webFeedbackOnly;
       tabs[0].textContent = zh ? "更新" : "Updates";
       tabs[0].setAttribute("aria-selected", activeTab === "overview" ? "true" : "false");
     }
     if (tabs[1]) {
+      tabs[1].hidden = webFeedbackOnly;
       tabs[1].textContent = zh ? "下载源" : "Sources";
       tabs[1].setAttribute("aria-selected", activeTab === "models" ? "true" : "false");
     }
     if (tabs[2]) {
+      tabs[2].hidden = webFeedbackOnly;
       tabs[2].textContent = zh ? "文件路径" : "Paths";
       tabs[2].setAttribute("aria-selected", activeTab === "paths" ? "true" : "false");
     }
+    if (tabs[3]) {
+      tabs[3].hidden = false;
+      tabs[3].textContent = zh ? "反馈" : "Feedback";
+      tabs[3].setAttribute("aria-selected", activeTab === "feedback" ? "true" : "false");
+    }
+    const tabsWrap = dlg.querySelector("#desktop-tabs");
+    if (tabsWrap) tabsWrap.hidden = webFeedbackOnly;
+
+    syncToastEl();
+    // Never clobber body.innerHTML while the user is typing / composing IME inside Feedback, Paths, or custom mirrors!
+    if (background && isDialogEditingProtected()) return;
 
     const body = dlg.querySelector("#desktop-app-body");
-    if (!info) {
-      body.textContent = zh ? "仅在本地运行或桌面端中可用。" : "Only available in local or desktop mode.";
-      return;
-    }
-
-    const s = info.settings || {};
-    body.innerHTML = activeTab === "models"
+    const s = info?.settings || {};
+    body.innerHTML = activeTab === "models" && info
       ? renderModelsTab(zh, s)
-      : activeTab === "paths"
+      : activeTab === "paths" && info
         ? renderPathsTab(zh, s)
-        : renderOverviewTab(zh, s);
+        : activeTab === "feedback"
+          ? renderFeedbackTab(zh)
+          : (info ? renderOverviewTab(zh, s) : renderFeedbackTab(zh));
     mountPickers(body);
     syncToastEl();
 
     if (activeTab === "overview") {
       body.querySelector("#desktop-check-update")?.addEventListener("click", () => { checkUpdates({ silent: false }); });
-      body.querySelector("#desktop-apply-update")?.addEventListener("click", () => { applyUpdate().catch(() => {}); });
-      body.querySelector("#desktop-rollback")?.addEventListener("click", () => { rollbackUpdate().catch(() => {}); });
+      body.querySelector("#desktop-apply-update")?.addEventListener("click", (ev) => {
+        const btn = ev.currentTarget;
+        if (!isArmed("apply-update")) {
+          armConfirm("apply-update", () => {
+            btn.classList.remove("dt-btn-confirm-arm");
+            btn.textContent = zh ? "立即更新" : "Update Now";
+          });
+          btn.classList.add("dt-btn-confirm-arm");
+          btn.textContent = zh ? "确认更新并刷新" : "Confirm Update & Reload";
+          setToast(zh ? "更新完成后将自动刷新页面，再次点击确认" : "App will reload after updating; click again to confirm", "ok");
+          return;
+        }
+        clearArmedConfirm();
+        applyUpdate().catch(() => {});
+      });
+      body.querySelector("#desktop-rollback")?.addEventListener("click", (ev) => {
+        const btn = ev.currentTarget;
+        if (!isArmed("rollback")) {
+          armConfirm("rollback", () => {
+            btn.classList.remove("dt-btn-confirm-arm");
+            btn.textContent = zh ? "回退版本" : "Rollback";
+          });
+          btn.classList.add("dt-btn-confirm-arm");
+          btn.textContent = zh ? "确认回退并刷新" : "Confirm Rollback";
+          setToast(zh ? "回退版本将刷新页面，再次点击确认" : "Rolling back will reload the app; click again to confirm", "ok");
+          return;
+        }
+        clearArmedConfirm();
+        rollbackUpdate().catch(() => {});
+      });
       body.querySelector("#desktop-open-data")?.addEventListener("click", () => { openDataDir().catch(() => {}); });
-      body.querySelector("#desktop-copy-data")?.addEventListener("click", () => {
+      body.querySelector("#desktop-copy-data")?.addEventListener("click", (ev) => {
         if (!info?.dataDir) return;
+        const btn = ev.currentTarget;
         navigator.clipboard?.writeText?.(info.dataDir).then(() => {
           pathCopied = true;
+          btn.textContent = zh ? "已复制" : "Copied";
           clearTimeout(pathCopyTimer);
-          pathCopyTimer = setTimeout(() => { pathCopied = false; if (dialog?.open) renderDialog(); }, 1800);
-          renderDialog();
+          pathCopyTimer = setTimeout(() => {
+            pathCopied = false;
+            const curBtn = dialog?.querySelector("#desktop-copy-data");
+            if (curBtn) curBtn.textContent = isZh() ? "复制路径" : "Copy Path";
+          }, 1800);
         }).catch(() => {});
       });
       body.querySelector("#desktop-auto-check")?.addEventListener("click", (ev) => {
@@ -825,12 +1063,94 @@ export function createDesktopAppController({
         input.addEventListener("change", () => {
           const key = input.dataset.pathInput;
           const next = input.value.trim();
+          const prev = input.defaultValue;
           saveSettings({ [key]: next })
             .then(() => refreshInfo())
-            .then(() => setToast(zh ? "目录设置已保存" : "Folder path saved", "ok"))
-            .catch((e) => setToast(e?.message || String(e), "err"));
+            .then(() => {
+              input.defaultValue = next;
+              setToast(zh ? "目录设置已保存" : "Folder path saved", "ok");
+            })
+            .catch((e) => {
+              input.value = prev;
+              setToast(e?.message || String(e), "err");
+            });
         });
       }
+    } else if (activeTab === "feedback") {
+      const updatePreview = () => {
+        const pre = body.querySelector("#desktop-fb-preview-code");
+        if (pre) pre.textContent = buildFeedbackMarkdown(zh).body;
+        const counter = body.querySelector("#desktop-fb-counter");
+        if (counter) counter.textContent = `${(feedbackDraft.body || "").length} / 2000`;
+      };
+      const openIssueFor = async (platform) => {
+        if (!(feedbackDraft.title || "").trim() && !(feedbackDraft.body || "").trim()) {
+          setToast(zh ? "请先填写问题标题或详细描述" : "Please enter a title or description first", "err");
+          body.querySelector("#desktop-fb-title")?.focus();
+          return;
+        }
+        const { title, body: mdBody } = buildFeedbackMarkdown(zh);
+        const fullMd = `# ${title}\n\n${mdBody}`;
+        let urlBody = mdBody;
+        let autoCopied = false;
+        if (encodeURIComponent(mdBody).length > MAX_FEEDBACK_URL_BODY_ENCODED) {
+          try {
+            await navigator.clipboard?.writeText?.(fullMd);
+            autoCopied = true;
+          } catch { /* ignore */ }
+          urlBody = zh
+            ? `（内容较长，完整 Markdown 报告${autoCopied ? "已自动复制到剪贴板，请直接 Ctrl+V 粘贴覆盖此处" : "请先点击“复制 Markdown”后粘贴到此处"}）\n\n${mdBody.slice(0, 140)}…`
+            : `(Long report: full Markdown ${autoCopied ? "was copied to your clipboard — press Ctrl+V to paste here" : "exceeded URL limit — use Copy Markdown and paste here"})\n\n${mdBody.slice(0, 180)}…`;
+        }
+        const url = platform === "gitee"
+          ? `${GITEE_ISSUES_NEW}?issue[title]=${encodeURIComponent(title)}&issue[description]=${encodeURIComponent(urlBody)}`
+          : `${GITHUB_ISSUES_NEW}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(urlBody)}`;
+        await openExternalUrl(url);
+        setToast(autoCopied
+          ? (zh ? "内容较长已自动复制完整 Markdown，已在浏览器打开提交页" : "Full Markdown copied (long URL); opened browser Issue page")
+          : (zh ? "已在浏览器打开预填提交页" : "Opened pre-filled Issue page in browser"), "ok");
+      };
+      for (const btn of body.querySelectorAll("[data-fb-kind]")) {
+        btn.addEventListener("click", () => {
+          feedbackDraft.kind = btn.dataset.fbKind || "bug";
+          persistFeedbackDraft(feedbackDraft);
+          for (const other of body.querySelectorAll("[data-fb-kind]")) {
+            other.setAttribute("aria-pressed", String(other === btn));
+          }
+          updatePreview();
+        });
+      }
+      body.querySelector("#desktop-fb-title")?.addEventListener("input", (ev) => {
+        feedbackDraft.title = ev.target.value;
+        persistFeedbackDraft(feedbackDraft);
+      });
+      body.querySelector("#desktop-fb-body")?.addEventListener("input", (ev) => {
+        feedbackDraft.body = ev.target.value;
+        persistFeedbackDraft(feedbackDraft);
+        updatePreview();
+      });
+      body.querySelector("#desktop-fb-env")?.addEventListener("click", (ev) => {
+        feedbackDraft.includeEnv = !feedbackDraft.includeEnv;
+        persistFeedbackDraft(feedbackDraft);
+        ev.currentTarget.setAttribute("aria-checked", String(feedbackDraft.includeEnv));
+        updatePreview();
+      });
+      body.querySelector("#desktop-fb-clear")?.addEventListener("click", () => {
+        feedbackDraft = { kind: "bug", title: "", body: "", includeEnv: true };
+        persistFeedbackDraft(feedbackDraft);
+        renderDialog();
+        setToast(zh ? "已清空反馈草稿" : "Draft cleared", "ok");
+      });
+      body.querySelector("#desktop-fb-copy")?.addEventListener("click", () => {
+        const { title, body: mdBody } = buildFeedbackMarkdown(zh);
+        navigator.clipboard?.writeText?.(`# ${title}\n\n${mdBody}`).then(() => {
+          setToast(zh ? "已复制 Markdown 报告" : "Markdown copied", "ok");
+        }).catch(() => {
+          setToast(zh ? "复制失败，请手动选中" : "Copy failed", "err");
+        });
+      });
+      body.querySelector("#desktop-fb-github")?.addEventListener("click", () => { openIssueFor("github"); });
+      body.querySelector("#desktop-fb-gitee")?.addEventListener("click", () => { openIssueFor("gitee"); });
     } else {
       body.querySelector("#desktop-model-mirror")?.addEventListener("change", (ev) => {
         const val = ev.currentTarget.value || "auto";
@@ -854,7 +1174,20 @@ export function createDesktopAppController({
       });
       for (const delBtn of body.querySelectorAll("[data-del-cache]")) {
         delBtn.addEventListener("click", () => {
-          deleteCachedModel(delBtn.dataset.delCache).catch((e) => setToast(e?.message || String(e), "err"));
+          const mid = delBtn.dataset.delCache;
+          const armKey = `del-cache:${mid}`;
+          if (!isArmed(armKey)) {
+            armConfirm(armKey, () => {
+              delBtn.classList.remove("dt-btn-confirm-arm");
+              delBtn.textContent = zh ? "清理" : "Remove";
+            });
+            delBtn.classList.add("dt-btn-confirm-arm");
+            delBtn.textContent = zh ? "确认清理" : "Confirm";
+            setToast(zh ? "清理后再次使用需重新下载，再次点击确认" : "Will require re-downloading; click again to confirm", "ok");
+            return;
+          }
+          clearArmedConfirm();
+          deleteCachedModel(mid).catch((e) => setToast(e?.message || String(e), "err"));
         });
       }
       for (const dlBtn of body.querySelectorAll("[data-dl-model]")) {
@@ -917,13 +1250,13 @@ export function createDesktopAppController({
     controls.innerHTML = `
       <span class="desktop-win-sep" aria-hidden="true"></span>
       <button type="button" class="desktop-win-btn" id="desktop-win-min" aria-label="Minimize" title="最小化">
-        <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <span class="desktop-win-pill"><svg width="10.5" height="10.5" viewBox="0 0 12 12"><line x1="2" y1="6.5" x2="10" y2="6.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg></span>
       </button>
       <button type="button" class="desktop-win-btn" id="desktop-win-max" aria-label="Maximize" title="最大化">
-        <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
+        <span class="desktop-win-pill"><svg width="10" height="10" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span>
       </button>
       <button type="button" class="desktop-win-btn is-close" id="desktop-win-close" aria-label="Close" title="关闭">
-        <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <span class="desktop-win-pill"><svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
       </button>
     `;
     utilities.append(controls);
@@ -935,8 +1268,8 @@ export function createDesktopAppController({
       if (!maxBtn) return;
       syncTitlebarLabels();
       maxBtn.innerHTML = lastMaximized
-        ? `<svg width="11" height="11" viewBox="0 0 12 12"><path d="M3.5 4.2h5.3v5.3H3.5z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4.8 4.2V2.6h4.9v4.9H8.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`
-        : `<svg width="11" height="11" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>`;
+        ? `<span class="desktop-win-pill"><svg width="10" height="10" viewBox="0 0 12 12"><rect x="2.2" y="3.8" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4.2 3.8V2.9a1.1 1.1 0 0 1 1.1-1.1h3.6A1.1 1.1 0 0 1 10 2.9v3.6a1.1 1.1 0 0 1-1.1 1.1h-.7" fill="none" stroke="currentColor" stroke-width="1.25"/></svg></span>`
+        : `<span class="desktop-win-pill"><svg width="10" height="10" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span>`;
     };
     syncTitlebarLabels();
 
@@ -993,6 +1326,13 @@ export function createDesktopAppController({
     return data;
   }
 
+  function openFeedback() {
+    activeTab = "feedback";
+    const dlg = buildDialog();
+    renderDialog();
+    if (!dlg.open) dlg.showModal();
+  }
+
   return {
     init,
     isAvailable: () => available,
@@ -1003,6 +1343,7 @@ export function createDesktopAppController({
     ensureRemoteModelDownloaded,
     deleteCachedModel,
     openDialog,
+    openFeedback,
     syncToolbarButton,
     openFolder,
     saveExportFile,

@@ -13,8 +13,8 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=tas-release-20261224g">
-<link rel="stylesheet" href="theme.css?v=tas-release-20261224b">
+<link rel="stylesheet" href="style.css?v=tas-release-20261225a">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261225a">
 <script>(function(){try{var p=localStorage.getItem('killfield-theme-v1');var sys=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var t=(p==='light')?'light':(p==='dark'||p==='page-dark'||p==='full-dark')?'dark':(sys?'dark':'light');document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#131519':'#f3f1eb';}catch(e){}})();</script>
 </head>
 <body>
@@ -83,6 +83,15 @@
           <button type="button" role="option" data-value="killfield" aria-selected="false">Killfield</button>
         </div>
         <select id="controller-1" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="laika" selected>Laika</option><option value="hybrid">Hybrid</option><option value="killfield">Killfield</option></select>
+      </div>
+      <div class="watch-map-group" id="watch-map-group">
+        <div class="controller-picker watch-map-picker" id="watch-map-field" data-theme-picker data-select-id="watch-map" data-label-id="watch-map-label">
+          <span id="watch-map-label">Map</span>
+          <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>Random</span><i aria-hidden="true"></i></button>
+          <div class="controller-menu" role="listbox" aria-hidden="true"></div>
+          <select id="watch-map" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="seed" selected>Random</option></select>
+        </div>
+        <input id="watch-fixed-seed" class="watch-fixed-seed" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="off" spellcheck="false" placeholder="Seed" hidden>
       </div>
     </div>
     <div id="watch-eval-card" class="watch-eval-card" aria-live="polite">
@@ -166,6 +175,7 @@
       <div class="stage-hud-left">
         <p class="roundline" id="roundline">round 1</p>
         <p class="streakline" id="streakline">win streak 0 · best 0</p>
+        <div class="play-ai-compat-strip" id="play-ai-compat-strip" hidden></div>
       </div>
       <div class="stage-hud-center" id="stage-hud-center">
         <div class="scoreboard">
@@ -187,11 +197,12 @@
           <span class="play-step-keys" id="play-step-keys"></span>
         </div>
         <div class="actions stage-match-actions">
+          <button id="retry-map" type="button" class="stage-action-btn" aria-keyshortcuts="Shift+R">Retry map</button>
           <button id="reroll" type="button" class="stage-action-btn" aria-keyshortcuts="R">New maze (R)</button>
           <button id="reset-score" type="button" class="stage-action-btn" aria-keyshortcuts="C">Reset score (C)</button>
           <div class="fs-stats-wrap" id="fs-stats-wrap">
             <button id="fs-stats-toggle" type="button" class="stage-action-btn fs-stats-btn" aria-haspopup="menu" aria-expanded="false">Stats</button>
-            <div id="fs-stats-menu" class="fs-stats-menu" role="menu" hidden></div>
+            <div id="fs-stats-menu" class="controller-menu picker-popup-surface fs-stats-menu" role="menu" hidden></div>
           </div>
         </div>
         <div class="stage-toolbar" aria-label="Game controls">
@@ -266,6 +277,7 @@
     <span class="site-footer-upstream">
       <span data-credit-lang="en">Game engine adapted from </span><span data-credit-lang="zh">游戏引擎改编自 </span><a href="https://github.com/Cichlider/killfield" target="_blank" rel="noopener noreferrer">Cichlider / Killfield</a>
       <span aria-hidden="true"> · </span><a href="../LICENSE"><span data-credit-lang="en">Upstream MIT license</span><span data-credit-lang="zh">原版 MIT 许可</span></a>
+      <span aria-hidden="true"> · </span><button type="button" id="footer-feedback-btn" class="site-footer-link-btn"><span data-credit-lang="en">Feedback</span><span data-credit-lang="zh">问题反馈</span></button>
     </span>
   </footer>
 </main>
@@ -278,7 +290,7 @@
     </div>
     <div class="tas-help-heading-actions">
       <button id="help-edit-toggle" type="button" class="tas-keys-mode-btn" aria-pressed="false"></button>
-      <form method="dialog"><button type="submit" id="help-close" aria-label="Close shortcuts" autofocus>×</button></form>
+      <form method="dialog"><button type="submit" id="help-close" aria-label="Close shortcuts" autofocus><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></form>
     </div>
   </div>
   <div class="tas-help-sections" id="help-rows"></div>
@@ -297,7 +309,7 @@
     </div>
     <div class="history-drawer-head-actions">
       <button id="history-drawer-settings-btn" type="button" class="history-icon-btn" aria-expanded="false" aria-controls="history-drawer-settings"></button>
-      <button id="history-drawer-close" type="button" class="history-close-btn" aria-label="Close">×</button>
+      <button id="history-drawer-close" type="button" class="history-close-btn" aria-label="Close"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
     </div>
   </div>
   <div id="history-drawer-settings" class="tas-collapse-box history-settings-collapse" data-collapsed="1">
@@ -350,7 +362,7 @@
 <div id="record-notice" class="record-notice" role="status" aria-live="polite" hidden>
   <div class="record-notice-head">
     <span id="record-notice-text" class="record-notice-text"></span>
-    <button id="record-notice-close" type="button" class="record-notice-close" aria-label="关闭提示">×</button>
+    <button id="record-notice-close" type="button" class="record-notice-close" aria-label="关闭提示"><svg class="ui-close-x" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
   </div>
   <div class="record-notice-actions">
     <button id="record-notice-open" type="button"></button>
@@ -376,6 +388,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=tas-release-20261224g"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261225a"></script>
 </body>
 </html>

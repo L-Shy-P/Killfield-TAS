@@ -4,9 +4,9 @@
  *  - UI theme preference is `system` (default, follows OS prefers-color-scheme),
  *    `light`, or `dark`. It resolves to a UI mode (`light` | `dark`) that covers
  *    only the interface chrome and, at most, the arena viewport's outer surround.
- *  - Map colours (ground & walls) are independent of UI theme. By default
- *    `mapFollowsTheme` is ON so switching light ↔ dark switches the map's tone,
- *    while tanks and bullets remain completely unchanged.
+ *  - Map colours (ground & walls) are independent of UI theme and stored per UI
+ *    mode (`light` / `dark`): uncustomized modes automatically pick matching
+ *    light or dark defaults, while manual edits are saved independently per mode.
  *  - Red tank, black tank, and bullet colours are always independent and never
  *    shift when switching between light and dark UI modes.
  */
@@ -20,14 +20,14 @@ export const PALETTE_GROUPS = Object.freeze([
   { id: 'base', zh: '界面基础', en: 'Interface base', hint: '随浅色 / 深色 UI 独立保存', hintEn: 'Saved per Light / Dark UI' },
   { id: 'accent', zh: '强调与阵营', en: 'Accent & sides', hint: '界面强调色与红方文字色', hintEn: 'UI accent & red label tones' },
   { id: 'control', zh: '控件与视窗外框', en: 'Controls & viewport', hint: '按钮底色与播放视窗外圈背景', hintEn: 'Control fills & arena surround' },
-  { id: 'map', zh: '地图色调', en: 'Map tone', hint: '独立于 UI；默认随深浅色切换地图', hintEn: 'Independent; follows theme by default' },
+  { id: 'map', zh: '地图色调', en: 'Map tone', hint: '随浅色 / 深色 UI 独立保存，未设置时自动匹配', hintEn: 'Saved per Light / Dark UI; auto-matches by default' },
   { id: 'tankRed', zh: '红方坦克', en: 'Red tank', hint: '独立配置，切换深浅色保持不变', hintEn: 'Independent; unchanged on theme switch' },
   { id: 'tankBlack', zh: '黑方坦克', en: 'Black tank', hint: '独立配置，切换深浅色保持不变', hintEn: 'Independent; unchanged on theme switch' },
   { id: 'bullet', zh: '子弹', en: 'Bullets', hint: '独立配置，切换深浅色保持不变', hintEn: 'Independent; unchanged on theme switch' },
 ]);
 
 /**
- * `scope` — 'ui' (per light/dark UI mode) | 'map' (follows theme or fixed) | 'entity' (global, unchanged on theme switch)
+ * `scope` — 'ui' (per light/dark UI mode) | 'map' (per light/dark UI mode) | 'entity' (global, unchanged on theme switch)
  */
 export const PALETTE_ITEMS = Object.freeze([
   { id: 'paper', group: 'base', scope: 'ui', zh: '页面背景', en: 'Page background', css: '--paper' },
@@ -78,9 +78,10 @@ export const MAP_DEFAULTS = Object.freeze({
   dark: Object.freeze({ arenaGround: '#4a5462', arenaWall: '#a6b0c0' }),
 });
 
-/** Curated TAS-style map color presets + classic TankTrouble tones. */
+/** Curated map color presets + classic TankTrouble tones. */
 export const MAP_COLOR_PRESETS = Object.freeze([
   { id: 'paper', zh: '浅纸经典', en: 'Paper', ground: '#efede8', wall: '#3f4550', tone: 'light' },
+  { id: 'dark-default', zh: '暗岩默认', en: 'Dark Default', ground: '#4a5462', wall: '#a6b0c0', tone: 'dark' },
   { id: 'slate-dark', zh: '深岩夜战', en: 'Dark Slate', ground: '#3d4552', wall: '#9aa4b5', tone: 'dark' },
   { id: 'nordic', zh: '清冷石青', en: 'Nordic', ground: '#e9eff4', wall: '#36485a', tone: 'light' },
   { id: 'sepia', zh: '暖羊皮纸', en: 'Sepia', ground: '#efe6d5', wall: '#4f4539', tone: 'light' },
@@ -229,12 +230,11 @@ export function sanitizePalette(raw) {
   return out;
 }
 
-/** Default empty structured palette state (v2). */
+/** Default empty structured palette state (v2: independent UI & map per mode, global entities). */
 export function emptyPaletteState() {
   return {
-    mapFollowsTheme: true,
     ui: {},
-    map: { light: {}, dark: {}, fixed: {} },
+    map: { light: {}, dark: {} },
     entities: {},
   };
 }
@@ -254,15 +254,14 @@ function isLegacyV1DarkEntity(id, hex) {
 }
 
 /** Load/save shape for v2:
- *  { mapFollowsTheme: boolean, ui: { light?, dark? }, map: { light?, dark?, fixed? }, entities: {} }
- *  Also transparently accepts legacy v1 `{ light, 'page-dark', 'full-dark' }`.
+ *  { ui: { light?, dark? }, map: { light?, dark? }, entities: {} }
+ *  Transparently migrates legacy v1 flat palettes and older v2 `mapFollowsTheme`/`fixed` states.
  */
 export function sanitizePaletteState(raw) {
   const state = emptyPaletteState();
   if (!raw || typeof raw !== 'object') return state;
   const isV2 = 'ui' in raw || 'entities' in raw || 'mapFollowsTheme' in raw || (raw.map && typeof raw.map === 'object');
   if (isV2) {
-    if (typeof raw.mapFollowsTheme === 'boolean') state.mapFollowsTheme = raw.mapFollowsTheme;
     for (const mode of UI_MODES) {
       const uiMap = sanitizePalette(raw.ui?.[mode]);
       const filtered = {};
@@ -271,13 +270,23 @@ export function sanitizePaletteState(raw) {
       }
       if (Object.keys(filtered).length) state.ui[mode] = filtered;
     }
-    for (const slot of ['light', 'dark', 'fixed']) {
-      const m = sanitizePalette(raw.map?.[slot]);
+    const legacyFixedRaw = raw.mapFollowsTheme === false ? sanitizePalette(raw.map?.fixed) : null;
+    const legacyFixed = legacyFixedRaw
+      ? { ...MAP_DEFAULTS.light, ...legacyFixedRaw }
+      : {};
+    for (const mode of UI_MODES) {
+      const m = sanitizePalette(raw.map?.[mode]);
       const filtered = {};
       for (const [k, v] of Object.entries(m)) {
         if (ITEM_BY_ID.get(k)?.scope === 'map') filtered[k] = v;
       }
-      state.map[slot] = filtered;
+      // Preserve prior fixed map choice into any mode that had no explicit override.
+      for (const [k, v] of Object.entries(legacyFixed)) {
+        if (ITEM_BY_ID.get(k)?.scope === 'map' && !(k in filtered) && v !== MAP_DEFAULTS[mode][k]) {
+          filtered[k] = v;
+        }
+      }
+      state.map[mode] = filtered;
     }
     const ent = sanitizePalette(raw.entities);
     const healLegacy = !raw.entityMigrationClean;
@@ -330,13 +339,10 @@ export function resolveColour(mode, itemId, custom = {}) {
   const uiMode = normalizeUiMode(mode);
   const item = ITEM_BY_ID.get(itemId);
   if (!item) return null;
-  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'mapFollowsTheme' in custom);
+  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'map' in custom || 'mapFollowsTheme' in custom);
   if (isV2) {
     if (item.scope === 'entity') return custom.entities?.[itemId] ?? ENTITY_DEFAULTS[itemId] ?? null;
     if (item.scope === 'map') {
-      if (custom.mapFollowsTheme === false) {
-        return custom.map?.fixed?.[itemId] ?? custom.map?.[uiMode]?.[itemId] ?? MAP_DEFAULTS.light[itemId] ?? null;
-      }
       return custom.map?.[uiMode]?.[itemId] ?? MAP_DEFAULTS[uiMode][itemId] ?? null;
     }
     return custom.ui?.[uiMode]?.[itemId] ?? PALETTE_DEFAULTS[uiMode][itemId] ?? null;
@@ -349,7 +355,7 @@ export function resolveColour(mode, itemId, custom = {}) {
 export function cssOverrides(mode, custom = {}) {
   const uiMode = normalizeUiMode(mode);
   const out = {};
-  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'mapFollowsTheme' in custom);
+  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'map' in custom || 'mapFollowsTheme' in custom);
   const mine = isV2 ? (custom.ui?.[uiMode] ?? {}) : (custom?.[uiMode] ?? {});
   for (const item of PALETTE_ITEMS) {
     if (!item.css) continue;
@@ -376,14 +382,10 @@ export function isCustomised(mode, itemId, custom = {}) {
   const uiMode = normalizeUiMode(mode);
   const item = ITEM_BY_ID.get(itemId);
   if (!item) return false;
-  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'mapFollowsTheme' in custom);
+  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'map' in custom || 'mapFollowsTheme' in custom);
   if (isV2) {
     if (item.scope === 'entity') return !!custom.entities?.[itemId];
-    if (item.scope === 'map') {
-      return custom.mapFollowsTheme === false
-        ? !!custom.map?.fixed?.[itemId]
-        : !!custom.map?.[uiMode]?.[itemId];
-    }
+    if (item.scope === 'map') return !!custom.map?.[uiMode]?.[itemId];
     return !!custom.ui?.[uiMode]?.[itemId];
   }
   return !!custom?.[uiMode]?.[itemId];
@@ -391,11 +393,10 @@ export function isCustomised(mode, itemId, custom = {}) {
 
 export function countCustomEntries(mode, custom = {}) {
   const uiMode = normalizeUiMode(mode);
-  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'mapFollowsTheme' in custom);
+  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'map' in custom || 'mapFollowsTheme' in custom);
   if (!isV2) return Object.keys(custom?.[uiMode] ?? {}).length;
-  const mapBucket = custom.mapFollowsTheme === false ? custom.map?.fixed : custom.map?.[uiMode];
   return Object.keys(custom.ui?.[uiMode] ?? {}).length
-    + Object.keys(mapBucket ?? {}).length
+    + Object.keys(custom.map?.[uiMode] ?? {}).length
     + Object.keys(custom.entities ?? {}).length;
 }
 
@@ -403,7 +404,7 @@ export function matchesPreset(mode, preset, custom = {}) {
   if (!preset) return false;
   const uiMode = normalizeUiMode(mode);
   const defaults = PALETTE_DEFAULTS[uiMode] ?? PALETTE_DEFAULTS.light;
-  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'mapFollowsTheme' in custom);
+  const isV2 = custom && ('ui' in custom || 'entities' in custom || 'map' in custom || 'mapFollowsTheme' in custom);
   if (isV2) {
     const presetUi = {};
     const presetMap = {};

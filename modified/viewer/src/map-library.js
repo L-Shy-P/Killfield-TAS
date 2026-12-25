@@ -7,7 +7,7 @@
  *  Outer perimeter walls and walls bordering missing/hole cells (`ground === 0`)
  *  are derived automatically by both the editor and the engine.
  */
-import { sanitizeColour, MAP_DEFAULTS } from './theme-palette.js?v=tas-release-20261221a';
+import { sanitizeColour, MAP_DEFAULTS } from './theme-palette.js?v=tas-release-20261225a';
 
 export const MAP_LIBRARY_STORAGE_KEY = 'killfield-map-library-v1';
 export const MAP_LIBRARY_VERSION = 1;
@@ -161,12 +161,16 @@ export function sanitizeMapEntry(raw, { preserveId = true } = {}) {
   const wallSegments = {};
   if (raw.colours?.wallSegments && typeof raw.colours.wallSegments === 'object') {
     for (const [key, val] of Object.entries(raw.colours.wallSegments)) {
-      const m = /^(h|v):(\d+):(\d+)$/.exec(key);
+      const m = /^(h|v):(-?\d+):(-?\d+)$/.exec(key);
       const col = sanitizeColour(val);
       if (!m || !col) continue;
-      const gx = Number(m[2]), gy = Number(m[3]);
-      if (gx >= 0 && gx < w && gy >= 0 && gy < h) {
-        wallSegments[`${m[1]}:${gx}:${gy}`] = col;
+      const ori = m[1], gx = Number(m[2]), gy = Number(m[3]);
+      // Allow top perimeter horizontal walls (gy === -1) and right perimeter vertical walls (gx === w).
+      const inBounds = ori === 'h'
+        ? (gx >= 0 && gx < w && gy >= -1 && gy < h)
+        : (gx >= 0 && gx <= w && gy >= 0 && gy < h);
+      if (inBounds) {
+        wallSegments[`${ori}:${gx}:${gy}`] = col;
       }
     }
   }
@@ -321,10 +325,12 @@ export function analyseCustomMap(map) {
   if (spawnAreas.size === 0 && reachableCount < 2) warnings.push('too_small');
   if (spawnAreas.size > 0 && reachableCount < solidCount) warnings.push('disconnected_tiles');
   if (spawns.length === 1) warnings.push('single_spawn');
+  const holes = hasMapHoles(map);
   if (isMapOversizedForAi(map)) warnings.push('oversized_ai');
+  if (holes) warnings.push('has_holes');
 
   const fatal = warnings.includes('too_small') || warnings.includes('enclosed_spawn') || warnings.includes('spawns_disconnected');
-  return { ok: !fatal, solidCount, reachableCount, spawnCount: spawns.length, areaCount: areas.length, oversizedAi: isMapOversizedForAi(map), warnings };
+  return { ok: !fatal, solidCount, reachableCount, spawnCount: spawns.length, areaCount: areas.length, oversizedAi: isMapOversizedForAi(map), hasHoles: holes, warnings };
 }
 
 /** Deterministically pick 2 distinct valid spawn candidates for (seat0, seat1)

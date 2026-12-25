@@ -1,11 +1,11 @@
 import { HybridPolicy as FablePolicy } from './vendor/fable-hybrid.js?v=3493a5d9';
 import { FABLE_IMPLEMENTATION } from './fable.js?v=fable-20261118';
 import { HybridPolicy as PrismHybridPolicy } from './prism-hybrid.js?v=t05-perf-20261128';
-import { loadPrism2 } from './prism2.js?v=t05-perf2-20261128';
+import { loadPrism2 } from './prism2.js?v=tas-release-20261225a';
 import { loadV4, getV4WasmBytes, unloadV4 } from './v4bot.js?v=ux9-perf-20261203';
-import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261224b';
+import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261225a';
 import { loadV7, unloadV7 } from './v7.js?v=tas-release-20261208a';
-import { HybridPolicy } from './hybrid.js?v=t05-perf-20261128';
+import { HybridPolicy } from './hybrid.js?v=tas-release-20261225a';
 import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
 
 /** 运行时控制器注册表，观看、对战和 TAS 共用。

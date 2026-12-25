@@ -5,8 +5,10 @@
 // 在保持完整搜索强度的同时保证 TAS 回档、重放与视频导出逐帧一致。
 const MAX_BULLETS = 10;
 const VIRTUAL_CLOCK_STEP_MS = 0.005;
-// Reuse the initialized WASM linear memory when a controller is released or reseeded.
+// Reuse the initialized WASM linear memory when a controller is released or reseeded,
+// capped strictly to avoid pinning 500MB–1GB of idle memories per large model.
 const idleInstances = new WeakMap();
+const MAX_IDLE_INSTANCES = 2;
 
 /** 把 18 动作编号转成引擎的 5 位输入掩码。 */
 export function r21ActionToMask(a) {
@@ -228,10 +230,18 @@ export class R21Instance {
     ctx.bullets.forEach((b, i) => view.set([b.x, b.y], 8 + 2 * i));
   }
 
+  _isZh() {
+    const lang = typeof document !== "undefined" ? String(document.documentElement?.lang || "").toLowerCase() : "";
+    return !lang || lang.startsWith("zh");
+  }
+
   newRound(ctx) {
+    const zh = this._isZh();
     const { mazeW: w, mazeH: h } = ctx;
     if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || w > 12 || h < 1 || h > 10) {
-      throw new Error(`${this.label} 仅支持 12×10 以内地图（当前 ${w}×${h}）`);
+      throw new Error(zh
+        ? `${this.label} 仅支持 12×10 以内地图（当前 ${w}×${h}）`
+        : `${this.label} only supports mazes up to 12×10 (got ${w}×${h})`);
     }
     const scale = Math.min(400 / (h + 0.125), 692 / (w + 0.125));
     const xs = Array.from({ length: w + 1 }, (_, i) => Math.floor(i * scale));
@@ -242,20 +252,24 @@ export class R21Instance {
     vw.fill(0);
     for (const [x1, y1, x2, y2] of ctx.walls) {
       const x = xs.indexOf(Math.min(x1, x2)), y = ys.indexOf(Math.min(y1, y2));
-      if (x < 0 || y < 0) throw new Error(`${this.label} 墙体超出公开网格`);
+      if (x < 0 || y < 0) throw new Error(zh ? `${this.label} 墙体超出公开网格` : `${this.label} wall outside public grid`);
       if (y1 === y2 && Math.max(x1, x2) === xs[x + 1]) hw[12 * y + x] = 1;
       else if (x1 === x2 && Math.max(y1, y2) === ys[y + 1]) vw[10 * x + y] = 1;
-      else throw new Error(`${this.label} 墙体笔画异常`);
+      else throw new Error(zh ? `${this.label} 墙体笔画异常` : `${this.label} unexpected wall stroke`);
     }
     this.publicFrame(ctx);
     try {
       if (!this.wasm.kf_new_round(w, h)) {
-        throw new Error(`${this.label} 无法初始化该地图（${w}×${h}）：可能包含空洞或异形边界，建议补全为矩形网格或改用 Hybrid / Killfield`);
+        throw new Error(zh
+          ? `${this.label} 无法初始化该地图（${w}×${h}）：可能包含空洞或异形边界，建议补全为矩形网格或改用 Hybrid / Killfield`
+          : `${this.label} failed to initialize ${w}×${h} map: holes or non-rectangular borders are unsupported by observer AIs (fill holes or switch to Hybrid / Killfield)`);
       }
     } catch (error) {
       if (String(error?.message ?? error).includes("unreachable")) {
         console.error(`[${this.label}] WASM unreachable in kf_new_round`, { w, h, wallCount: ctx.walls?.length, frame: ctx.frame, round: ctx.round, error });
-        throw new Error(`${this.label} 运行出错（unreachable）：当前 ${w}×${h} 自定义地图可能包含空洞或异形边界，该模型仅支持完整矩形迷宫；可补全空洞或切换为 Hybrid / Killfield / Laika`);
+        throw new Error(zh
+          ? `${this.label} 运行出错（unreachable）：当前 ${w}×${h} 自定义地图可能包含空洞或异形边界，该模型仅支持完整矩形迷宫；可补全空洞或切换为 Hybrid / Killfield / Laika`
+          : `${this.label} trapped (unreachable): ${w}×${h} custom map likely has holes or irregular borders unsupported by observer AIs; fill holes or switch to Hybrid / Killfield / Laika`);
       }
       throw error;
     }
@@ -270,18 +284,27 @@ export class R21Instance {
   }
 
   observe(ctx) {
+    const zh = this._isZh();
     if (this.lastRound !== ctx.round) this.newRound(ctx);
     if (ctx.frame === this.lastFrame) return;
-    if (ctx.frame !== this.lastFrame + 1) throw new Error(`${this.label} 漏掉了公开帧（期望第 ${this.lastFrame + 1} 帧，实际第 ${ctx.frame} 帧）`);
+    if (ctx.frame !== this.lastFrame + 1) {
+      throw new Error(zh
+        ? `${this.label} 漏掉了公开帧（期望第 ${this.lastFrame + 1} 帧，实际第 ${ctx.frame} 帧）`
+        : `${this.label} missed public frame (expected ${this.lastFrame + 1}, got ${ctx.frame})`);
+    }
     this.publicFrame(ctx);
     try {
       if (this.wasm.kf_observe(this.executed, ctx.bullets.length) < 0) {
-        throw new Error(`${this.label} 观测无效（第 ${ctx.round} 回合第 ${ctx.frame} 帧）`);
+        throw new Error(zh
+          ? `${this.label} 观测无效（第 ${ctx.round} 回合第 ${ctx.frame} 帧）`
+          : `${this.label} invalid observation (round ${ctx.round}, frame ${ctx.frame})`);
       }
     } catch (error) {
       if (String(error?.message ?? error).includes("unreachable")) {
         console.error(`[${this.label}] WASM unreachable in kf_observe`, { frame: ctx.frame, round: ctx.round, maze: `${ctx.mazeW}x${ctx.mazeH}`, error });
-        throw new Error(`${this.label} 观测异常（unreachable）：第 ${ctx.round} 回合第 ${ctx.frame} 帧（地图 ${ctx.mazeW}×${ctx.mazeH}，可能含空洞/异形边界或模型状态失步，建议重置回合或改用 Hybrid / Killfield）`);
+        throw new Error(zh
+          ? `${this.label} 观测异常（unreachable）：第 ${ctx.round} 回合第 ${ctx.frame} 帧（地图 ${ctx.mazeW}×${ctx.mazeH}，可能含空洞/异形边界或模型状态失步，建议重置回合或改用 Hybrid / Killfield）`
+          : `${this.label} observation trap (unreachable) at round ${ctx.round} frame ${ctx.frame} (${ctx.mazeW}×${ctx.mazeH} map may have holes/irregular borders or desynced state)`);
       }
       throw error;
     }
@@ -412,12 +435,14 @@ export class R21Controller {
   getInstance() {
     if (this.instance) return this.instance;
     const idle = idleInstances.get(this.module);
-    const slotKey = this.seat * 2 + (this.heads ? 1 : 0);
-    const saved = idle?.[slotKey] ?? idle?.[this.seat * 2] ?? idle?.[this.seat * 2 + 1];
+    let pickIdx = -1;
+    if (idle?.length) {
+      pickIdx = idle.findIndex((entry) => entry && entry.instance.seat === this.seat && entry.instance.heads === this.heads);
+      if (pickIdx < 0) pickIdx = idle.findIndex((entry) => entry && entry.instance.seat === this.seat);
+      if (pickIdx < 0) pickIdx = idle.length - 1;
+    }
+    const saved = pickIdx >= 0 ? idle.splice(pickIdx, 1)[0] : null;
     if (saved) {
-      if (idle[slotKey] === saved) idle[slotKey] = null;
-      else if (idle[this.seat * 2] === saved) idle[this.seat * 2] = null;
-      else idle[this.seat * 2 + 1] = null;
       const inst = saved.instance;
       // In argmax mode, kf_init's rngSeed is unused; avoid re-copying 116MB of weights on seed/project changes.
       const needsReinit = inst.seat !== this.seat ||
@@ -600,8 +625,8 @@ export class R21Controller {
     if (this.instance && this.argmax) {
       let idle = idleInstances.get(this.module);
       if (!idle) idleInstances.set(this.module, idle = []);
-      const slotKey = this.seat * 2 + (this.heads ? 1 : 0);
-      idle[slotKey] = { seed: this.seed, instance: this.instance };
+      idle.push({ seed: this.seed, instance: this.instance });
+      while (idle.length > MAX_IDLE_INSTANCES) idle.shift();
     }
     this.instance = null;
     this.history = null;
