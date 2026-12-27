@@ -16,12 +16,12 @@
  *      - `corrupt_data`        (数据损坏或字段错误)
  *    along with the exact origin (`source`) and fallback action taken.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_GENERATOR_INPUT_MASK, isTasSeed, seatRolesValue } from './tas.js?v=tas-release-20261225a';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_GENERATOR_INPUT_MASK, isTasSeed, seatRolesValue } from './tas.js?v=tas-release-20261227a';
 import { TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
 import { sanitizeMapEntry, analyseCustomMap, canonicalMapHash } from './map-library.js?v=tas-release-20261225a';
 
 export const CURRENT_PROJECT_SCHEMA_VERSION = 1;
-export const CURRENT_APP_VERSION = '0.2.3';
+export const CURRENT_APP_VERSION = '0.2.4';
 export const MAX_SUPPORTED_PROJECT_VERSION = 7;
 
 export const COMPAT_CAUSES = Object.freeze({
@@ -41,7 +41,7 @@ export const KNOWN_PROJECT_FEATURES = new Set([
 
 const KNOWN_TOP_KEYS = new Set([
   'format', 'version', 'fps', 'identity', 'config', 'activeMapIndex',
-  'maps', 'slots', 'inputs', 'frame',
+  'maps', 'slots', 'inputs', 'frame', 'tas',
   'schemaVersion', 'appVersion', 'minAppVersion', 'features', 'extensions',
 ]);
 
@@ -341,7 +341,23 @@ export function analyzeAndSalvageProject(raw, {
     );
   }
 
-  // 3. FPS & Identity
+  // 3. Explicit TAS flag (optional; missing means read-only recording)
+  let isTasFlag = false;
+  if (raw.tas !== undefined) {
+    if (typeof raw.tas === 'boolean') {
+      isTasFlag = raw.tas;
+    } else {
+      pushIssue(
+        COMPAT_CAUSES.CORRUPT_DATA,
+        prefixSrc(zh ? 'TAS 标识 (tas)' : 'TAS flag (tas)'),
+        zh ? 'TAS 标识字段格式无效' : 'Invalid TAS flag value',
+        zh ? `tas=${JSON.stringify(raw.tas)} 不是布尔值。` : `tas=${JSON.stringify(raw.tas)} is not a boolean.`,
+        zh ? '已按只读录像处理' : 'Treated as read-only recording',
+      );
+    }
+  }
+
+  // 4. FPS & Identity
   let fps = raw.fps;
   if (fps !== TAS_FPS) {
     pushIssue(
@@ -804,6 +820,7 @@ export function analyzeAndSalvageProject(raw, {
     activeMapIndex,
     maps,
     slots,
+    ...(isTasFlag ? { tas: true } : {}),
   };
 
   return {

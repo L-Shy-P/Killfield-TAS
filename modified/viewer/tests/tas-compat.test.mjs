@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { TasProject, mapSeed } from '../src/tas-project.js';
@@ -11,6 +12,15 @@ import {
   analyzeAndSalvageProject,
   describeExportLegacyWarnings,
 } from '../src/tas-compat.js';
+import { MatchRecorder } from '../src/tas-match-recorder.js';
+import {
+  RankedOpponent,
+  applyRankedHuman,
+  isUnmodifiedRankedProject,
+  readRankedReplay,
+  toTasReplayInput,
+} from '../src/tas-ranked-replay.js';
+import { TasUI } from '../src/tas-ui.js';
 
 const bytes = await readFile(new URL('../kf_engine.wasm', import.meta.url));
 const identity = { engine: createHash('sha256').update(bytes).digest('hex'), hybrid: 'unused-test-policy' };
@@ -322,6 +332,477 @@ test('insertFrameAt and removeFrameAt shift inputs & generators cleanly and undo
     assert.equal(await f.session.undo(), true);
     assert.equal(f.session.length, 4);
     assert.deepEqual(f.session.inputs[1].slice(0, 2), [0, 0]);
+  } finally {
+    f.close();
+  }
+});
+
+test('explicit tas flag distinguishes TAS projects from read-only recordings and survives compat salvage', async () => {
+  const f = await createFixture();
+  try {
+    // 1. Newly created TAS projects always emit tas: true.
+    assert.equal(f.session.isTas, true);
+    f.session.step([1, 0]);
+    assert.equal(f.session.exportProject().tas, true);
+    assert.equal(f.session.exportProjectSubset([0]).tas, true);
+
+    await f.session.newProject({ seed: 987654, controllers: ['manual', 'laika'] }, { clearSlots: true });
+    assert.equal(f.session.isTas, true);
+    assert.equal(f.session.exportProject().tas, true);
+
+    // 2. MatchRecorder recordings omit `tas` and load as read-only (isTas === false).
+    const rec = new MatchRecorder({ identity, config: { seed: 555, controllers: ['laika', 'manual'] }, meta: { mode: 'play', opponent: 'laika' } });
+    rec.append({ aiMasks: [255, 255], human: { movement: { forward: 1, backup: 0, turnLeft: 0, turnRight: 0 }, fire: 0, discrete: true } });
+    rec.append({ aiMasks: [255, 255], human: { movement: { forward: 0, backup: 1, turnLeft: 0, turnRight: 0 }, fire: 0, discrete: true } });
+    const recSnap = rec.snapshot();
+    assert.equal(recSnap.tas, undefined);
+
+    const compatClean = analyzeAndSalvageProject(recSnap, { knownIdentity: identity, lang: 'zh' });
+    assert.equal(compatClean.ok, true);
+    assert.equal(compatClean.report.hasIssues, false);
+    assert.equal(compatClean.project.tas, undefined);
+
+    const compatTas = analyzeAndSalvageProject({ ...recSnap, tas: true }, { knownIdentity: identity, lang: 'zh' });
+    assert.equal(compatTas.ok, true);
+    assert.equal(compatTas.report.hasIssues, false);
+    assert.equal(compatTas.project.tas, true);
+
+    const compatBad = analyzeAndSalvageProject({ ...recSnap, tas: 'yes' }, { knownIdentity: identity, lang: 'zh' });
+    assert.equal(compatBad.ok, true);
+    assert.equal(compatBad.report.hasIssues, true);
+    assert.ok(compatBad.report.issues.some((i) => i.cause === COMPAT_CAUSES.CORRUPT_DATA && i.source.includes('tas')));
+    assert.equal(compatBad.project.tas, undefined);
+
+    await f.session.importProjectAsync(recSnap, { allowSalvage: true, lang: 'zh' });
+    assert.equal(f.session.isTas, false);
+    assert.equal(f.session.exportProject().tas, undefined);
+    assert.equal(f.session.exportProjectSubset([0]).tas, undefined);
+
+    // Reading/navigation keeps isTas === false.
+    assert.equal(f.session.replayStep({ roundOnly: true }), true);
+    await f.session.seekAsync(0);
+    assert.equal(f.session.isTas, false);
+    assert.equal(f.session.exportProject().tas, undefined);
+
+    // convertToTas flips flag explicitly.
+    assert.equal(f.session.convertToTas(), true);
+    assert.equal(f.session.convertToTas(), false);
+    assert.equal(f.session.isTas, true);
+    assert.equal(f.session.exportProject().tas, true);
+
+    // 3. Programmatic mutations auto-promote read-only projects to tas: true.
+    for (const mutateFn of [
+      (s) => s.edit(0, [0, 4]),
+      (s) => s.setControllersAtCursor(['manual', 'manual']),
+      (s) => s.insertFrameAt(0, [0, 0]),
+      (s) => s.truncateFrom(0),
+      (s) => s.setMapSeed(44444, { seekToStart: true }),
+    ]) {
+      await f.session.importProjectAsync(recSnap, { allowSalvage: true, lang: 'zh' });
+      assert.equal(f.session.isTas, false);
+      await mutateFn(f.session);
+      assert.equal(f.session.isTas, true);
+      assert.equal(f.session.exportProject().tas, true);
+    }
+
+    // 4. Ranked replay helper respects explicit tas: true flag.
+    const rankedProj = {
+      format: 'killfield-tas',
+      version: 5,
+      fps: 25,
+      identity,
+      config: { seed: 123, controllers: ['hybrid', 'manual'], ranked: { opponent: 'hybrid', delayFrames: 0, openingDelaySeconds: 0.5, name: 'Player' } },
+      activeMapIndex: 0,
+      maps: [{ id: 'map-1', frame: 0, inputs: [[32 | 8, 0]], completed: false, endFrame: null, paddingFrames: 0 }],
+    };
+    assert.equal(isUnmodifiedRankedProject(rankedProj), true);
+    assert.equal(isUnmodifiedRankedProject({ ...rankedProj, tas: true }), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('TasUI blocks edits in read-only recording mode, allows replay stepping, and stops at tail', async () => {
+  const ui = Object.create(TasUI.prototype);
+  let converted = 0;
+  let stepped = 0;
+  let saved = 0;
+  let promptCalls = 0;
+  const statuses = [];
+  let acceptPrompt = false;
+  ui.language = 'zh';
+  ui.busy = false;
+  ui.recording = false;
+  ui.frameChord = null;
+  ui.hooks = {
+    paused: () => true,
+    changed: () => { saved++; },
+    onConvertToTas: () => { converted++; },
+  };
+  ui.status = (msg) => { statuses.push(msg); };
+  ui.refresh = () => {};
+  ui.finishStepHold = () => {};
+  ui.clearKeyboard = () => {};
+  ui.stopRecording = () => {};
+  ui.syncGeneratorPickers = () => {};
+  ui.$ = (id) => (id === 'tas-controller-0' ? { value: 'manual' } : id === 'tas-controller-1' ? { value: 'laika' } : null);
+  ui.review = async () => { promptCalls++; return acceptPrompt; };
+
+  const session = {
+    isTas: false,
+    frame: 0,
+    length: 1,
+    activeMapIndex: 0,
+    maps: [{ id: 'map-1', inputs: [[1, 0]] }],
+    config: { seed: 1, controllers: ['manual', 'manual'] },
+    roundEnded: false,
+    canStepIntoNextMap: false,
+    controllersAt: () => ['manual', 'manual'],
+    replayStep() {
+      if (this.frame < this.length) { this.frame++; return true; }
+      return false;
+    },
+    step() { stepped++; },
+    convertToTas() { this.isTas = true; return true; },
+    deleteMap: async () => true,
+  };
+  ui.session = session;
+  assert.equal(ui.isReadOnlyRecording(), true);
+
+  // Sync edits are blocked and never touch autoSave/session.
+  ui.pressFrameKey('ArrowUp', 0, 1);
+  ui.toggleFrameBit(0, 1);
+  ui.setFrameMoveCombo(0, 0);
+  await ui.startRecording();
+  await ui.applyControllers();
+  assert.equal(await ui.deleteMap(0), false);
+  ui.autoSave('browse');
+  assert.equal(saved, 0);
+  assert.equal(session.isTas, false);
+  assert.equal(converted, 0);
+  assert.ok(promptCalls >= 1);
+
+  // Stepping replays recorded frame without saving, then stops cleanly at tail.
+  ui.stepFrame(1, 'timeline');
+  assert.equal(session.frame, 1);
+  assert.equal(stepped, 0);
+  assert.equal(saved, 0);
+  ui.stepFrame(1, 'timeline');
+  assert.equal(stepped, 0);
+  assert.ok(statuses.some((s) => s.includes('只读')));
+
+  // Accepting conversion unlocks editing and triggers onConvertToTas.
+  acceptPrompt = true;
+  assert.equal(await ui.confirmConvertToTas('编辑'), true);
+  assert.equal(session.isTas, true);
+  assert.equal(converted, 1);
+  assert.equal(ui.isReadOnlyRecording(), false);
+});
+
+test('ranked replay frames without inputs[2] keep continuous mode (bit-exact 15-8 replay when present)', async () => {
+  // Synthetic check: toTasReplayInput omits inputs[2] for exact 0/1 axes and no edges,
+  // yet ranked replays must still pass continuous = 1 to kf_set_input via applyRankedHuman.
+  const input = toTasReplayInput({ forward: 0, backup: 0, turnLeft: 1, turnRight: 0, fire: 0, action: 8 }, []);
+  assert.equal(input.length, 2, 'exact integer axes with no fire edges omit inputs[2]');
+  const calls = [];
+  applyRankedHuman(
+    { kf_set_input: (...args) => calls.push(args), kf_set_fire_immediate: () => false },
+    1,
+    input,
+  );
+  assert.deepEqual(calls, [[1, 1, 0, 0, 1, 0, 0, 1]], 'continuous flag must be 1 even without inputs[2]');
+
+  // Real 15-8.json verification (matches T:\...\killfield-Human,-WIN!.mp4: 26 rounds, 15 wins, 8 losses, 3 draws).
+  const samplePath = 'T:\\My_Laptop\\影音素材\\视频\\Hybrid录像\\15-8.json';
+  if (!existsSync(samplePath)) return;
+  const record = JSON.parse(await readFile(samplePath, 'utf8'));
+  const { settings, frames, events } = await readRankedReplay(record);
+  const wasm = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+  const game = wasm.kf_new(record.seed, 0);
+  try {
+    const ranked = new RankedOpponent(settings, wasm, game);
+    let eventIndex = 0;
+    let rounds = 0;
+    let firstEnd = null;
+    for (let i = 0; i < frames.length; i++) {
+      const edges = [];
+      while (events[eventIndex]?.frame === i) edges.push(events[eventIndex++].value);
+      const inp = toTasReplayInput(frames[i], edges);
+      const aiAction = ranked.decide(inp[0], () => 8);
+      wasm.kf_set_hybrid_action(game, 0, aiAction);
+      applyRankedHuman(wasm, game, inp);
+      const flags = wasm.kf_step(game);
+      ranked.afterStep(wasm, game, flags);
+      if (flags & 1) {
+        rounds++;
+        if (firstEnd === null) firstEnd = i + 1;
+      }
+    }
+    const transitions = rounds;
+    const ptr = wasm.kf_render_ptr(game);
+    const len = wasm.kf_render_len(game);
+    const world = new Float32Array(wasm.memory.buffer, ptr, len);
+    const finalRound = world[9] | 0;
+    const losses = world[10] | 0;
+    const wins = world[11] | 0;
+    assert.equal(transitions, 25, '25 round transitions across 26 rounds');
+    assert.equal(finalRound, 26, 'exact 26 rounds matching reference video');
+    assert.equal(wins, 15, 'human wins = 15');
+    assert.equal(losses, 8, 'hybrid wins = 8');
+    assert.equal(finalRound - wins - losses, 3, 'draws = 3');
+    assert.equal(firstEnd, 579, 'Round 1 ends at frame 579');
+  } finally {
+    wasm.kf_free(game);
+  }
+});
+
+test('TasProject ranked config defaults roles to black/red and TasUI sets rolesSwapped for Left-Red Right-Black', async () => {
+  const f = await createFixture();
+  try {
+    const fakeRanked = Object.create(TasProject.prototype);
+    fakeRanked._core = {
+      config: {
+        seed: 42,
+        controllers: ['hybrid', 'manual'],
+        ranked: { opponent: 'hybrid', delayFrames: 0, openingDelaySeconds: 0, name: 'Human' },
+      },
+    };
+    assert.deepEqual(fakeRanked.roles, ['black', 'red']);
+    assert.equal(fakeRanked.isRedSeat(0), false);
+    assert.equal(fakeRanked.isRedSeat(1), true);
+
+    const ui = Object.create(TasUI.prototype);
+    ui.language = 'zh';
+    ui.session = fakeRanked;
+    ui.editSeat = 1;
+    ui.collapsedSeats = [false, false];
+    ui.centerFollow = true;
+    ui.configRoot = { dataset: {}, querySelectorAll: () => [] };
+    const assistSources = { dataset: {} };
+    ui.panelRoot = {
+      querySelector: (sel) => (sel === '.tas-assist-sources' ? assistSources : null),
+      querySelectorAll: () => [],
+    };
+    ui.$ = () => null;
+    assert.deepEqual(ui.displaySeatOrder(), [1, 0], 'ranked black/red displays Red seat 1 left, Black seat 0 right');
+    const thead = ui.timelineTheadHtml();
+    assert.ok(thead.indexOf('data-seat-heading="1"') < thead.indexOf('data-seat-heading="0"'), 'Red column renders before Black column');
+    assert.ok(thead.includes('data-seat-select="1"') && thead.includes('data-fold-seat="1"'), 'merged header separates select & fold buttons');
+    assert.ok(thead.includes('data-active-seat="1"'), 'active editing seat is marked');
+    ui.syncSeatRoleMarkup();
+    assert.equal(ui.configRoot.dataset.rolesSwapped, '1');
+    assert.equal(assistSources.dataset.rolesSwapped, '1');
+
+    // Standard red/black keeps [0, 1].
+    fakeRanked._core.config = { seed: 42, controllers: ['manual', 'laika'], roles: ['red', 'black'] };
+    assert.deepEqual(ui.displaySeatOrder(), [0, 1]);
+  } finally {
+    f.close();
+  }
+});
+
+test('timeline scroll seek pauses background work, uses ±1 fast path, and avoids same-direction abort livelock', async () => {
+  const ui = Object.create(TasUI.prototype);
+  let interactions = 0;
+  let replaySteps = 0;
+  let backSteps = 0;
+  let seekAsyncCalls = 0;
+  let abortCount = 0;
+  let intentWakes = 0;
+  const refreshModes = [];
+  let resolveFirstSeek = null;
+
+  ui.active = true;
+  ui.recording = false;
+  ui.busy = false;
+  ui.centerFollow = true;
+  ui.globalPreview = false;
+  ui.dialogOpen = false;
+  ui._cachedTimelineHeight = 300;
+  ui.hooks = {
+    paused: () => true,
+    pause: () => {},
+    noteTimelineInteraction: () => { interactions++; },
+    resetClock: () => {},
+    paintNow: () => {},
+    intentWake: () => { intentWakes++; },
+  };
+  ui.resetFrameOverwriteEdit = () => {};
+  ui.clearKeyboard = () => {};
+  ui.syncGeneratorPickers = () => {};
+  ui.refreshFrameView = (pb) => { refreshModes.push(pb); };
+  ui.glideToFrame = () => {};
+  ui.panelRoot = { querySelector: () => null };
+  ui.session = {
+    frame: 10,
+    length: 100,
+    playableLength: 100,
+    disposed: false,
+    replayStep() { replaySteps++; this.frame++; return true; },
+    stepBack() { backSteps++; this.frame--; return true; },
+    async seekAsync(goal, { signal }) {
+      seekAsyncCalls++;
+      signal?.addEventListener('abort', () => { abortCount++; });
+      await new Promise((resolve) => {
+        if (!resolveFirstSeek) resolveFirstSeek = resolve;
+        else resolve();
+      });
+      if (!signal?.aborted) this.frame = goal;
+      return this.frame;
+    },
+  };
+
+  // 1. Wheel event calls noteTimelineInteraction immediately.
+  ui.onTimelineWheel({ ctrlKey: false, deltaY: 120, deltaX: 0, deltaMode: 0, preventDefault() {} }, { clientHeight: 300 });
+  assert.ok(interactions >= 1, 'onTimelineWheel notifies interaction immediately');
+  await ui._scrollSeekLoop;
+  assert.equal(replaySteps, 1, '+1 frame wheel step uses synchronous replayStep');
+  assert.equal(seekAsyncCalls, 0, '+1 frame never calls seekAsync');
+  assert.deepEqual(refreshModes, [true, false], 'uses lightweight playback refresh while scrolling, full refresh on settle');
+  assert.equal(intentWakes, 0, 'intentWake is debounced instead of firing between notches');
+
+  // 2. -1 frame wheel step uses synchronous stepBack.
+  refreshModes.length = 0;
+  ui.queueScrollSeek(10);
+  await ui._scrollSeekLoop;
+  assert.equal(backSteps, 1, '-1 frame wheel step uses synchronous stepBack');
+  assert.equal(seekAsyncCalls, 0, '-1 frame never calls seekAsync');
+
+  // 3. Same-direction further seek does NOT abort an in-flight forward seek.
+  ui.queueScrollSeek(25);
+  ui.queueScrollSeek(40);
+  assert.equal(abortCount, 0, 'scrolling further forward must not abort in-flight forward seek');
+  resolveFirstSeek?.();
+  await ui._scrollSeekLoop;
+  assert.equal(ui.session.frame, 40);
+  assert.equal(seekAsyncCalls, 2);
+  ui.cancelScrollSeek();
+});
+
+test('chained Map 2+ seed shows master seed placeholder and copyCurrentSeed copies config.seed', async () => {
+  const ui = Object.create(TasUI.prototype);
+  ui.language = 'zh';
+  ui.busy = false;
+  ui.recording = false;
+  const mapPicker = { dataset: {}, innerHTML: '', scrollLeft: 0, clientWidth: 400, querySelector: () => null };
+  const seedField = { dataset: {}, value: '', placeholder: '', disabled: false };
+  const seedWrap = { dataset: {}, classList: { toggle() {} } };
+  const copyBtn = { dataset: {}, disabled: false };
+  const applyBtn = { hidden: true, disabled: true };
+  const mapInfo = { textContent: '', dataset: {} };
+  const nodes = {
+    'tas-map-picker': mapPicker,
+    'tas-seed': seedField,
+    'tas-seed-wrap': seedWrap,
+    'tas-copy-seed': copyBtn,
+    'tas-apply-seed': applyBtn,
+    'tas-map-info': mapInfo,
+  };
+  ui.$ = (id) => nodes[id] ?? null;
+  ui.session = {
+    config: { seed: 2461469572, controllers: ['hybrid', 'manual'] },
+    activeMapIndex: 1,
+    maps: [{ id: 'map-1', length: 10 }, { id: 'map-2', length: 5 }],
+  };
+  ui.hooks = { isCustomMapActive: () => false };
+  ui.isReadOnlyRecording = () => true;
+  ui.syncMapGenPicker = () => {};
+  ui.syncSeedApplyVisibility = () => {};
+  ui.viewLayout = () => null;
+  let copied = '';
+  const statuses = [];
+  ui.copyTextToClipboard = async (text) => { copied = text; return true; };
+  ui.status = (msg) => statuses.push(msg);
+
+  ui.refreshMaps();
+  assert.equal(seedField.dataset.chained, '1');
+  assert.match(seedField.placeholder, /2461469572/);
+  assert.equal(copyBtn.disabled, false);
+  assert.match(mapPicker.innerHTML, /沿用主种子序列/);
+
+  assert.equal(await ui.copyCurrentSeed(), true);
+  assert.equal(copied, '2461469572');
+  assert.ok(statuses.some((s) => s.includes('2461469572') && s.includes('主种子')));
+});
+
+test('playback performance invariants: single-map intent scan, no playback scoreSummary, no offsetWidth read', async () => {
+  // 1. refreshQuickAdvance(true) during playback must never read offsetWidth or query quick slots.
+  const ui = Object.create(TasUI.prototype);
+  let widthReads = 0;
+  let slotQueries = 0;
+  const slot = {
+    children: [{ hidden: false }, { hidden: true }],
+    animate() {},
+    get offsetWidth() { widthReads++; return 48; },
+  };
+  const quickBtn = { dataset: {}, disabled: false, textContent: '' };
+  const trimBtn = { hidden: false, disabled: false, dataset: {} };
+  const slotsWrap = { querySelectorAll() { slotQueries++; return []; } };
+  const qaNodes = {
+    'tas-quick-advance': quickBtn,
+    'tas-delete-slot': slot,
+    'tas-trim-after': trimBtn,
+    'tas-quick-slots': slotsWrap,
+  };
+  ui.language = 'zh';
+  ui.busy = false;
+  ui.recording = false;
+  ui.session = { frame: 0, length: 5, activeMapIndex: 0, maps: [{}], roundEnded: false, ghostCount: 0 };
+  ui.isReadOnlyRecording = () => false;
+  ui.hasPendingMousePad = () => false;
+  ui.roundActionsMotionAllowed = () => false;
+  ui.cancelDeleteSlotAnim = () => {};
+  ui.$ = (id) => qaNodes[id] ?? null;
+  ui.refreshQuickAdvance(true);
+  assert.equal(widthReads, 0, 'refreshQuickAdvance(true) must not force synchronous layout');
+  assert.equal(slotQueries, 0, 'refreshQuickAdvance(true) must skip quick-slot DOM query');
+  assert.equal(ui._deleteSlotKind, 'delete');
+
+  // 2. refreshReviewBar(true) must never call scoreSummaryForSeat even when lastReviewSummary is null.
+  let summaryCalls = 0;
+  ui.assist = { render: true, surfaces: { score: true } };
+  ui.lastReviewSummary = null;
+  ui.session = { frame: 0, length: 5, activeMapIndex: 1, maps: [{}, {}], markers: {}, roundEnded: false, intentAt: () => null };
+  ui.inputSeat = () => 0;
+  ui.frameInput = () => [0, 0];
+  ui.resolvedMask = () => 0;
+  ui.scoreSummaryForSeat = () => { summaryCalls++; return null; };
+  ui.refreshReviewWin = () => {};
+  const nodes = {
+    'tas-review-bar': { hidden: false, dataset: {}, style: {} },
+    'tas-review-summary': {},
+    'tas-review-win': { dataset: {} },
+  };
+  ui.$ = (id) => nodes[id] ?? null;
+  ui.refreshReviewBar(true);
+  assert.equal(summaryCalls, 0, 'refreshReviewBar(true) must never recompute round summary');
+
+  // 3. refreshAssist() passes playback = true when playing and skips refreshRows.
+  let keypadPlayback = null;
+  let reviewPlayback = null;
+  let rowsCalled = false;
+  ui.hooks = { paused: () => false, renderDirty: () => {} };
+  ui.assist = { render: true, surfaces: { pad: true, timeline: true, score: true, canvas: false } };
+  ui.refreshAssistStatus = () => {};
+  ui.refreshKeypad = (pb) => { keypadPlayback = pb; };
+  ui.refreshReviewBar = (pb) => { reviewPlayback = pb; };
+  ui.refreshRows = () => { rowsCalled = true; };
+  ui.refreshAssist();
+  assert.equal(keypadPlayback, true);
+  assert.equal(reviewPlayback, true);
+  assert.equal(rowsCalled, false);
+
+  // 4. TasProject.updateIntents only scans active map (never Map 2+).
+  const f = await createFixture();
+  try {
+    f.session.step([1, 0]);
+    f.session.maps.push({ id: 'map-2', inputs: [[1, 0], [2, 0]], actions: [0, 0], generators: [[], []], frame: 0, completed: false, endFrame: null, markers: { deaths: [null, null], settlement: null, end: null } });
+    f.session._starts.push(1);
+    f.session.setIntentEnabled(true);
+    f.session.setIntentSource(0, 'laika');
+    f.session.setIntentSource(1, 'off');
+    f.session.updateIntents({ budgetMs: 50, currentOnly: false });
+    assert.equal(f.session.intentScan.ranges.every(([idx]) => idx === 0), true, 'intentScan must only queue active map');
   } finally {
     f.close();
   }

@@ -4,9 +4,13 @@
   const isZh = (navigator.language || "zh").toLowerCase().startsWith("zh");
   const T = isZh ? {
     ver: (v, need) => `版本 ${v} · 约 ${need}`,
-    upgradeVer: (v) => `已安装 ${v} · 更新将保留存档与模型`,
+    upgradeVer: (cur, next) => `已安装 ${cur} · 将更新至 ${next}（保留存档与模型）`,
+    sameVer: (v) => `已安装当前版本 ${v}`,
+    newerVer: (cur, pkg) => `已安装更新版本 ${cur}（安装包为 ${pkg}）`,
     installNow: "立即安装",
     upgradeNow: "更新",
+    reinstallNow: "重新安装",
+    downgradeNow: (v) => `覆盖安装 ${v}`,
     customOpen: "自定义安装",
     customClose: "收起选项",
     pathLabel: "安装路径",
@@ -18,12 +22,14 @@
     low: (s) => `空间不足 (${s})`,
     badPath: "路径无效",
     installing: "正在安装 Killfield TAS",
+    reinstalling: "正在重新安装 Killfield TAS",
     uninstalling: "正在卸载 Killfield TAS",
     stageExtract: "正在释放运行环境…",
     stageViewer: "正在写入程序文件…",
     stageFinalize: "正在创建快捷方式…",
     stageUninstall: "正在移除程序文件…",
     done: "安装完成",
+    reinstallDone: "重新安装完成",
     doneSub: "Killfield TAS 已安装就绪",
     uninstDone: "卸载完成",
     uninstKept: "已保留你的工程存档与模型缓存",
@@ -40,9 +46,13 @@
     retry: "重试",
   } : {
     ver: (v, need) => `Version ${v} · ~${need}`,
-    upgradeVer: (v) => `v${v} installed · Projects & models will be kept`,
+    upgradeVer: (cur, next) => `v${cur} installed · Update to ${next} (data kept)`,
+    sameVer: (v) => `Current version ${v} is already installed`,
+    newerVer: (cur, pkg) => `Newer version ${cur} is installed (installer: ${pkg})`,
     installNow: "Install",
     upgradeNow: "Update",
+    reinstallNow: "Reinstall",
+    downgradeNow: (v) => `Install ${v} anyway`,
     customOpen: "Custom options",
     customClose: "Hide options",
     pathLabel: "Location",
@@ -54,12 +64,14 @@
     low: (s) => `Low space (${s})`,
     badPath: "Invalid path",
     installing: "Installing Killfield TAS",
+    reinstalling: "Reinstalling Killfield TAS",
     uninstalling: "Uninstalling Killfield TAS",
     stageExtract: "Extracting runtime…",
     stageViewer: "Writing app files…",
     stageFinalize: "Creating shortcuts…",
     stageUninstall: "Removing files…",
     done: "Installed",
+    reinstallDone: "Reinstalled",
     doneSub: "Killfield TAS is ready to launch",
     uninstDone: "Uninstalled",
     uninstKept: "Your projects and model cache were preserved",
@@ -82,7 +94,7 @@
 
   let ctx = {
     mode: "install",
-    version: "0.2.0",
+    version: "0.2.4",
     defaultInstallDir: "C:\\Users\\L_Shy_P user\\AppData\\Local\\Killfield TAS",
     defaultDataDir: "C:\\Users\\L_Shy_P user\\AppData\\Local\\Killfield TAS\\userdata",
     existingVersion: null,
@@ -90,12 +102,41 @@
     freeBytes: 44.2 * 1024 ** 3,
     totalFiles: 118,
   };
+  let installRelation = "fresh";
   let busy = false;
   let customOpen = false;
   let lastResult = null;
   let spaceTimer = null;
 
   const $ = (id) => document.getElementById(id);
+
+  function compareVersions(a, b) {
+    const norm = (v) => String(v || "").trim().replace(/^[vV]/, "");
+    const sa = norm(a);
+    const sb = norm(b);
+    if (!sa || !sb) return 0;
+    const pa = sa.split(".").map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
+    const pb = sb.split(".").map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
+    if (pa.some(Number.isNaN) || pb.some(Number.isNaN)) {
+      return sa === sb ? 0 : sa < sb ? -1 : 1;
+    }
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] ?? 0;
+      const db = pb[i] ?? 0;
+      if (da < db) return -1;
+      if (da > db) return 1;
+    }
+    return 0;
+  }
+
+  function resolveInstallRelation(existingVer, pkgVer) {
+    if (!existingVer) return "fresh";
+    const cmp = compareVersions(existingVer, pkgVer);
+    if (cmp < 0) return "upgrade";
+    if (cmp === 0) return "same";
+    return "newer";
+  }
 
   function fmtBytes(n) {
     const b = Math.max(0, Number(n) || 0);
@@ -141,28 +182,52 @@
 
   function syncState() {
     const need = fmtBytes(ctx.requiredBytes || 57 * 1024 * 1024);
-    if (ctx.existingVersion) {
-      $("config-sub").textContent = T.upgradeVer(ctx.existingVersion);
-      $("btn-install").textContent = T.upgradeNow;
+    const pkgVer = ctx.version || "0.2.4";
+    installRelation = resolveInstallRelation(ctx.existingVersion, pkgVer);
+    const stage = $("view-config")?.querySelector(".center-stage");
+    const primaryBtn = $("btn-install");
+    const reinstallBtn = $("btn-reinstall");
+    stage?.classList.toggle("is-same-version", installRelation === "same");
+    stage?.classList.toggle("is-newer-version", installRelation === "newer");
+
+    if (installRelation === "upgrade") {
+      $("config-sub").textContent = T.upgradeVer(ctx.existingVersion, pkgVer);
+      primaryBtn.textContent = T.upgradeNow;
+      reinstallBtn.hidden = true;
+    } else if (installRelation === "same") {
+      $("config-sub").textContent = T.sameVer(ctx.existingVersion);
+      primaryBtn.textContent = T.launch;
+      reinstallBtn.textContent = T.reinstallNow;
+      reinstallBtn.hidden = false;
+    } else if (installRelation === "newer") {
+      $("config-sub").textContent = T.newerVer(ctx.existingVersion, pkgVer);
+      primaryBtn.textContent = T.launch;
+      reinstallBtn.textContent = T.downgradeNow(pkgVer);
+      reinstallBtn.hidden = false;
     } else {
-      $("config-sub").textContent = T.ver(ctx.version || "0.2.0", need);
-      $("btn-install").textContent = T.installNow;
+      $("config-sub").textContent = T.ver(pkgVer, need);
+      primaryBtn.textContent = T.installNow;
+      reinstallBtn.hidden = true;
     }
 
     const p = ($("install-path").value || "").trim();
     const disk = $("disk-meta");
+    const canLaunchExisting = installRelation === "same" || installRelation === "newer";
     if (!p || p.length < 4 || !/^[a-zA-Z]:[\\/]/.test(p)) {
       disk.textContent = T.badPath;
       disk.classList.add("is-warn");
-      $("btn-install").disabled = true;
+      primaryBtn.disabled = true;
+      reinstallBtn.disabled = true;
     } else if (ctx.freeBytes !== null && ctx.freeBytes < (ctx.requiredBytes || 57 * 1024 * 1024) + 16 * 1024 * 1024) {
       disk.textContent = T.low(fmtBytes(ctx.freeBytes));
       disk.classList.add("is-warn");
-      $("btn-install").disabled = true;
+      primaryBtn.disabled = canLaunchExisting ? busy : true;
+      reinstallBtn.disabled = true;
     } else {
       disk.textContent = ctx.freeBytes !== null ? T.free(fmtBytes(ctx.freeBytes)) : "";
       disk.classList.remove("is-warn");
-      $("btn-install").disabled = busy;
+      primaryBtn.disabled = busy;
+      reinstallBtn.disabled = busy;
     }
   }
 
@@ -183,12 +248,21 @@
     if (p.stageKey && T[p.stageKey]) $("progress-stage").textContent = T[p.stageKey];
   }
 
-  async function runInstall() {
+  async function launchInstalledApp(installDir) {
+    if (!isTauri) return;
+    try {
+      await tauriInvoke("launch_installed_app", { installDir });
+    } catch {}
+    tauriInvoke("win_close").catch(() => {});
+  }
+
+  async function runInstall(relation = installRelation) {
     if (busy) return;
     const installDir = ($("install-path").value || "").trim();
     if (!installDir) return;
     busy = true;
-    $("progress-heading").textContent = T.installing;
+    const isReinstall = relation === "same";
+    $("progress-heading").textContent = isReinstall ? T.reinstalling : T.installing;
     applyProgress({ percent: 2, stageKey: "stageExtract" });
     showScreen("view-progress");
 
@@ -212,7 +286,7 @@
       }
       lastResult = res;
       busy = false;
-      $("done-heading").textContent = T.done;
+      $("done-heading").textContent = isReinstall ? T.reinstallDone : T.done;
       $("done-sub").textContent = T.doneSub;
       $("btn-launch").hidden = false;
       $("btn-finish-close").hidden = true;
@@ -278,19 +352,19 @@
       clearTimeout(spaceTimer);
       spaceTimer = setTimeout(() => inspectPath(($("install-path").value || "").trim()), 200);
     });
-    $("btn-install").addEventListener("click", runInstall);
+    $("btn-install").addEventListener("click", () => {
+      if (installRelation === "same" || installRelation === "newer") {
+        launchInstalledApp(($("install-path").value || "").trim());
+      } else {
+        runInstall(installRelation);
+      }
+    });
+    $("btn-reinstall").addEventListener("click", () => runInstall(installRelation));
     $("btn-uninst-go").addEventListener("click", runUninstall);
     $("btn-uninst-cancel").addEventListener("click", () => isTauri && tauriInvoke("win_close").catch(() => {}));
     $("btn-finish-close").addEventListener("click", () => isTauri && tauriInvoke("win_close").catch(() => {}));
-    $("btn-launch").addEventListener("click", async () => {
-      if (isTauri) {
-        try {
-          await tauriInvoke("launch_installed_app", {
-            installDir: lastResult?.installDir || ($("install-path").value || "").trim(),
-          });
-        } catch {}
-        tauriInvoke("win_close").catch(() => {});
-      }
+    $("btn-launch").addEventListener("click", () => {
+      launchInstalledApp(lastResult?.installDir || ($("install-path").value || "").trim());
     });
     $("btn-open-install").addEventListener("click", () => {
       if (isTauri) {
@@ -326,6 +400,7 @@
     } else {
       const q = new URLSearchParams(window.location.search);
       if (q.get("preview") === "uninstall") ctx.mode = "uninstall";
+      if (q.get("existing")) ctx.existingVersion = q.get("existing");
       if (q.get("custom") === "1") {
         customOpen = true;
         $("custom-tray").inert = false;

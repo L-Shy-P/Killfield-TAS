@@ -56,6 +56,20 @@ function countsFor(project) {
   };
 }
 
+export function selectStartupTasProject({ available = [], requestedId = '', diskLastId = '', localLastId = '' } = {}) {
+  const valid = available.filter(project => project && !project.error && project.id);
+  if (!valid.length) return null;
+  const byId = id => (id ? valid.find(project => project.id === id) ?? null : null);
+  return byId(requestedId)
+    ?? byId(diskLastId)
+    ?? byId(localLastId)
+    ?? valid.find(project => !project.archived && project.source !== 'match' && (project.frameCount || 0) > 0)
+    ?? valid.find(project => !project.archived && project.source !== 'match')
+    ?? valid.find(project => !project.archived && (project.frameCount || 0) > 0)
+    ?? valid.find(project => !project.archived)
+    ?? valid[0];
+}
+
 /** Named projects are stored separately from the session's recovery drafts. */
 export class ProjectLibrary {
   constructor({ onStatus = () => {}, fetcher = globalThis.fetch?.bind(globalThis), indexedDB = globalThis.indexedDB } = {}) {
@@ -68,6 +82,7 @@ export class ProjectLibrary {
     this.revisions = new Map();
     this.pending = Promise.resolve();
     this._serverUnavailable = false;
+    this.diskLastProjectId = '';
   }
 
   _status(mode, record = {}, error = '') {
@@ -147,6 +162,7 @@ export class ProjectLibrary {
       throw new ProjectServerUnavailable('Project server unavailable');
     }
     this.diskLocation = listing.location;
+    this.diskLastProjectId = typeof listing.lastProjectId === 'string' ? listing.lastProjectId : '';
     return listing.projects;
   }
 
@@ -227,7 +243,12 @@ export class ProjectLibrary {
       }
       const projects = [...records.values()].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
       const mode = hasDisk ? 'disk' : 'browser';
-      return { projects, mode, location: hasDisk ? this.diskLocation : this.browserLocation };
+      return {
+        projects,
+        mode,
+        location: hasDisk ? this.diskLocation : this.browserLocation,
+        lastProjectId: hasDisk ? this.diskLastProjectId : '',
+      };
     } catch (error) {
       this._status('error', {}, error.message);
       throw error;
@@ -439,6 +460,23 @@ export class ProjectLibrary {
     } catch (error) {
       this._status('error', {}, error.message);
       throw error;
+    }
+  }
+
+  async setLastProjectId(id = '') {
+    const value = typeof id === 'string' ? id : '';
+    this.diskLastProjectId = value;
+    if (this._serverUnavailable || !this.fetcher) return;
+    try {
+      await this._request(`${API}/active`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: value }),
+      });
+    } catch (error) {
+      if (!(error instanceof ProjectServerUnavailable)) {
+        // Best-effort persistence: never break editor interactions if offline/transiently failing.
+      }
     }
   }
 

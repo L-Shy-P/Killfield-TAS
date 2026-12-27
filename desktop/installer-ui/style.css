@@ -250,6 +250,21 @@ button, input {
   background: var(--hover-bg);
 }
 
+.reinstall-link {
+  margin-top: 8px;
+}
+
+.reinstall-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+#view-config .center-stage.is-same-version .app-ver,
+#view-config .center-stage.is-newer-version .app-ver {
+  margin-bottom: 18px;
+}
+
 /* Bottom custom options disclosure */
 .bottom-bar {
   height: 36px;

@@ -447,7 +447,9 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 }
 
 .tas-table-wrap, .tas-table-header { position:relative; scrollbar-gutter:stable; min-width:0; }
-.tas-table-header { grid-row:1; overflow:hidden; }
+.tas-table-header { grid-row:1; overflow:hidden; background:var(--surface); border-bottom:1px solid rgba(23,24,22,.07); }
+.tas-table-header .tas-table thead tr:last-child th,
+.tas-table-header .tas-table thead th[rowspan="2"] { border-bottom-color:transparent; }
 .tas-table-wrap { grid-row:2; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; contain:layout style; }
 /* Clip fold transforms to the table, while the viewport can scroll the table itself. */
 .tas-table-wrap > .tas-table { overflow:clip; }
@@ -2261,6 +2263,10 @@ body.tas-mode .utility-group { padding-left: 0; border-left: 0; }
 .boot-detail { max-width: 340px; overflow-wrap: anywhere; font-size: 12px; }
 .boot-card button { margin-top: 6px; padding: 7px 16px; border-radius: 999px; }
 .boot-spinner {
+  flex: none;
+  flex-shrink: 0;
+  aspect-ratio: 1;
+  box-sizing: border-box;
   width: 22px;
   height: 22px;
   border: 2px solid rgba(49, 95, 98, .2);
@@ -2452,6 +2458,7 @@ body.tas-mode .utility-group { padding-left: 0; border-left: 0; }
   display:flex; align-items:center; gap:10px;
 }
 .stage-loader-head strong {
+  flex:1; min-width:0;
   font-size:14px; font-weight:680; color:var(--ink);
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
@@ -10841,4 +10848,200 @@ body.tas-mode .tas-table-wrap {
   color: var(--ink);
   font-weight: 620;
   margin-right: 6px;
+}
+
+/* Read-only recording banner & TAS project mode pill */
+.tas-readonly-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(180, 108, 22, 0.30);
+  background: rgba(217, 138, 38, 0.08);
+  color: #7c4507;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.tas-readonly-banner[hidden] {
+  display: none;
+}
+.tas-readonly-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(180, 108, 22, 0.16);
+  color: #824705;
+  font-size: 10.5px;
+  font-weight: 660;
+  letter-spacing: 0.01em;
+}
+.tas-readonly-text {
+  flex: 1;
+  min-width: 0;
+}
+.tas-convert-btn {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 108, 22, 0.42);
+  background: rgba(180, 108, 22, 0.14);
+  color: #6e3b04;
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .12s ease;
+}
+.tas-convert-btn:hover:where(:enabled) {
+  border-color: rgba(180, 108, 22, 0.60);
+  background: rgba(180, 108, 22, 0.24);
+  color: #542c02;
+}
+.tas-convert-btn:active:where(:enabled) {
+  transform: scale(0.97);
+}
+.tas-convert-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* Keep visual ordering strictly Left = Red, Right = Black even when seat 0 is Black. */
+.tas-config[data-roles-swapped="1"] > :first-child { order: 3; }
+.tas-config[data-roles-swapped="1"] > .versus { order: 2; }
+.tas-config[data-roles-swapped="1"] > :last-child { order: 1; }
+.tas-seat-select[data-roles-swapped="1"] > [data-seat-role="red"] { order: 1; }
+.tas-seat-select[data-roles-swapped="1"] > [data-seat-role="black"] { order: 2; }
+/* Merged seat-selector + fold controls inside timeline column headers (always Left = Red, Right = Black) */
+.tas-seat-head-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--tas-control-background);
+  overflow: hidden;
+  vertical-align: middle;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+}
+.tas-table .tas-seat-head-group > button {
+  width: auto;
+  min-height: 19px;
+  padding: 0 7px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .14s ease, color .14s ease;
+}
+.tas-table .tas-seat-head-group > .tas-seat-select-btn:hover:where(:enabled) {
+  background: rgba(23, 24, 22, .06);
+  color: var(--ink);
+}
+.tas-table .tas-seat-head-group > .tas-seat-fold-btn {
+  padding: 0 5px 0 4px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+}
+.tas-table .tas-seat-head-group > .tas-seat-fold-btn:hover:where(:enabled) {
+  background: rgba(23, 24, 22, .07);
+  color: var(--ink);
+}
+.tas-seat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ink);
+  opacity: .42;
+  transition: opacity .14s ease, transform .14s ease;
+}
+[data-seat-role="red"] .tas-seat-dot {
+  background: var(--red);
+  opacity: .55;
+}
+.tas-seat-active-tag {
+  display: none;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: .01em;
+  opacity: .92;
+}
+th[data-seat-heading][data-active-seat="1"]:not([data-collapsed="1"]) .tas-seat-active-tag {
+  display: inline;
+}
+th[data-seat-heading][data-active-seat="1"] {
+  box-shadow: inset 0 -2px 0 var(--ink);
+}
+th[data-seat-heading][data-active-seat="1"][data-seat-role="red"] {
+  box-shadow: inset 0 -2px 0 var(--red);
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-select-btn {
+  color: #fff;
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-select-btn:hover:where(:enabled) {
+  background: rgba(255, 255, 255, .10);
+  color: #fff;
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-fold-btn {
+  border-left-color: rgba(255, 255, 255, .22);
+  color: rgba(255, 255, 255, .85);
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-fold-btn:hover:where(:enabled) {
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+}
+th[data-seat-heading][data-active-seat="1"] .tas-seat-dot {
+  background: #fff;
+  opacity: 1;
+}
+th[data-seat-heading][data-active-seat="1"][data-seat-role="red"] .tas-seat-head-group {
+  border-color: var(--red);
+  background: var(--red);
+}
+/* Subtle column wash highlights whichever seat is currently being controlled */
+.tas-timeline-shell[data-active-seat="0"][data-active-role="red"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="0"], [data-actions-for="0"]),
+.tas-timeline-shell[data-active-seat="1"][data-active-role="red"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="1"], [data-actions-for="1"]) {
+  background: rgba(182, 34, 46, .035);
+}
+.tas-timeline-shell[data-active-seat="0"][data-active-role="black"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="0"], [data-actions-for="0"]),
+.tas-timeline-shell[data-active-seat="1"][data-active-role="black"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="1"], [data-actions-for="1"]) {
+  background: rgba(23, 24, 22, .032);
+}
+.tas-assist-sources[data-roles-swapped="1"] > :first-child { order: 2; }
+.tas-assist-sources[data-roles-swapped="1"] > :last-child { order: 1; }
+/* Chained RNG seed placeholder for continuous replays (Map 2+). */
+.tas-seed input[data-chained="1"] {
+  width: 18.5ch;
+  min-width: 15.5ch;
+  color: var(--muted);
+  font-weight: 500;
+}
+.tas-seed input[data-chained="1"]::placeholder {
+  color: var(--muted);
+  font-weight: 500;
+  opacity: 0.92;
+}
+body.tas-mode .tas-project-bar[data-mode="recording"] .tas-project-bar-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(180, 108, 22, 0.14);
+  color: #824705;
+}
+#tas-panel[data-readonly="1"] .tas-quick-advance[data-mode="end"] {
+  opacity: 0.62;
+  cursor: default;
 }

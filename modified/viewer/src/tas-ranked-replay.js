@@ -1,4 +1,4 @@
-import { EVENT_FIRE, LIMITS, NO_ACTION, packSession, unpackSession } from './ranked-replay-codec.js';
+import { EVENT_FIRE, HUMAN_SEAT, LIMITS, NO_ACTION, packSession, unpackSession } from './ranked-replay-codec.js';
 
 export const RANKED_REPLAY_STAMPS = Object.freeze({ engine: '7aea2a29bef93c63', policy: '96d48cdfcd9a86e6' });
 export const RANKED_REPLAY_MAX_FRAMES = LIMITS.maxFrames;
@@ -25,6 +25,7 @@ export function rankedReplaySettings(value) {
     delayFrames: value.delayFrames,
     openingDelaySeconds: value.openingDelaySeconds,
     name: value.name?.slice(0, LIMITS.maxNameLength) || 'Player',
+    ...(value.tasEdited === true ? { tasEdited: true } : {}),
   };
 }
 
@@ -151,6 +152,33 @@ export class RankedOpponent {
 
 export function rankedExportAllowed(config) {
   return !!config.ranked && !config.mapSeeds && config.controllers[0] === config.ranked.opponent && config.controllers[1] === 'manual';
+}
+
+/** True only when a project comes from an original ranked replay (e.g. Hybrid site JSON)
+ *  and has NOT been modified by any TAS edit (human/AI edits, frame insert/delete,
+ *  custom map, seed override, or mid-round controller switch). */
+export function isUnmodifiedRankedProject(project) {
+  if (project?.tas === true) return false;
+  const cfg = project?.config;
+  if (!cfg || !rankedExportAllowed(cfg)) return false;
+  if (cfg.ranked?.tasEdited === true) return false;
+  const maps = project?.maps ?? [];
+  if (!maps.length) return false;
+  const opponent = cfg.ranked.opponent;
+  const RANKED_EDIT = 1 << 6;
+  for (const m of maps) {
+    if (m?.customMap) return false;
+    if (Array.isArray(m?.generators) && m.generators.some(tr => Array.isArray(tr) && tr.length > 0)) return false;
+    for (const inp of m?.inputs ?? []) {
+      const m0 = inp?.[0] ?? 0;
+      const m1 = inp?.[1] ?? 0;
+      if ((m0 | m1) & RANKED_EDIT) return false;
+      if (m1 & OVERRIDE) return false;
+      if (opponent !== 'hybrid' && (m0 & OVERRIDE)) return false;
+      if (opponent === 'hybrid' && (m0 & OVERRIDE) && rankedAction(m0) === null) return false;
+    }
+  }
+  return true;
 }
 
 export function appendRankedFrame(frames, events, input, opponent, action) {

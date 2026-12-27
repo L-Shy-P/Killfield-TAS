@@ -54,20 +54,20 @@ import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-202
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
 import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261225a";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261225a";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261225a";
+import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261227a";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261227a";
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261216a";
-import { ProjectLibrary } from "./src/tas-project-library.js?v=tas-release-20261214c";
+import { ProjectLibrary, selectStartupTasProject } from "./src/tas-project-library.js?v=tas-release-20261227a";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261225a";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261227a";
 import { MapLibrary, canonicalMapHash, isMapOversizedForAi, hasMapHoles, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261225a";
 import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261225a";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261225a";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261227a";
 import { TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isReservedNumpadCode } from "./src/tas-keymap.js?v=tas-release-20261215a";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
-} from "./src/tas-ranked-replay.js?v=record-20261126";
+} from "./src/tas-ranked-replay.js?v=tas-release-20261227a";
 import { createTasVideoEncoder, preserveFrozenBullets, FrozenBulletTracker } from "./src/tas-video.js?v=tas-release-20261216c";
 import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261225a";
 import {
@@ -583,6 +583,10 @@ async function applyCustomMapToActiveTas(savedMap, { switchToTas = false } = {})
   if (tasSession.busy) {
     tasUI?.status?.(lang === "zh" ? "正在演算中，请稍后再应用地图" : "Busy compiling; try applying the map again shortly", true);
     return false;
+  }
+  if (tasSession.isTas === false) {
+    const converted = await tasUI?.confirmConvertToTas?.(lang === "zh" ? "应用自制地图" : "Apply custom map");
+    if (!converted) return false;
   }
   syncEngineRandomConstraints(mapLibrary.randomConfig, false);
   cancelTasAdvisoryWorker();
@@ -3981,7 +3985,9 @@ let historyReplayLoadSeq = 0;
 const HISTORY_REPLAY_SPEEDS = [0.5, 1, 2];
 
 function rememberTasProject(id) {
-  try { localStorage.setItem(tasProjectKey, id ?? ''); } catch { /* Local project listing is still available. */ }
+  const value = typeof id === 'string' ? id : '';
+  try { localStorage.setItem(tasProjectKey, value); } catch { /* Local project listing is still available. */ }
+  tasProjects?.setLastProjectId?.(value).catch?.(() => {});
 }
 
 function clearPendingUnloadDraft() {
@@ -4023,7 +4029,17 @@ function saveTasProject(title) {
   const generation = tasSaveGeneration;
   const pending = tasProjectWrite.catch(() => {}).then(async () => {
     const name = title?.trim() || current.title || (lang === 'zh' ? '未命名工程' : 'Untitled project');
-    const saved = await tasProjects.save({ id: current.id, title: name, project, actionCache });
+    const source = current.source === 'match' || current.source === 'tas'
+      ? current.source
+      : (tasSession.isTas ? 'tas' : 'match');
+    const matchMeta = current.matchMeta
+      ?? (!tasSession.isTas && project?.config?.ranked
+        ? { mode: 'play', imported: true, opponent: project.config.ranked.opponent }
+        : undefined);
+    const saved = await tasProjects.save({
+      id: current.id, title: name, project, actionCache, source,
+      ...(matchMeta ? { matchMeta } : {}),
+    });
     if (saved?.id && actionCache) {
       tasIntentCache?.saveActionCache?.(saved.id, actionCache).catch(() => {});
     }
@@ -4218,7 +4234,7 @@ async function loadTasProject(id, options = {}) {
       tasIntentCache?.saveActionCache?.(id, builtCache).catch(() => {});
     }
     // 若磁盘工程 JSON 尚缺 actionCache，也在加载完成后稳健回填一次（等待 busy 解除再写，不丢弃）。
-    if (!diskActionCache && builtCache?.maps?.length) {
+    if (!diskActionCache && builtCache?.maps?.some?.(m => m && m.frames > 0)) {
       const loadedProject = tasProject;
       const loadedGeneration = tasSaveGeneration;
       const tryBackfill = (attemptsLeft = 8) => {
@@ -4256,9 +4272,9 @@ async function initializeTasProject() {
 
     const requested = pendingTasProjectId;
     pendingTasProjectId = null;
-    let lastId = '';
-    try { lastId = localStorage.getItem(tasProjectKey) || ''; } catch { /* Use the latest project. */ }
-    const preferredId = requested || lastId;
+    let localLastId = '';
+    try { localLastId = localStorage.getItem(tasProjectKey) || ''; } catch { /* Use the latest project. */ }
+    const preferredId = requested || localLastId;
     const pendingUnload = !requested ? readPendingUnloadDraft() : null;
     if (pendingUnload) clearPendingUnloadDraft();
 
@@ -4269,15 +4285,17 @@ async function initializeTasProject() {
       try { listing = await tasProjects.list(); } catch { /* keep earlier listing */ }
     }
     const available = listing.projects.filter(project => !project.error);
-    let last = (requested && available.find(project => project.id === requested))
-      ?? available.find(project => project.id === lastId)
-      ?? available.find(project => !project.archived && project.source !== 'match')
-      ?? available.find(project => !project.archived)
-      ?? available[0]
-      ?? null;
+    const diskLastId = listing.mode === 'disk' ? (listing.lastProjectId || '') : '';
+    let last = selectStartupTasProject({
+      available,
+      requestedId: requested || '',
+      diskLastId,
+      localLastId,
+    });
     if (!last && preferredId && listing.mode !== 'disk') {
       last = { id: preferredId, title: '' };
     }
+    const lastId = requested || diskLastId || localLastId;
 
     // If the previous page unloaded with unsaved edits (e.g. browser IndexedDB write
     // aborted on refresh, or an unarchived/unsaved project had no library ID yet),
@@ -4381,7 +4399,7 @@ async function initializeTasProject() {
           },
         });
       }
-    } else if (!recoveredUnload) {
+    } else if (!recoveredUnload && !available.length) {
       const old = (await tasDrafts.list()).find(review => !review.error &&
         (!review.archive || review.reason?.startsWith('关闭页面前')));
       if (old) {
@@ -6246,7 +6264,10 @@ function setMode(next) {
     stopWatchEvalWorker();
   }
   const leavingTas = mode === "tas" && next !== "tas";
-  if (mode === "tas" && next !== "tas" && tasSession && !tasSession.busy) tasParked = tasAdapter.capture();
+  if (leavingTas) {
+    if (tasProject?.id) rememberTasProject(tasProject.id);
+    if (tasSession && !tasSession.busy) tasParked = tasAdapter.capture();
+  }
   mode = next;
   syncModeUrl(next);
   watchButton.classList.toggle("active", next === "watch");
@@ -6714,7 +6735,7 @@ function applyTasInput(engine, game, config, inputs, ranked, controllers = confi
       // instant-turn snap, exactly as the live tick applied them. Details only
       // ever describe seat 1, matching the original board's human seat.
       if (inputs?.[3] !== undefined && seat === 1) engine.kf_set_rotation_if_clear(game, seat, inputs[3]);
-      if (seat === 1 && inputs?.[2]) {
+      if (seat === 1 && (config.ranked || inputs?.[2])) {
         if (config.ranked) sound = applyRankedHuman(engine, game, inputs);
         else sound |= applyRankedHuman(engine, game, inputs, 1);
       } else {
@@ -6795,6 +6816,7 @@ function scheduleTasWarmCache() {
 
 let tasIntentScheduled = false;
 let tasIntentAfter = 0;
+let tasIntentUiAfter = 0;
 
 // ---- Off-thread advisory worker (T0.8r2 / T0.5 / R2.1 / imported observer bots) + IndexedDB cache ----
 const DEFAULT_OBSERVER_SEARCH = { settle: true, safety: true, shadow: false, safetyHorizon: 12, settleMs: 6 };
@@ -6866,7 +6888,7 @@ function scheduleAdvisoryUiRefresh(immediate = false) {
     }
     if (mode === "tas" && tasUI && !tasUI.busy) {
       tasAdvisoryRefreshAfter = t + (immediate ? 60 : 180);
-      tasUI.refreshAssist();
+      tasUI.refreshAssist(!paused);
     }
   }, delay);
 }
@@ -7080,6 +7102,7 @@ function scheduleTasAdvisory() {
     }
     return;
   }
+  if (!paused) return;
   const quietMs = tasAdvisoryExtraction ? 40 : 50;
   if (performance.now() < tasAdvisoryAfter || performance.now() - tasLastInteraction < quietMs) return;
   tasAdvisoryScheduled = true;
@@ -7286,6 +7309,7 @@ function tasCursorNeedsOnlyFastDirect(skipSources) {
 
 function wakeTasIntents() {
   tasIntentAfter = 0;
+  tasIntentUiAfter = 0;
   scheduleTasIntents();
   scheduleTasAdvisory();
 }
@@ -7344,10 +7368,23 @@ function scheduleTasIntents() {
     try {
       const showHistory = tasUI.assist.render && tasUI.assist.surfaces.timeline && tasUI.assist.scope !== 'new';
       const visible = showHistory ? tasUI.timelineView : null;
+      const hadCursor = !tasSession.hasIntentWork(true, { skipSources: activeSkip });
       if (tasSession.updateIntents({ budgetMs: Math.max(1, budgetMs), currentOnly: cursorOnly, visible, skipSources: activeSkip })) {
-        tasUI.refreshAssist();
+        const doneAt = performance.now();
+        const finishedScan = !tasSession.hasIntentWork(false, { skipSources: activeSkip });
+        if (!paused) {
+          if (!hadCursor || doneAt >= tasIntentUiAfter) {
+            tasUI.refreshAssist(true);
+            tasIntentUiAfter = doneAt + 80;
+          }
+        } else if (cursorOnly || !hadCursor || finishedScan || doneAt >= tasIntentUiAfter) {
+          tasUI.refreshAssist(false);
+          tasIntentUiAfter = doneAt + 120;
+        } else {
+          tasUI.refreshAssistStatus?.();
+        }
         // When a local (non-worker) full-map intent scan finishes, persist to IndexedDB cache too!
-        if (!tasSession.hasIntentWork(false, { skipSources: activeSkip })) {
+        if (finishedScan) {
           const mapIdx = tasSession.activeMapIndex;
           const mKey = tasSession.mapCacheKey(mapIdx);
           const mId = tasSession.maps[mapIdx]?.id;
@@ -7908,7 +7945,7 @@ function createVideoReplay(engine, module) {
 
 async function importRankedProject(module, record, { onProgress } = {}) {
   const { settings, frames, events } = await readRankedReplay(record);
-  const config = { seed: record.seed, controllers: [settings.opponent, "manual"], ranked: settings };
+  const config = { seed: record.seed, controllers: [settings.opponent, "manual"], roles: ["black", "red"], ranked: settings };
   const engine = (await WebAssembly.instantiate(module, {})).exports;
   const adapter = createVideoReplay(engine, module);
   const maps = [];
@@ -7996,7 +8033,7 @@ function canInterpolateVideo(left, right, flags) {
     !sameStillVideoFrame(left, right);
 }
 
-function drawVideoScoreboard(ctx, names, colors, world, width, height, redSeat = 0) {
+function drawVideoScoreboard(ctx, names, colors, world, width, height, redSeat = 0, showTasBadge = true) {
   const unit = height / 66;
   const center = height / 2;
   const half = width / 2;
@@ -8030,20 +8067,22 @@ function drawVideoScoreboard(ctx, names, colors, world, width, height, redSeat =
   ctx.textAlign = "left";
   ctx.fillStyle = colors[rightSeat].base;
   ctx.fillText(names[rightSeat], half + 111 * unit, center, width / 4);
-  // Top right: Crisp TAS watermark badge
-  const badgeText = "TAS";
-  ctx.font = `750 ${14 * unit}px system-ui, sans-serif`;
-  const bw = Math.max(46 * unit, ctx.measureText(badgeText).width + 20 * unit);
-  const bh = 26 * unit;
-  const bx = width - 22 * unit - bw;
-  const by = center - bh / 2;
-  ctx.fillStyle = "#171816";
-  ctx.beginPath();
-  ctx.roundRect(bx, by, bw, bh, 6 * unit);
-  ctx.fill();
-  ctx.fillStyle = "#F9F8F5";
-  ctx.textAlign = "center";
-  ctx.fillText(badgeText, bx + bw / 2, center + 0.5 * unit);
+  // Top right: Crisp TAS watermark badge (hidden for unmodified original ranked replays)
+  if (showTasBadge) {
+    const badgeText = "TAS";
+    ctx.font = `750 ${14 * unit}px system-ui, sans-serif`;
+    const bw = Math.max(46 * unit, ctx.measureText(badgeText).width + 20 * unit);
+    const bh = 26 * unit;
+    const bx = width - 22 * unit - bw;
+    const by = center - bh / 2;
+    ctx.fillStyle = "#171816";
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 6 * unit);
+    ctx.fill();
+    ctx.fillStyle = "#F9F8F5";
+    ctx.textAlign = "center";
+    ctx.fillText(badgeText, bx + bw / 2, center + 0.5 * unit);
+  }
 }
 
 async function exportTasVideo(module, {
@@ -8103,6 +8142,7 @@ async function exportTasVideo(module, {
     });
     // Keep the recorded red/black pairing in the exported film and scoreboard.
     const colors = [0, 1].map((seat) => ROLE_COLORS[replay.roles[seat]]);
+    const showTasBadge = project?.tas === true;
     const scoreboardHeight = Math.round(height * (66 / 1080));
     const scoreboardCanvas = renderCanvas(width, scoreboardHeight);
     const scoreboardCtx = scoreboardCanvas.getContext("2d");
@@ -8141,20 +8181,20 @@ async function exportTasVideo(module, {
         draw(left.world, colors, null, 1, null, output, video);
         painted = left.world;
       }
-      const redSeat = project.roles?.[0] === "red" ? 0 : 1;
-      const sbKey = `${left.world[9] | 0}:${left.world[10] | 0}:${left.world[11] | 0}:${left.controllers[0]}:${left.controllers[1]}:${redSeat}:${lang}`;
+      const redSeat = replay.roles[0] === "red" ? 0 : 1;
+      const sbKey = `${left.world[9] | 0}:${left.world[10] | 0}:${left.world[11] | 0}:${left.controllers[0]}:${left.controllers[1]}:${redSeat}:${showTasBadge ? 1 : 0}:${lang}`;
       if (scoreboardCtx) {
         if (sbKey !== scoreboardCacheKey) {
           scoreboardCacheKey = sbKey;
           const names = left.controllers.map(controller => controller === "manual"
             ? (lang === "zh" ? "玩家" : "Player") : CONTROLLER_NAMES[controller]);
-          drawVideoScoreboard(scoreboardCtx, names, colors, left.world, width, scoreboardHeight, redSeat);
+          drawVideoScoreboard(scoreboardCtx, names, colors, left.world, width, scoreboardHeight, redSeat, showTasBadge);
         }
         output.ctx.drawImage(scoreboardCanvas, 0, 0);
       } else {
         const names = left.controllers.map(controller => controller === "manual"
           ? (lang === "zh" ? "玩家" : "Player") : CONTROLLER_NAMES[controller]);
-        drawVideoScoreboard(output.ctx, names, colors, left.world, width, scoreboardHeight, redSeat);
+        drawVideoScoreboard(output.ctx, names, colors, left.world, width, scoreboardHeight, redSeat, showTasBadge);
       }
       paintedControllers = left.controllers;
       return false;
@@ -9007,7 +9047,8 @@ async function boot() {
       if (tasProject?.id && actionCache?.maps?.length) {
         tasIntentCache?.saveActionCache?.(tasProject.id, actionCache).catch(() => {});
       }
-      if (tasUI?.unsaved || tasSaveGeneration !== tasSavedGeneration || (!tasProject?.id && tasSession.totalFrames > 0)) {
+      if (!(tasSession.isTas === false && tasProject?.id) &&
+          (tasUI?.unsaved || tasSaveGeneration !== tasSavedGeneration || (!tasProject?.id && tasSession.totalFrames > 0))) {
         const project = tasSession.exportProject();
         const current = currentTasProject();
         const savedUnload = tasDrafts.saveBeforeUnload(project, undefined, {
@@ -9250,6 +9291,17 @@ async function boot() {
     },
     draftStatus: () => tasDrafts.lastStatus,
     changed: scheduleTasSave,
+    onConvertToTas() {
+      if (tasProject?.source === 'match') {
+        const baseTitle = (tasProject.title || '').trim();
+        tasProject = { title: baseTitle ? `${baseTitle} · TAS` : '', source: 'tas' };
+        rememberTasProject('');
+      } else {
+        tasProject = { ...tasProject, source: 'tas' };
+      }
+      tasUI.unsaved = true;
+      scheduleTasSave();
+    },
     revealProject: (id) => tasProjects.reveal(id),
     copyProjectFile: (payload) => tasProjects.copyFile(payload),
     pasteProjectFile: () => tasProjects.pasteFile(),

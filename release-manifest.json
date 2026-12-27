@@ -1,29 +1,25 @@
 {
   "format": "killfield-tas-release-manifest",
   "schema": 1,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "minShellVersion": "0.2.0",
-  "releasedAt": "2026-12-25T11:41:57Z",
+  "releasedAt": "2026-12-27T10:07:21Z",
   "changelog": [
     {
       "type": "feat",
-      "text": "自制地图支持随 TAS 工程保存、分享与视频渲染，新增前向/后向兼容性诊断与最大保留抢救机制"
-    },
-    {
-      "type": "feat",
-      "text": "地图页新增应用到对战，观战支持地图/固定种子选择与平局统计，对战新增重试本图 (Shift+R)"
+      "text": "区分只读录像与 TAS 工程（tas: true 显式标识），源站排位录像与内置对局录制导入后默认只读并可渲染无 TAS 标识视频，编辑或点击「转为 TAS 工程」后自动转为可编辑 TAS"
     },
     {
       "type": "ux",
-      "text": "统一暗夜微光与浅色对比度，完善反馈草稿保护与外部浏览器跳转，导出接入自定义目录"
+      "text": "合并红黑操作方切换至时间轴列头，全局统一左红右黑布局，修复深色模式下拉按钮悬浮多余背景与加载圈形变，完善主种子延续提示"
     },
     {
       "type": "perf",
-      "text": "消除隐藏/暂停画布空转、后台 Worker 改 MessageChannel 让步、新增 Hybrid 地图 CNN 缓存与 R2.1 池化上限"
+      "text": "优化 TAS 播放与滚轮切帧性能（单图意图扫描、轻量状态同步、同向连滚防打断），显著降低长工程播放与时间轴滚动延迟"
     },
     {
       "type": "fix",
-      "text": "修复反馈页报错、Prism 2 无参观测、地图外墙喷漆丢失与兼容性误报 length 字段"
+      "text": "修复源站排位录像（如 Hybrid 15-8）多图种子、角色归属与第 1 帧同步偏差；修复桌面端重启丢失上次工程（固定本地端口 + 磁盘持久化上次工程）；安装向导支持同版本识别与一键启动"
     }
   ],
   "fileBaseUrls": {
@@ -159,7 +155,7 @@
     },
     "index.html": {
       "size": 28806,
-      "sha256": "73157d44b99ffbe79369603db3887b097239a3a95933779bbec423b4fac1cc7a"
+      "sha256": "8d63ceaf9aa4c7b8b1820b32d976d54fa436fb81275dd1c1b16fbc2b6575de96"
     },
     "kf_engine.wasm": {
       "size": 284868,
@@ -254,8 +250,8 @@
       "sha256": "c4b933a5c19104de64bfd8c6d60e4ace10cb535d3821fc598fac543c28e8aeb3"
     },
     "src/tas-compat.js": {
-      "size": 38415,
-      "sha256": "7dd2e421e669a875132aabb7825e6ea3b528833e124cb1bf7dc79b3fad8688b2"
+      "size": 39074,
+      "sha256": "c24b79cd0c3875c4017ce97d8166056855873e2c690d466d16b80765b4ea2241"
     },
     "src/tas-drafts.js": {
       "size": 13293,
@@ -270,36 +266,36 @@
       "sha256": "4559b3789ab5d9980270266ddbfa5ea8f412d19b4a3adf396d039f5d2f03c3cb"
     },
     "src/tas-match-recorder.js": {
-      "size": 8794,
-      "sha256": "00834fc861a20aa175b3dbc39b9fa9d8386949d796413635c37ce6b202d078a6"
+      "size": 8800,
+      "sha256": "6caf7d0c5128ddf2aba832a1b21b39778ff6cde45168522c2abf65becdf6e9f7"
     },
     "src/tas-project-library.js": {
-      "size": 21107,
-      "sha256": "74ceb9b0e6d91febc347ded8938355637766a738142e29b2043bb235e433b9f1"
+      "size": 22645,
+      "sha256": "8d6c1ff71bb806ddd6d48aae5950ddf101ed86f75857752cfff2e3a73e6b0378"
     },
     "src/tas-project.js": {
-      "size": 139321,
-      "sha256": "cfa1758d12bd3f513bc3d9a98ba89e3d458e0e6e89898c678409230dabb9a10f"
+      "size": 140965,
+      "sha256": "61aa2dbcc05cb5712e5bf6d130723c77dc66e77cff37ae61c5310b4e8d49b82f"
     },
     "src/tas-ranked-replay.js": {
-      "size": 8233,
-      "sha256": "3d16417f6a3c3c117f2d13bf70527cb54a3490859a8dd11785e5fc10f01a9a2a"
+      "size": 9481,
+      "sha256": "f501ce50b047aeba39fa89720313486199bc63a1e35b8b29bc5a78e7e5495870"
     },
     "src/tas-scoring.js": {
       "size": 19465,
       "sha256": "cbb8e4fee7d808707891c455559d0e4eb417e6929577d783bbc9115f792ec784"
     },
     "src/tas-ui.js": {
-      "size": 569722,
-      "sha256": "72e4ec50e23f9eb4dacd1b440b9383d7a668b01c2e61ad82ea63f96372d38a54"
+      "size": 592149,
+      "sha256": "c82f7cc36a8d0dd3546b1c8850fb6cee2ee59eb4622dc71ea2597c55a7e585bf"
     },
     "src/tas-video.js": {
       "size": 21639,
       "sha256": "2b3fd25bb633f3d8252b7c55f47f472a65ab42031d2985a7f21d94cabe6b52e9"
     },
     "src/tas.js": {
-      "size": 28340,
-      "sha256": "a0891e2b38cc445cb8962c86f4417108c0ba42acee0e898c281211d713e83296"
+      "size": 28346,
+      "sha256": "6bc801e0396255d4c8dd7587dbdb985c896c51a12f5664947a6b2aaf21a41f44"
     },
     "src/theme-palette.js": {
       "size": 20866,
@@ -342,16 +338,16 @@
       "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
     },
     "style.css": {
-      "size": 348229,
-      "sha256": "69e7a8a07e27e27c403576ffae484eeb921f2d835c284cc873148258f44084ab"
+      "size": 354813,
+      "sha256": "ec227918b77520a842b7956efefa882ee951cddfcd3ac441815ca719325fa156"
     },
     "theme.css": {
-      "size": 75872,
-      "sha256": "9cff7e124f6372f492a8802b5e1b2790b98d121118d3945c8eb8edb83507491f"
+      "size": 82192,
+      "sha256": "ae5e92813a744516645b8f3894b0fdb5dc8f6b753608ff0a0c8128b8dc5fdc32"
     },
     "viewer.js": {
-      "size": 426662,
-      "sha256": "86aec2fe4a8de8f3092e501b6c84febb135518924244131d38964a12848c51fc"
+      "size": 428821,
+      "sha256": "23e7909a3cb5fd6a624d149446a05615b680e54adcf02a3476062212fff7b6fc"
     }
   }
 }

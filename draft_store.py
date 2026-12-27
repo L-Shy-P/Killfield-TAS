@@ -195,8 +195,34 @@ class ProjectStore:
 
     def __init__(self, directory: Path):
         self.directory = directory.resolve()
+        self.state_path = self.directory.parent / "tas-active-project.json"
         self.lock = threading.Lock()
         self.index: dict[str, Path] | None = None
+
+    def _read_last_project_id_locked(self) -> str:
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        project_id = raw.get("projectId") if isinstance(raw, dict) else None
+        return project_id if isinstance(project_id, str) and ID.fullmatch(project_id) else ""
+
+    def _write_last_project_id_locked(self, identifier: str) -> dict:
+        if identifier != "" and (not isinstance(identifier, str) or not ID.fullmatch(identifier)):
+            raise ValueError("Invalid project ID")
+        record = {"projectId": identifier, "updatedAt": datetime.now(timezone.utc).isoformat()}
+        _write_record(self.state_path, record, "Active project state")
+        return {"lastProjectId": identifier}
+
+    def get_last_project_id(self) -> str:
+        with self.lock:
+            return self._read_last_project_id_locked()
+
+    def set_last_project_id(self, identifier: str) -> dict:
+        if identifier != "" and (not isinstance(identifier, str) or not ID.fullmatch(identifier)):
+            raise ValueError("Invalid project ID")
+        with self.lock:
+            return self._write_last_project_id_locked(identifier)
 
     def _identifier(self, identifier: str) -> str:
         if not isinstance(identifier, str) or not ID.fullmatch(identifier):
@@ -400,6 +426,8 @@ class ProjectStore:
             target.unlink()
             if self.index is not None:
                 self.index.pop(identifier, None)
+            if self._read_last_project_id_locked() == identifier:
+                self._write_last_project_id_locked("")
             parent = target.parent
             if parent != self.directory and DATE_FOLDER.fullmatch(parent.name):
                 try:
@@ -1619,7 +1647,12 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                     return
                 try:
                     if path == PROJECTS_API:
-                        self._json(200, {"projects": projects.list(), "location": str(projects.directory), "mode": "disk"})
+                        self._json(200, {
+                            "projects": projects.list(),
+                            "location": str(projects.directory),
+                            "mode": "disk",
+                            "lastProjectId": projects.get_last_project_id(),
+                        })
                     else:
                         self._json(200, projects.read(path.removeprefix(f"{PROJECTS_API}/")))
                 except FileNotFoundError:
@@ -1760,6 +1793,25 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                 except FileNotFoundError:
                     self._json(404, {"error": "Project not found"})
                 except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
+            if path == f"{PROJECTS_API}/active":
+                if not self._allow_local():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 1024 or self.headers.get_content_type() != "application/json":
+                        raise ValueError("Expected small JSON payload")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("Expected an object")
+                    raw_id = payload.get("id", "")
+                    if not isinstance(raw_id, str):
+                        raise ValueError("Invalid project ID")
+                    self._json(200, projects.set_last_project_id(raw_id))
+                except (UnicodeError, ValueError) as error:
                     self._json(400, {"error": str(error)})
                 except OSError as error:
                     self._json(500, {"error": str(error)})

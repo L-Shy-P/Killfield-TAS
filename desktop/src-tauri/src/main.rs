@@ -290,7 +290,7 @@ fn spawn_backend(app_dir: &Path, data_dir: &Path, installed: bool) -> Result<(Ba
         .arg(app_dir.join("launch.py"))
         .arg("--no-browser")
         .arg("--port")
-        .arg("0")
+        .arg("18623")
         .arg("--desktop")
         .arg("--app-dir")
         .arg(app_dir)

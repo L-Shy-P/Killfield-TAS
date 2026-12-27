@@ -2,11 +2,11 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261225a';
-import { mergeReplayDetails } from './tas-ranked-replay.js?v=record-20261126';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261227a';
+import { mergeReplayDetails } from './tas-ranked-replay.js?v=tas-release-20261227a';
 import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
 import { canonicalMapHash } from './map-library.js?v=tas-release-20261225a';
-import { attachCompatEnvelope, sanitizeEmbeddedCustomMap, analyzeAndSalvageProject, COMPAT_CAUSES } from './tas-compat.js?v=tas-release-20261225a';
+import { attachCompatEnvelope, sanitizeEmbeddedCustomMap, analyzeAndSalvageProject, COMPAT_CAUSES } from './tas-compat.js?v=tas-release-20261227a';
 
 const _customMapHashCache = new WeakMap();
 function customMapHash(cm) {
@@ -241,6 +241,7 @@ export class TasProject {
     this._transaction = null;
     this.busy = false;
     this.disposed = false;
+    this.isTas = options.isTas !== false;
     // Resource limits, not game rules. Exceeding either is visible and atomic.
     this.maxPaddingFrames = options.maxPaddingFrames ?? 3000;
     this.historyBudget = options.historyBudgetBytes ?? 32 * 1024 * 1024;
@@ -273,7 +274,7 @@ export class TasProject {
   /** Display role (red / black) each seat wears. Presentation metadata only —
    *  the engine's spawn cells and random draws stay keyed by seat index, so a
    *  recorded match can never be replayed with its seats swapped. */
-  get roles() { return this.config.roles ?? DEFAULT_SEAT_ROLES; }
+  get roles() { return this.config.roles ?? (this.config.ranked ? ['black', 'red'] : DEFAULT_SEAT_ROLES); }
   /** True when seat `seat` wears the red role. */
   isRedSeat(seat) { return this.roles[seat === 1 ? 1 : 0] === 'red'; }
   /** The seat wearing `role` ('red' | 'black'). */
@@ -299,6 +300,13 @@ export class TasProject {
 
   get hasGeneratorChanges() { return this.maps.some(item => !!item.generators); }
 
+  convertToTas() {
+    this._ready();
+    if (this.isTas) return false;
+    this.isTas = true;
+    return true;
+  }
+
   controllersAt(frame = this.frame, index = this.activeMapIndex) {
     const tracks = this.maps[index].generators;
     if (!tracks) return this.config.controllers;
@@ -321,6 +329,7 @@ export class TasProject {
     const previous = this.controllersAt();
     if (same(previous, controllers)) return;
     return this._syncEdit('switch input generator', () => {
+      this.isTas = true;
       const index = this.activeMapIndex, frame = this.frame, item = this.maps[index];
       this._invalidate(index, frame);
       const tracks = controllers.map((controller, seat) => {
@@ -1039,8 +1048,10 @@ export class TasProject {
       if (!anyLocal) return false;
     }
     const scan = this.intentScan;
+    const activeItem = this.maps[this.activeMapIndex];
+    const available = `${activeItem?.id ?? ''}/${activeItem?.actions?.length ?? 0}`;
     return scan?.map !== this.activeMapIndex || scan.cursor !== this.frame ||
-      scan.ranges.length > 0 || scan.available !== `${this._core.length}/${this._starts.length}`;
+      scan.ranges.length > 0 || scan.available !== available;
   }
 
   updateIntents({ budgetMs = 3, currentOnly = false, fastOnly = false, visible = null, skipSources = null } = {}) {
@@ -1324,14 +1335,13 @@ export class TasProject {
         }
       }
       if (currentOnly || performance.now() >= deadline) return worked;
-      // Visit the visible map's forward tape first, then remaining maps and history.
-      const available = `${core.length}/${this._starts.length}`;
+      // Visit only the visible map's forward tape and history so multi-map
+      // projects never trigger 10,000+ frame main-thread background storms.
+      const activeItem = this.maps[currentMap];
+      const available = `${activeItem?.id ?? ''}/${activeItem?.actions?.length ?? 0}`;
       if (this.intentScan?.map !== currentMap || this.intentScan.cursor !== cursor ||
           (this.intentScan.ranges.length === 0 && this.intentScan.available !== available)) {
-        const ranges = [[currentMap, cursor + 1, Infinity]];
-        for (let i = currentMap + 1; i < this._starts.length; i++) ranges.push([i, 0, Infinity]);
-        ranges.push([currentMap, 0, cursor]);
-        for (let i = currentMap - 1; i >= 0; i--) ranges.push([i, 0, Infinity]);
+        const ranges = [[currentMap, cursor + 1, Infinity], [currentMap, 0, cursor]];
         this.intentScan = { map: currentMap, cursor, available, ranges };
       }
       // Scrolling through history does not move the cursor. Fill the displayed
@@ -1417,6 +1427,7 @@ export class TasProject {
       maps: this.maps.map(m => ({ ...m, inputs: m.inputs.map(v => [...v]),
         ...(m.generators && { generators: m.generators.map(tr => tr.map(e => [e[0], e[1]])) }),
         ...(m.customMap && { customMap: internal ? m.customMap : copy(m.customMap) }) })),
+      ...(this.isTas ? { tas: true } : {}),
     };
     // Save slots are immutable snapshots once saved, so internal undo snapshots can share
     // slot project object references (O(K) instead of O(K*F) JSON deep-clone per keystroke!).
@@ -1510,6 +1521,7 @@ export class TasProject {
       config: subsetConfig,
       activeMapIndex: 0,
       maps: subsetMaps,
+      ...(this.isTas ? { tas: true } : {}),
     };
     data.version = projectVersion(data);
     return attachCompatEnvelope(data);
@@ -1590,6 +1602,7 @@ export class TasProject {
   _contentEqual(a, b, { includeCursor = false } = {}) {
     if (a === b) return true;
     if (!a || !b) return false;
+    if (Boolean(a.tas) !== Boolean(b.tas)) return false;
     if (includeCursor && a.activeMapIndex !== b.activeMapIndex) return false;
     if (a.maps.length !== b.maps.length) return false;
     const aSlots = a.slots ?? [], bSlots = b.slots ?? [];
@@ -1617,7 +1630,7 @@ export class TasProject {
   _content(data) {
     // Navigation is not an edit. Keep its position in the saved pre-edit state,
     // but do not create undo records merely because a user browsed a frame.
-    return JSON.stringify({ config: data.config,
+    return JSON.stringify({ config: data.config, tas: Boolean(data.tas),
       maps: data.maps.map(({ id, inputs, generators, customMap }) => ({
         id, inputs, generators, ...(customMap ? { customMap: customMapHash(customMap) } : {}),
       })), slots: data.slots });
@@ -1682,6 +1695,7 @@ export class TasProject {
     const item = this.maps[index];
     if (!Number.isInteger(frame) || frame < 0 || frame >= item.inputs.length) return 0;
     return this._syncEdit('truncate frames', () => {
+      this.isTas = true;
       const oldLen = item.inputs.length;
       const removed = item.inputs.slice(frame).map(v => v.slice());
       const prevGhost = this._ghosts?.get(item.id);
@@ -1721,6 +1735,7 @@ export class TasProject {
       } else {
         this._ghosts.delete(item.id);
       }
+      if (this.config.ranked) this.config.ranked.tasEdited = true;
       return oldLen - frame;
     });
   }
@@ -1736,6 +1751,7 @@ export class TasProject {
     const added = end - item.inputs.length;
     if (this.totalFrames + added > TAS_MAX_FRAMES) throw new Error('TAS frame limit reached');
     return this._syncEdit('restore ghost frames', () => {
+      this.isTas = true;
       const from = item.inputs.length;
       for (let f = from; f < end; f++) {
         const g = this.ghostInputAt(f, index);
@@ -1753,6 +1769,7 @@ export class TasProject {
       if (item.inputs.length >= ghost.start + ghost.inputs.length) {
         this._ghosts?.delete(item.id);
       }
+      if (this.config.ranked) this.config.ranked.tasEdited = true;
       return added;
     });
   }
@@ -1762,6 +1779,7 @@ export class TasProject {
     const item = this.maps?.[this.activeMapIndex];
     if (!item || !this._ghosts?.has(item.id)) return false;
     return this._syncEdit('clear ghost frames', () => {
+      this.isTas = true;
       this._transaction.ghostsChanged = true;
       this._ghosts.delete(item.id);
       return true;
@@ -1808,7 +1826,7 @@ export class TasProject {
     const own = !this._transaction;
     if (own) this.beginTransaction(label);
     const restore = own ? {
-      snapshot: this.adapter.capture(), data: this._transaction.before,
+      snapshot: this.adapter.capture(), data: this._transaction.before, isTas: this.isTas,
       inputs: this._core.inputs.map(v => [...v]), frame: this._core.frame, starts: [...this._starts],
       markers: this.maps.map(m => copy(m.markers)),
       actions: this.maps.map(m => m.actions.slice()),
@@ -1830,6 +1848,7 @@ export class TasProject {
         });
         this._restoreGhosts(restore.ghosts);
         this.activeMapIndex = restore.data.activeMapIndex;
+        this.isTas = restore.isTas;
         this._starts = restore.starts;
         this._slots = new Map(restore.data.slots.map(s => [s.name, s.project]));
         this.adapter.restore(restore.snapshot);
@@ -2071,6 +2090,7 @@ export class TasProject {
   step(masks, { silent = false } = {}) {
     const input = pair(masks ?? this.currentInput());
     return this._syncEdit('record frame', () => {
+      this.isTas = true;
       const index = this.activeMapIndex;
       const current = this.maps[index];
       const local = this.frame;
@@ -2196,6 +2216,7 @@ export class TasProject {
     this._ready();
     if (!this.canAutoCompleteSettlement()) return 0;
     return this._syncEdit('auto settlement', () => {
+      this.isTas = true;
       const index = this.activeMapIndex;
       const current = this.maps[index];
       let added = 0;
@@ -2238,6 +2259,7 @@ export class TasProject {
     if (!this.roundEnded || this.activeMapIndex !== this.maps.length - 1)
       throw new Error('请先定位到最后一张地图的已结算结尾。');
     return this._syncEdit('advance after round end', () => {
+      this.isTas = true;
       const index = this.activeMapIndex;
       while (this.activeMapIndex === index) {
         if (this.frame - this.length >= this.maxPaddingFrames) throw new Error('中性过场超过上限，未能进入下一张地图。');
@@ -2260,6 +2282,8 @@ export class TasProject {
     if (ghost && item.inputs.length >= ghost.start + ghost.inputs.length) {
       this._ghosts.delete(item.id);
     }
+    this.isTas = true;
+    if (this.config.ranked) this.config.ranked.tasEdited = true;
   }
 
   edit(index, masks) {
@@ -2282,6 +2306,7 @@ export class TasProject {
     const added = Math.max(1, frame - item.inputs.length + 1);
     if (this.totalFrames + added > TAS_MAX_FRAMES) throw new Error('TAS frame limit reached');
     return this._syncEdit('insert blank frame', () => {
+      this.isTas = true;
       this._invalidate(index, frame, { keepBoundaryIntent: true });
       while (item.inputs.length < frame) item.inputs.push([0, 0]);
       item.inputs.splice(frame, 0, input);
@@ -2291,6 +2316,7 @@ export class TasProject {
         );
       }
       this._ghosts?.delete(item.id);
+      if (this.config.ranked) this.config.ranked.tasEdited = true;
       return true;
     });
   }
@@ -2302,6 +2328,7 @@ export class TasProject {
     const item = this.maps[index];
     if (!Number.isInteger(frame) || frame < 0 || frame >= item.inputs.length) return false;
     return this._syncEdit('delete single frame', () => {
+      this.isTas = true;
       this._invalidate(index, frame, { keepBoundaryIntent: true });
       item.inputs.splice(frame, 1);
       if (item.generators) {
@@ -2321,6 +2348,7 @@ export class TasProject {
         else delete item.generators;
       }
       this._ghosts?.delete(item.id);
+      if (this.config.ranked) this.config.ranked.tasEdited = true;
       return true;
     });
   }
@@ -2510,7 +2538,11 @@ export class TasProject {
       this._validate({ ...slot.project, slots: [] });
       slots.set(slot.name, { ...copy(slot.project), slots: [] });
     }
-    return { ...data, config: copy(data.config), maps, slots: [...slots].map(([name, project]) => ({ name, project })) };
+    if (data.tas !== undefined && typeof data.tas !== 'boolean') throw new Error('Invalid TAS flag');
+    const out = { ...data, config: copy(data.config), maps, slots: [...slots].map(([name, project]) => ({ name, project })) };
+    if (data.tas === true) out.tas = true;
+    else delete out.tas;
+    return out;
   }
 
   async _compileTo(index, target, { onProgress, signal, estimatedTarget } = {}) {
@@ -2619,7 +2651,7 @@ export class TasProject {
 
   async _stage(fn) {
     const old = {
-      core: this._core, maps: this.maps, active: this.activeMapIndex,
+      core: this._core, maps: this.maps, active: this.activeMapIndex, isTas: this.isTas,
       starts: this._starts, slots: this._slots, slotCaches: new Map(this._slotCaches),
       clamp: this.cursorClamped,
     };
@@ -2648,6 +2680,7 @@ export class TasProject {
       this._core = old.core;
       this.maps = old.maps;
       this.activeMapIndex = old.active;
+      this.isTas = old.isTas;
       this._starts = old.starts;
       this._slots = old.slots;
       this._slotCaches = old.slotCaches;
@@ -2663,6 +2696,7 @@ export class TasProject {
     const prefix = options?.forceRebuild ? null : this._computeCommonPrefix(normalized);
     await this._stage(async (stage) => {
       this.cursorClamped = null;
+      this.isTas = normalized.tas === true;
       const index = normalized.activeMapIndex;
       const target = normalized.maps[index].frame;
       const cursors = normalized.maps.map(m => m.frame);
@@ -2770,6 +2804,7 @@ export class TasProject {
       if (MAP_VERSIONS.includes(data?.version)) return this._applyData(data, options);
       const legacy = this._core._validateProject(data);
       await this._stage(async () => {
+        this.isTas = data?.tas === true;
         this._core = new TasSession(this.adapter, legacy.config, this.identity, this.options);
         this.maps = [map(0)]; this.activeMapIndex = 0; this._starts = [0]; this._slots = new Map();
         let batchStart = performance.now();
@@ -2826,6 +2861,7 @@ export class TasProject {
         data.maps[i].endFrame = null;
       }
       data.activeMapIndex = index;
+      data.tas = true;
       data.version = projectVersion(data);
       await this._applyData(data, { ...options, forceRebuild: index === 0 });
     });
@@ -2835,6 +2871,7 @@ export class TasProject {
     return this._asyncEdit('change project seed/controllers', async () => {
       const actionCache = options?.actionCache ?? this.exportActionCache();
       const data = this._data(); data.config = copy(config);
+      data.tas = true;
       data.version = projectVersion(data);
       const seekToStart = !!options?.seekToStart;
       data.maps.forEach((m, i) => {
@@ -2868,6 +2905,7 @@ export class TasProject {
         if (seekToStart && i === data.activeMapIndex) m.frame = 0;
         m.paddingFrames = seekToStart && i === data.activeMapIndex ? 0 : Math.max(0, m.frame - m.inputs.length);
       });
+      data.tas = true;
       data.version = projectVersion(data);
       await this._applyData(data, { ...options, actionCache, forceRebuild: true });
     });
@@ -2888,6 +2926,7 @@ export class TasProject {
     return this._asyncEdit(label, async () => {
       const actionCache = options?.actionCache ?? this.exportActionCache();
       const data = this._data();
+      if (data.config?.ranked) data.config.ranked.tasEdited = true;
       const hadMapSeeds = Array.isArray(data.config.mapSeeds);
       const resolvedSeeds = hadMapSeeds ? data.maps.map((_, i) => mapSeed(data.config, i)) : null;
       const startControllers = data.maps.map((_, i) => this.controllersAt(0, i));
@@ -2946,6 +2985,7 @@ export class TasProject {
           item.paddingFrames = Math.max(0, item.frame - item.inputs.length);
         }
       }
+      data.tas = true;
       data.version = projectVersion(data);
       await this._applyData(data, { ...options, actionCache });
       if (this._ghosts) {
@@ -2959,6 +2999,8 @@ export class TasProject {
     return this._asyncEdit('new project', async () => {
       const data = this._data();
       data.config = copy(config); data.maps = [map(0)]; data.activeMapIndex = 0;
+      if (options?.isTas !== false) data.tas = true;
+      else delete data.tas;
       if (options?.clearSlots) { data.slots = []; this._slotCaches.clear(); }
       data.version = projectVersion(data);
       await this._applyData(data, options);
@@ -2978,6 +3020,7 @@ export class TasProject {
     if (!this._slots.has(name) && this._slots.size >= 8) throw new Error('At most eight save slots');
     const cache = this.exportActionCache();
     return this._syncEdit('save slot', () => {
+      this.isTas = true;
       this._slots.set(name, { ...this._data(false), slots: [] });
       if (cache) this._slotCaches.set(name, cache);
       else this._slotCaches.delete(name);

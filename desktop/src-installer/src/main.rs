@@ -17,7 +17,7 @@ use std::os::windows::ffi::OsStrExt;
 
 const FOOTER_MAGIC: &[u8; 8] = b"KFSETUP1";
 const FOOTER_LEN: u64 = 40;
-const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const APP_VERSION: &str = env!("KILLFIELD_APP_VERSION");
 const UNINSTALL_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KillfieldTAS";
 
 #[derive(Clone, Copy, Debug)]
@@ -157,10 +157,63 @@ fn default_local_app_data() -> PathBuf {
 }
 
 fn detect_existing_version(install_dir: &Path) -> Option<String> {
+    if !install_dir.join("Killfield TAS.exe").is_file() {
+        return None;
+    }
     let ver_path = install_dir.join("resources").join("app").join("app-version.json");
     let raw = fs::read_to_string(ver_path).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     val.get("version").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+#[cfg(windows)]
+fn detect_registered_install_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+    };
+    let subkey = to_wide_null(UNINSTALL_REG_SUBKEY);
+    let val_name = to_wide_null("InstallLocation");
+    let mut hkey: HKEY = std::ptr::null_mut();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut kind: u32 = 0;
+        let mut size: u32 = 0;
+        let probe = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        );
+        if probe != 0 || kind != REG_SZ || size < 2 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let status = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr() as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if status != 0 || kind != REG_SZ {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let dir = PathBuf::from(String::from_utf16_lossy(&buf[..end]).trim());
+        if dir.is_dir() { Some(dir) } else { None }
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_registered_install_dir() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(windows)]
@@ -1166,7 +1219,8 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|| cur_exe.parent().unwrap_or_else(|| Path::new(".")).to_path_buf())
     } else {
-        default_local_app_data().join("Killfield TAS")
+        detect_registered_install_dir()
+            .unwrap_or_else(|| default_local_app_data().join("Killfield TAS"))
     };
     if is_uninstall {
         if let Some(code) = relaunch_uninstaller_from_temp_if_needed(&cur_exe, &default_install_dir, &args) {
