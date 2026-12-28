@@ -351,9 +351,9 @@ test('DraftRepository and ProjectLibrary persist actionCache while keeping list(
 test('BUILTIN_LAZY_FINGERPRINTS matches live SHA-256 of every lazy-loaded built-in model', async () => {
   const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
   const [
-    t10Wasm, t10Bin, t08Wasm, t08Bin, r21Wasm, r21Bin, p2Wasm, v4Wasm,
+    t10Wasm, t10Bin, t08Wasm, t08Bin, r21Wasm, r21Bin, infWasm, infG1Bin, infG2TreeWasm, infG2Bin, p2Wasm, v4Wasm,
     hybJson, hybBin, hybNightJson, hybNightBin, fbJson, fbBin,
-    ancJson, ancBin, anc2Json, anc2Bin, a3Json, a3Bin, n2Json, n2Bin,
+    ancJson, ancBin, anc2Json, anc2Bin, a3Json, a3Bin, u38Json, u38Bin, n2Json, n2Bin,
   ] = await Promise.all([
     readFile(new URL('../assets/t10/kfbot.wasm', import.meta.url)),
     readFile(new URL('../assets/t10/kfnet.bin', import.meta.url)),
@@ -361,6 +361,10 @@ test('BUILTIN_LAZY_FINGERPRINTS matches live SHA-256 of every lazy-loaded built-
     readFile(new URL('../assets/t08r2/kfnet.bin', import.meta.url)),
     readFile(new URL('../assets/r21/kfbot.wasm', import.meta.url)),
     readFile(new URL('../assets/r21/kfnet.bin', import.meta.url)),
+    readFile(new URL('../assets/infinity/kf_infinity.wasm', import.meta.url)),
+    readFile(new URL('../assets/infinity/infinity_guide_v1.bin', import.meta.url)),
+    readFile(new URL('../assets/infinity/infinity_g2_tree.wasm', import.meta.url)),
+    readFile(new URL('../assets/infinity/infinity_guide_v2.bin', import.meta.url)),
     readFile(new URL('../assets/prism2.wasm', import.meta.url)),
     readFile(new URL('../src/v4bot_core.wasm', import.meta.url)),
     readFile(new URL('../assets/hybrid.json', import.meta.url), 'utf8'),
@@ -375,6 +379,8 @@ test('BUILTIN_LAZY_FINGERPRINTS matches live SHA-256 of every lazy-loaded built-
     readFile(new URL('../assets/anchor2.bin', import.meta.url)),
     readFile(new URL('../assets/anchor_v3.json', import.meta.url), 'utf8'),
     readFile(new URL('../assets/anchor_v3.bin', import.meta.url)),
+    readFile(new URL('../assets/challenge_u38.json', import.meta.url), 'utf8'),
+    readFile(new URL('../assets/challenge_u38.bin', import.meta.url)),
     readFile(new URL('../assets/hybrid_night2.json', import.meta.url), 'utf8'),
     readFile(new URL('../assets/hybrid_night2.bin', import.meta.url)),
   ]);
@@ -388,10 +394,14 @@ test('BUILTIN_LAZY_FINGERPRINTS matches live SHA-256 of every lazy-loaded built-
     ['anchor', { manifest: JSON.parse(ancJson), weights: toF32(ancBin) }],
     ['anchor2', { manifest: JSON.parse(anc2Json), weights: toF32(anc2Bin) }],
     ['anchor3', { manifest: JSON.parse(a3Json), weights: toF32(a3Bin) }],
+    ['challenge_u38', { manifest: JSON.parse(u38Json), weights: toF32(u38Bin) }],
     ['t10', { wasmBytes: t10Wasm, weights: new Uint8Array(t10Bin.buffer, t10Bin.byteOffset, t10Bin.byteLength) }],
     ['t08r2', { wasmBytes: t08Wasm, weights: new Uint8Array(t08Bin.buffer, t08Bin.byteOffset, t08Bin.byteLength) }],
     ['t05', { wasmBytes: t05WasmBytes, weights: t05Weights }],
     ['r21', { wasmBytes: r21Wasm, weights: new Uint8Array(r21Bin.buffer, r21Bin.byteOffset, r21Bin.byteLength) }],
+    ['infinity', { wasmBytes: infWasm }],
+    ['infinity_g1', { wasmBytes: infWasm, weights: infG1Bin }],
+    ['infinity_g2', { wasmBytes: infWasm, treeWasmBytes: infG2TreeWasm, weights: infG2Bin }],
     ['prism2', { wasmBytes: p2Wasm, components: [{ weights: fbBin }, { weights: a3Bin }, { weights: n2Bin }] }],
     ['neon1', { wasmBytes: v4Wasm }],
     ['neon15', { wasmBytes: v4Wasm }],

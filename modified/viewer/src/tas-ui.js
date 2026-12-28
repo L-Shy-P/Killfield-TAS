@@ -1,6 +1,6 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
-import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261225a';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
+import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261228c';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId, insertAlgorithmicSeparator } from './controllers.js?v=tas-release-20261228c';
 import { ACTION_CACHE_VERSION, mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261227a';
 import {
   describeExportLegacyWarnings,
@@ -489,11 +489,11 @@ export class TasUI {
     const w = this.words;
     const controllers = this.session?.controllersAt?.() ?? this.session?.config.controllers ?? ['manual', 'hybrid'];
     const options = [{ value: 'manual', label: w.manual },
-      ...AI_CONTROLLERS.map(({ id, name, tas }) => ({
+      ...insertAlgorithmicSeparator(AI_CONTROLLERS.map(({ id, name, tas }) => ({
         value: id,
         label: tas === false ? `${name}${this.language === 'zh' ? ' · TAS 不可用' : ' · unavailable in TAS'}` : name,
         disabled: tas === false,
-      }))];
+      })))];
     this.configRoot.innerHTML = `
       ${pickerMarkup({ id: 'tas-controller-0', label: this.seatRoleName(0), options, value: controllers[0], theme: this.seatRole(0) })}
       <span class="versus">vs</span>
@@ -514,7 +514,7 @@ export class TasUI {
     const assistSources = [
       { value: 'follow', label: zh ? '跟随当前 AI（玩家用 Hybrid）' : 'Follow seat AI (Hybrid for player)' },
       { value: 'off', label: zh ? '关闭' : 'Off' },
-      ...AI_CONTROLLERS.filter(model => model.tas !== false).map(({ id, name }) => ({ value: id, label: name })),
+      ...insertAlgorithmicSeparator(AI_CONTROLLERS.filter(model => model.tas !== false).map(({ id, name }) => ({ value: id, label: name }))),
     ];
     const assistScopes = [
       { value: 'all', label: zh ? '所有帧' : 'All frames' },
@@ -586,26 +586,29 @@ export class TasUI {
     const folderIcon = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4h5.3A1.2 1.2 0 0 1 14 5.6v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>';
     this.toolsRoot.innerHTML = `<button id="tas-library-toggle" class="tas-project-bar" type="button" aria-haspopup="dialog" aria-controls="tas-library" data-tip-head="${zh ? '管理与切换 TAS 工程' : 'Manage & switch TAS projects'}" data-tip-body="${zh ? '点击展开工程列表、导入导出与草稿恢复' : 'Click to switch projects, import/export, or restore drafts'}"><span id="tas-project-bar-tag" class="tas-project-bar-tag">${zh ? 'TAS工程' : 'TAS Project'}</span><span id="tas-project-pill-name" class="tas-project-bar-name"></span></button>`;
     const timelineColumns = this.timelineColgroupHtml();
+    const liveMode = this.captureMode === 'live';
     const recordingControls = `
       <div class="tas-record-controls" role="group" aria-label="${zh ? '录制方式与设置' : 'Recording modes and options'}">
         <div class="tas-choice tas-segmented" role="group" aria-label="${w.recordMode}">
           <button type="button" data-capture-mode="frame" data-tip-head="${zh ? '逐帧录制' : 'Frame editing'}" data-tip-body="${zh ? '暂停状态下按方向键逐帧精调输入' : 'Edit inputs frame-by-frame while paused'}">${zh ? '逐帧' : 'Frame'}</button>
           <button type="button" data-capture-mode="live" data-tip-head="${zh ? '实时录制' : 'Live recording'}" data-tip-keys="J" data-tip-body="${zh ? '按实际流速边操作边写入时间轴' : 'Record live gameplay to the timeline'}">${zh ? '实时' : 'Live'}</button>
         </div>
-        <div class="tas-record-options" id="tas-frame-options">
-          <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '逐帧输入方式' : 'Frame input mode'}">
-            <button type="button" data-frame-write="toggle" data-tip-head="${zh ? '切换按键' : 'Toggle inputs'}" data-tip-body="${zh ? '在已有按键上开关单个键，不覆盖其他键；按住 [[Shift]] 操作结束后留在当前帧' : 'Toggle individual keys on top of existing inputs; hold [[Shift]] to stay on the current frame'}">${zh ? '切换按键' : 'Toggle'}</button>
-            <button type="button" data-frame-write="overwrite" data-tip-head="${zh ? '覆盖本帧' : 'Replace frame'}" data-tip-body="${zh ? '键盘组合整帧替换当前方输入，[[Del / Backspace]] 清空；按住 [[Shift]] 操作结束后留在当前帧' : 'Keyboard chords replace the whole frame; [[Del / Backspace]] clears; hold [[Shift]] to stay on frame'}">${zh ? '覆盖本帧' : 'Replace'}</button>
+        <div class="tas-record-mode-slots" id="tas-record-mode-slots" data-capture-mode="${liveMode ? 'live' : 'frame'}">
+          <div class="tas-record-options" id="tas-frame-options" data-active="${liveMode ? '0' : '1'}" aria-hidden="${liveMode}"${liveMode ? ' inert' : ''}>
+            <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '逐帧输入方式' : 'Frame input mode'}">
+              <button type="button" data-frame-write="toggle" data-tip-head="${zh ? '切换按键' : 'Toggle inputs'}" data-tip-body="${zh ? '在已有按键上开关单个键，不覆盖其他键；按住 [[Shift]] 操作结束后留在当前帧' : 'Toggle individual keys on top of existing inputs; hold [[Shift]] to stay on the current frame'}">${zh ? '切换按键' : 'Toggle'}</button>
+              <button type="button" data-frame-write="overwrite" data-tip-head="${zh ? '覆盖本帧' : 'Replace frame'}" data-tip-body="${zh ? '键盘组合整帧替换当前方输入，[[Del / Backspace]] 清空；按住 [[Shift]] 操作结束后留在当前帧' : 'Keyboard chords replace the whole frame; [[Del / Backspace]] clears; hold [[Shift]] to stay on frame'}">${zh ? '覆盖本帧' : 'Replace'}</button>
+            </div>
+            <button id="tas-auto-advance" type="button" aria-keyshortcuts="/" aria-pressed="${this.autoAdvance !== false}" data-tip-head="${autoStep}" data-tip-keys="/" data-tip-body="${zh ? '开启后，键盘写入新帧与已录帧均自动前进到下一帧；按住 [[Shift]] 操作结束后不步进' : 'Auto-step forward after keyboard input on both new and recorded frames; hold [[Shift]] to stay in place'}">${autoStep} <span id="tas-auto-state"></span></button>
+            <button id="tas-auto-settle" type="button" aria-pressed="${!!this.autoSettle}" data-tip-head="${zh ? '自动生成结算帧' : 'Auto-fill settlement'}" data-tip-body="${zh ? '开启后，本局进入无操作结算期（对手阵亡且场上无子弹、双方阵亡或已结算）时自动生成结算帧至本局结束，不改变任何游戏逻辑，支持 [[Ctrl+Z]] 撤销' : 'Automatically fill neutral settlement frames once a round enters safe settlement; game logic is unchanged and undoable with [[Ctrl+Z]]'}">${zh ? '自动结算' : 'Auto-settle'} <span id="tas-auto-settle-state"></span></button>
           </div>
-          <button id="tas-auto-advance" type="button" aria-keyshortcuts="/" aria-pressed="${this.autoAdvance !== false}" data-tip-head="${autoStep}" data-tip-keys="/" data-tip-body="${zh ? '开启后，键盘写入新帧与已录帧均自动前进到下一帧；按住 [[Shift]] 操作结束后不步进' : 'Auto-step forward after keyboard input on both new and recorded frames; hold [[Shift]] to stay in place'}">${autoStep} <span id="tas-auto-state"></span></button>
-          <button id="tas-auto-settle" type="button" aria-pressed="${!!this.autoSettle}" data-tip-head="${zh ? '自动生成结算帧' : 'Auto-fill settlement'}" data-tip-body="${zh ? '开启后，本局进入无操作结算期（对手阵亡且场上无子弹、双方阵亡或已结算）时自动生成结算帧至本局结束，不改变任何游戏逻辑，支持 [[Ctrl+Z]] 撤销' : 'Automatically fill neutral settlement frames once a round enters safe settlement; game logic is unchanged and undoable with [[Ctrl+Z]]'}">${zh ? '自动结算' : 'Auto-settle'} <span id="tas-auto-settle-state"></span></button>
-        </div>
-        <div class="tas-record-options" id="tas-live-options" hidden>
-          <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '实时写入方式' : 'Live recording write mode'}">
-            <button type="button" data-live-write="append" data-tip-head="${w.appendOnly}" data-tip-body="${zh ? '跳到末尾继续追加新帧，不覆盖旧内容' : 'Jump to the end and append new frames'}">${w.appendOnly}</button>
-            <button type="button" data-live-write="overwrite" data-tip-head="${w.overwrite}" data-tip-body="${zh ? '从当前帧开始直接覆盖写入后续输入' : 'Overwrite inputs starting from the current frame'}">${w.overwrite}</button>
+          <div class="tas-record-options" id="tas-live-options" data-active="${liveMode ? '1' : '0'}" aria-hidden="${!liveMode}"${liveMode ? '' : ' inert'}>
+            <div class="tas-choice tas-segmented" role="group" aria-label="${zh ? '实时写入方式' : 'Live recording write mode'}">
+              <button type="button" data-live-write="append" data-tip-head="${w.appendOnly}" data-tip-body="${zh ? '跳到末尾继续追加新帧，不覆盖旧内容' : 'Jump to the end and append new frames'}">${w.appendOnly}</button>
+              <button type="button" data-live-write="overwrite" data-tip-head="${w.overwrite}" data-tip-body="${zh ? '从当前帧开始直接覆盖写入后续输入' : 'Overwrite inputs starting from the current frame'}">${w.overwrite}</button>
+            </div>
+            <button id="tas-record" class="tas-record-button" type="button" aria-keyshortcuts="J" aria-pressed="false" data-tip-head="${zh ? '开始 / 停止实时录制' : 'Start / stop live recording'}" data-tip-keys="J" data-tip-body="${zh ? '[[↑ ↓ ← → / W A S D]] 移动，[[空格]] 开火，再按 [[J]] 停止' : '[[↑ ↓ ← → / W A S D]] move, [[Space]] fire, [[J]] stop'}">${zh ? '录制' : 'Record'}</button>
           </div>
-          <button id="tas-record" class="tas-record-button" type="button" aria-keyshortcuts="J" aria-pressed="false" data-tip-head="${zh ? '开始 / 停止实时录制' : 'Start / stop live recording'}" data-tip-keys="J" data-tip-body="${zh ? '[[↑ ↓ ← → / W A S D]] 移动，[[空格]] 开火，再按 [[J]] 停止' : '[[↑ ↓ ← → / W A S D]] move, [[Space]] fire, [[J]] stop'}">${zh ? '录制' : 'Record'}</button>
         </div>
       </div>`;
     const moveMatrixCells = MOVE_GRID_ORDER.map((moveIndex) => {
@@ -618,7 +621,7 @@ export class TasUI {
     }).join('');
     const evalQuickSources = [
       { value: 'follow', label: zh ? '跟随AI' : 'Follow AI' },
-      ...AI_CONTROLLERS.filter(model => model.tas !== false).map(({ id, name }) => ({ value: id, label: name })),
+      ...insertAlgorithmicSeparator(AI_CONTROLLERS.filter(model => model.tas !== false).map(({ id, name }) => ({ value: id, label: name }))),
       { value: 'off', label: zh ? '关闭辅助' : 'Assist off' },
     ];
     this.panelRoot.innerHTML = `
@@ -1118,6 +1121,9 @@ export class TasUI {
     });
   }
 
+  /** Independent sliding capsules for every `.tas-segmented` group in the deck header.
+   *  Layout stability and 逐帧/实时 slot cross-fades live purely in CSS; no cross-element
+   *  WAAPI width/translate morphing is ever run across sibling controls. */
   installDeckControlMotion() {
     this._deckMotionObserver?.disconnect();
     this._deckMotionObserver = null;
@@ -1129,211 +1135,50 @@ export class TasUI {
     const deck = this.panelRoot.querySelector('.tas-deck-header');
     if (!deck) return;
     const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const ease = 'cubic-bezier(.22, 1, .36, 1)';
     const segments = [...deck.querySelectorAll('.tas-segmented')].map(group => {
       const indicator = deck.ownerDocument.createElement('span');
       indicator.className = 'tas-deck-indicator';
       indicator.setAttribute('aria-hidden', 'true');
       group.prepend(indicator);
-      const buttons = [...group.querySelectorAll(':scope > button')];
-      return { group, indicator, buttons, wasVisible: false };
+      return { group, indicator, buttons: [...group.querySelectorAll(':scope > button')] };
     });
-    const tracked = () => {
-      const activeOpts = deck.querySelector('.tas-record-options:not([hidden])');
-      const writeGroup = activeOpts?.querySelector(':scope > .tas-segmented') ?? null;
-      const modeAction = activeOpts?.querySelector(':scope > button') ?? null;
-      return [
-        ['eval', deck.querySelector('.tas-deck-eval-picker .controller-trigger'), { width: true }],
-        ['assist', this.$('tas-assist-open'), { move: true, followsEval: true }],
-        ['capture', deck.querySelector('.tas-record-controls > .tas-segmented'), { move: true }],
-        ['writeGroup', writeGroup, { move: true, morphSwap: true }],
-        ['modeAction', modeAction, { width: true, move: true, morphSwap: true, swapStyle: true }],
-        ['adopt', this.$('tas-pad-intent'), { width: true, move: true, fadeIn: true }],
-      ];
-    };
-    const prevBoxes = new Map();
-    const activeAnims = new Map();
-    let prevWriteInd = null;
-    const cancelAnim = (key) => {
-      const list = activeAnims.get(key);
-      if (list) {
-        for (const a of list) a.cancel();
-        activeAnims.delete(key);
+    let pending = 0, lastDeckWidth = 0;
+    const placeIndicator = (seg, selected, snap) => {
+      const { group, indicator } = seg;
+      const tone = selected.dataset.seatRole === 'red' ? 'red-seat'
+        : selected.dataset.seatRole === 'black' ? 'dark-seat'
+        : selected.dataset.liveWrite === 'overwrite' ? 'warning'
+        : 'normal';
+      if (snap) indicator.style.transition = 'none';
+      indicator.style.width = `${selected.offsetWidth}px`;
+      indicator.style.height = `${selected.offsetHeight}px`;
+      indicator.style.transform = `translate(${selected.offsetLeft}px, ${selected.offsetTop}px)`;
+      indicator.dataset.tone = tone;
+      group.dataset.deckIndicator = '1';
+      if (snap) {
+        requestAnimationFrame(() => indicator.style.removeProperty('transition'));
       }
     };
-    const readStyles = (el) => {
-      const cs = el?.ownerDocument?.defaultView?.getComputedStyle?.(el);
-      if (!cs) return null;
-      return { color: cs.color, bg: cs.backgroundColor, border: cs.borderColor };
-    };
-    const measureBox = (el, withStyle = false) => {
-      if (!el?.isConnected || !el.offsetWidth || !el.offsetHeight || el.closest('[hidden]')) return null;
-      const r = el.getBoundingClientRect();
-      if (!(r.width > 0 && r.height > 0)) return null;
-      const style = withStyle ? readStyles(el) : null;
-      return { el, x: r.left, y: r.top, w: r.width, h: r.height, ...(style ?? {}) };
-    };
-    let pending = 0, viewportWidth, lastDeckWidth = 0, lastSig = '';
-    const stateSignature = () => {
-      const evalEl = deck.querySelector('.tas-deck-eval-picker .controller-trigger');
-      const adoptEl = this.$('tas-pad-intent');
-      const adoptText = adoptEl && !adoptEl.hidden ? adoptEl.textContent : '';
-      return `${this.captureMode}|${this.frameOverwrite ? 1 : 0}|${this.recordMode}|${this.autoAdvance !== false ? 1 : 0}|${this.autoSettle ? 1 : 0}|${this.recording ? 1 : 0}|${this.editSeat}|${evalEl?.textContent ?? ''}|${adoptText}|${window.innerWidth}|${lastDeckWidth}`;
-    };
-    const sync = (allowMotion = true, force = false) => {
+    const sync = (allowMotion = true) => {
       pending = 0;
-      if (!deck.isConnected) return;
-      const sig = stateSignature();
-      if (!force && sig === lastSig) return;
-      if (!deck.clientWidth) return;
+      if (!deck.isConnected || !deck.clientWidth) return;
+      const resized = deck.clientWidth !== lastDeckWidth;
       lastDeckWidth = deck.clientWidth;
-      const width = window.innerWidth;
-      const canAnimate = allowMotion && this.active && !!this.session && !this.busy && !this._startupViewportRestore &&
-        !this.panelRoot.classList.contains('tas-rebuilding') &&
-        !deck.ownerDocument.documentElement.classList.contains('mode-switching') && viewportWidth === width && !media?.matches;
-      viewportWidth = width;
-      lastSig = stateSignature();
-
-      // 1) Smooth capsule indicator sliding inside every visible .tas-segmented (including cross-mode morph).
+      const canAnimate = allowMotion && !resized && this.active && !!this.session && !this.busy &&
+        !this._startupViewportRestore && !this.panelRoot.classList.contains('tas-rebuilding') &&
+        !deck.ownerDocument.documentElement.classList.contains('mode-switching') && !media?.matches;
       for (const seg of segments) {
-        const { group, indicator, buttons } = seg;
-        const selected = buttons.find(b => b.getAttribute('aria-pressed') === 'true');
-        if (!selected?.offsetWidth || group.closest('[hidden]')) {
-          seg.wasVisible = false;
-          continue;
-        }
-        const isWriteSeg = !!group.closest('.tas-record-options');
-        const tone = selected.dataset.seatRole === 'red' ? 'red-seat'
-          : selected.dataset.seatRole === 'black' ? 'dark-seat'
-          : selected.dataset.liveWrite === 'overwrite' ? 'warning'
-          : 'normal';
-        const crossMorph = isWriteSeg && !seg.wasVisible && canAnimate && prevWriteInd && prevWriteInd.group !== group;
-        const snap = (!seg.wasVisible && !crossMorph) || (!crossMorph && group.dataset.deckIndicator == null) || !canAnimate;
-        if (crossMorph) {
-          const maxRight = Math.max(2, group.clientWidth - 2);
-          const startW = Math.min(prevWriteInd.w, Math.max(16, maxRight - 2));
-          const startLeft = Math.max(2, Math.min(prevWriteInd.left, maxRight - startW));
-          indicator.style.transition = 'none';
-          indicator.style.width = `${startW}px`;
-          indicator.style.height = `${prevWriteInd.h}px`;
-          indicator.style.transform = `translate(${startLeft}px, ${prevWriteInd.top}px)`;
-          indicator.dataset.tone = prevWriteInd.tone;
-          group.dataset.deckIndicator = '1';
-          void indicator.offsetWidth;
-          indicator.style.removeProperty('transition');
-          indicator.style.width = `${selected.offsetWidth}px`;
-          indicator.style.height = `${selected.offsetHeight}px`;
-          indicator.style.transform = `translate(${selected.offsetLeft}px, ${selected.offsetTop}px)`;
-          indicator.dataset.tone = tone;
-        } else {
-          if (snap) indicator.style.transition = 'none';
-          indicator.style.width = `${selected.offsetWidth}px`;
-          indicator.style.height = `${selected.offsetHeight}px`;
-          indicator.style.transform = `translate(${selected.offsetLeft}px, ${selected.offsetTop}px)`;
-          indicator.dataset.tone = tone;
-          group.dataset.deckIndicator = '1';
-          if (snap) requestAnimationFrame(() => indicator.style.removeProperty('transition'));
-        }
-        if (isWriteSeg) {
-          prevWriteInd = {
-            group, left: selected.offsetLeft, top: selected.offsetTop,
-            w: selected.offsetWidth, h: selected.offsetHeight, tone,
-          };
-        }
-        seg.wasVisible = true;
-      }
-
-      // 2) Crisp size (real CSS width, NEVER scaleX!), position (translate), and swap-only style morph animations.
-      const suppressMapAnim = !!this._suppressDeckAnimOnce;
-      if (suppressMapAnim) this._suppressDeckAnimOnce = false;
-      const allowAdopt = canAnimate && !suppressMapAnim && this.hooks.paused?.() !== false && !this.recording && !this.stepHoldMoving;
-      let evalWidthAnimating = false;
-      let midWidthAnimating = false;
-      for (const [key, el, opts] of tracked()) {
-        const prev = prevBoxes.get(key) ?? null;
-        const running = activeAnims.get(key);
-        let from = prev;
-        if (running?.length && el?.isConnected && el.offsetWidth) {
-          const live = el.getBoundingClientRect();
-          if (live.width > 0 && live.height > 0) {
-            from = { ...(prev ?? {}), el, x: live.left, y: live.top, w: live.width, h: live.height };
-          }
-          cancelAnim(key);
-        }
-        const next = measureBox(el, !!opts.swapStyle);
-        if (!next) {
-          prevBoxes.delete(key);
-          continue;
-        }
-        const animEnabled = key === 'adopt' ? allowAdopt : canAnimate;
-        const anims = [];
-        if (animEnabled && typeof el.animate === 'function') {
-          const swapped = !!from && from.el !== el;
-          // A cross-mode swap replaces one element with another inside the same
-          // flex row. Animating width AND translate on both neighbours at once
-          // makes them fight over the same pixels, because flex has already
-          // placed them at their final layout while each one independently
-          // interpolates its own box. So a swap lands instantly and carries at
-          // most a colour morph — never an opacity fade on both neighbours.
-          const geometrySwap = isDeckGeometrySwap(from, el, opts);
-          if (opts.fadeIn && !from) {
-            anims.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' }));
-          } else if (from && (from.el === el || opts.morphSwap)) {
-            const dx = from.x - next.x;
-            const dy = from.y - next.y;
-            const dw = from.w - next.w;
-            const dur = swapped ? 200 : 180;
-            if (geometrySwap) {
-              // A cross-mode swap must not fade: see deckSwapKeyframes.
-              const swapKeys = deckSwapKeyframes(from, next, !!opts.swapStyle);
-              if (swapKeys) anims.push(el.animate(swapKeys, { duration: 170, easing: 'ease-out' }));
-            } else {
-              if (opts.width && Math.abs(dw) >= 1.5) {
-                anims.push(el.animate([{ width: `${from.w}px` }, { width: `${next.w}px` }], { duration: dur, easing: ease }));
-                if (key === 'eval') evalWidthAnimating = true;
-                if (key === 'writeGroup' || key === 'modeAction') midWidthAnimating = true;
-              }
-              // Flex siblings already glide smoothly when eval/writeGroup/modeAction animate real CSS width;
-              // skip extra translateX so neighbors (操作辅助, 逐帧/实时, 录制) never double-shift or rebound!
-              const moveDx = (opts.followsEval && evalWidthAnimating) || (opts.followsMid && midWidthAnimating) ? 0 : dx;
-              const pureRightGrow = key === 'adopt' && Math.abs((from.x + from.w) - (next.x + next.w)) < 1.5;
-              if (opts.move && !pureRightGrow && (Math.abs(moveDx) >= 1.5 || Math.abs(dy) >= 1.5)) {
-                anims.push(el.animate(
-                  [{ transform: `translate(${moveDx}px, ${dy}px)` }, { transform: 'translate(0px, 0px)' }],
-                  { duration: dur, easing: ease },
-                ));
-              }
-              // Only morph background/border/color on true cross-element swaps (自动步进 <-> 录制);
-              // same-element state & hover colors stay purely in CSS transitions so WAAPI never fights :hover!
-              if (swapped && opts.swapStyle && from.color && next.color) {
-                const kf0 = { opacity: 0.65 }, kf1 = { opacity: 1 };
-                if (from.color !== next.color) { kf0.color = from.color; kf1.color = next.color; }
-                if (from.bg && next.bg && from.bg !== next.bg) { kf0.backgroundColor = from.bg; kf1.backgroundColor = next.bg; }
-                if (from.border && next.border && from.border !== next.border) { kf0.borderColor = from.border; kf1.borderColor = next.border; }
-                anims.push(el.animate([kf0, kf1], { duration: dur, easing: ease }));
-              } else if (swapped && key === 'writeGroup') {
-                // Subtle label cross-fade while the segmented pill smoothly morphs width (zero chopped text).
-                anims.push(el.animate([{ opacity: 0.72 }, { opacity: 1 }], { duration: 170, easing: 'ease-out' }));
-              }
-            }
-          }
-        }
-        if (anims.length) {
-          activeAnims.set(key, anims);
-          Promise.allSettled(anims.map(a => a.finished)).then(() => {
-            if (activeAnims.get(key) === anims) activeAnims.delete(key);
-          });
-        }
-        prevBoxes.set(key, next);
+        const selected = seg.buttons.find(b => b.getAttribute('aria-pressed') === 'true');
+        if (!selected?.offsetWidth || !selected.offsetHeight) continue;
+        placeIndicator(seg, selected, !canAnimate || seg.group.dataset.deckIndicator == null);
       }
     };
-    const queue = () => { if (!pending) pending = requestAnimationFrame(() => sync(false, true)); };
-    this._syncDeckIndicators = () => sync(true, false);
+    const queue = () => { if (!pending) pending = requestAnimationFrame(() => sync(false)); };
+    this._syncDeckIndicators = () => sync(true);
     media?.addEventListener?.('change', queue);
     this._deckMotionMediaCleanup = () => {
       media?.removeEventListener?.('change', queue);
       if (pending) cancelAnimationFrame(pending);
-      for (const key of [...activeAnims.keys()]) cancelAnim(key);
     };
     if (typeof ResizeObserver !== 'undefined') {
       this._deckMotionResize = new ResizeObserver(() => {
@@ -2416,11 +2261,14 @@ export class TasUI {
         this.toggleTimelineSeat(Number(foldBtn.dataset.foldSeat));
         return;
       }
-      const seatBtn = event.target.closest?.('[data-seat-select]');
+      const seatBtn = event.target.closest?.('[data-seat-select]') ?? event.target.closest?.('th[data-seat-heading]');
       if (seatBtn) {
-        this.switchInputSeat(Number(seatBtn.dataset.seatSelect));
-        this.focusEditor(this.recording ? 'game' : 'timeline');
-        this.refresh();
+        const seat = Number(seatBtn.dataset.seatSelect ?? seatBtn.dataset.seatHeading);
+        if (Number.isInteger(seat) && (seat === 0 || seat === 1)) {
+          this.switchInputSeat(seat);
+          this.focusEditor(this.recording ? 'game' : 'timeline');
+          this.refresh();
+        }
       }
     });
     timeline.addEventListener('scroll', () => {
@@ -5638,23 +5486,23 @@ export class TasUI {
     const w = this.words;
     const activeSeat = this.editSeat === 1 ? 1 : 0;
     const centerOn = this.centerFollow !== false;
-    return `<thead><tr><th class="tas-lock-th"><button id="tas-center-follow" class="tas-center-toggle tas-lock-pill" type="button" aria-pressed="${centerOn}" data-tip-head="${centerOn ? (zh ? '居中锁定（已开启）' : 'Center lock (On)') : (zh ? '自由滚动（已关闭居中锁定）' : 'Free scroll (Center lock off)')}" data-tip-body="${zh ? '锁定：滚轮平滑切帧，当前行保持居中\n自由：自由浏览列表，点击帧号跳转' : 'Lock: wheel steps frames centered in view\nFree: scroll freely and click a frame to jump'}"><span id="tas-center-state" class="tas-lock-accessible">${centerOn ? (zh ? '锁定' : 'Lock') : (zh ? '自由' : 'Free')}</span><span class="tas-lock-free" aria-hidden="true">${zh ? '自由' : 'Free'}</span><span class="tas-lock-fixed" aria-hidden="true">${zh ? '锁定' : 'Lock'}</span></button></th>${this.displaySeatOrder().map(seat => {
+    return `<thead><tr><th class="tas-lock-th"><button id="tas-center-follow" class="tas-center-toggle tas-lock-pill" type="button" aria-pressed="${centerOn}" data-tip-head="${centerOn ? (zh ? '居中锁定（已开启）' : 'Center lock (On)') : (zh ? '自由滚动（已关闭居中锁定）' : 'Free scroll (Center lock off)')}" data-tip-body="${zh ? '锁定：滚轮平滑切帧，当前行保持居中\n自由：自由浏览列表，点击帧号跳转' : 'Lock: wheel steps frames centered in view\nFree: scroll freely and click a frame to jump'}"><span id="tas-center-state" class="tas-lock-accessible">${centerOn ? (zh ? '锁定' : 'Lock') : (zh ? '自由' : 'Free')}</span><span class="tas-lock-free" aria-hidden="true">${zh ? '自由' : 'Free'}</span><span class="tas-lock-fixed" aria-hidden="true">${zh ? '锁定' : 'Lock'}</span></button></th>${this.displaySeatOrder().map((seat, colIndex) => {
       const role = this.seatRole(seat);
       const name = this.seatRoleName(seat);
       const isRed = role === 'red';
       const active = seat === activeSeat;
       const collapsed = !!this.collapsedSeats[seat];
-      return `<th data-seat-heading="${seat}" data-seat-role="${role}" data-active-seat="${active ? '1' : '0'}" data-collapsed="${collapsed ? '1' : '0'}" colspan="${collapsed ? 1 : 6}" class="${isRed ? 'tas-red' : ''}">
-        <div class="tas-seat-head-group">
-          <button type="button" class="tas-seat-select-btn" data-seat-select="${seat}" data-seat-role="${role}" aria-keyshortcuts="X" aria-pressed="${active ? 'true' : 'false'}" data-tip-head="${zh ? `切换编辑方 · ${name}` : `Control ${name}`}" data-tip-keys="X" data-tip-body="${zh ? `点击切换操作面板与键盘控制目标为${name}` : `Click to edit and inspect ${name} in the deck and timeline`}">
-            <span class="tas-seat-dot" aria-hidden="true"></span>
+      const side = colIndex === 0 ? 'left' : 'right';
+      return `<th data-seat-heading="${seat}" data-seat-role="${role}" data-seat-side="${side}" data-active-seat="${active ? '1' : '0'}" data-collapsed="${collapsed ? '1' : '0'}" colspan="${collapsed ? 1 : 6}" class="${isRed ? 'tas-red' : ''}">
+        <button type="button" class="tas-seat-select-btn" data-seat-select="${seat}" data-seat-role="${role}" aria-keyshortcuts="X" aria-pressed="${active ? 'true' : 'false'}" data-tip-head="${zh ? `切换编辑方 · ${name}` : `Control ${name}`}" data-tip-keys="X" data-tip-body="${zh ? `点击切换操作面板与键盘控制目标为${name}` : `Click to edit and inspect ${name} in the deck and timeline`}">
+          <span class="tas-seat-name-anchor">
             <span class="tas-seat-name">${name}</span>
             <span class="tas-seat-active-tag" aria-hidden="true">${zh ? '操控中' : 'Active'}</span>
-          </button>
-          <button type="button" class="tas-seat-fold-btn" data-fold-seat="${seat}" aria-expanded="${!collapsed}" aria-label="${zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`}" data-tip-head="${zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`}" data-tip-body="${zh ? '仅折叠或展开该列，不影响当前操控方' : 'Fold or expand this column without changing the active side'}">
-            <span class="tas-fold-arrow" aria-hidden="true">▾</span>
-          </button>
-        </div>
+          </span>
+        </button>
+        <button type="button" class="tas-seat-fold-btn" data-fold-seat="${seat}" aria-expanded="${!collapsed}" aria-label="${zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`}" data-tip-head="${zh ? `折叠 / 展开${name}列` : `Fold / expand ${name}`}" data-tip-body="${zh ? '仅折叠或展开该列，不影响当前操控方' : 'Fold or expand this column without changing the active side'}">
+          <span class="tas-fold-arrow" aria-hidden="true"></span>
+        </button>
       </th>`;
     }).join('')}<th rowspan="2">${zh ? '事件' : 'Event'}</th></tr>
     <tr><th class="tas-frame-subhead">${w.frame}</th>${this.displaySeatOrder().map(seat => `<th data-source-subhead="${seat}"><span class="tas-fold-labels"><span data-fold-label="expanded"${this.collapsedSeats[seat] ? ' hidden' : ''}>${zh ? '动作来源' : 'Source'}</span><span data-fold-label="compact"${this.collapsedSeats[seat] ? '' : ' hidden'}>${zh ? '输入' : 'Keys'}</span></span></th>` + ACTIONS.map(action =>
@@ -7681,8 +7529,21 @@ export class TasUI {
     recordButton.setAttribute('aria-label', recordActive ? w.stopRecord : w.recording);
     recordButton.setAttribute('aria-pressed', String(recordActive));
     recordButton.setAttribute('aria-busy', String(!!this.recordingPending && !this.recording));
-    this.$('tas-frame-options').hidden = this.captureMode === 'live';
-    this.$('tas-live-options').hidden = this.captureMode !== 'live';
+    const liveMode = this.captureMode === 'live';
+    const modeSlots = this.$('tas-record-mode-slots');
+    if (modeSlots) modeSlots.dataset.captureMode = liveMode ? 'live' : 'frame';
+    const frameOpts = this.$('tas-frame-options');
+    const liveOpts = this.$('tas-live-options');
+    if (frameOpts) {
+      frameOpts.dataset.active = liveMode ? '0' : '1';
+      frameOpts.setAttribute('aria-hidden', String(liveMode));
+      frameOpts.inert = liveMode;
+    }
+    if (liveOpts) {
+      liveOpts.dataset.active = liveMode ? '1' : '0';
+      liveOpts.setAttribute('aria-hidden', String(!liveMode));
+      liveOpts.inert = !liveMode;
+    }
     for (const button of this.panelRoot.querySelectorAll('[data-capture-mode]')) {
       button.setAttribute('aria-pressed', String(button.dataset.captureMode === this.captureMode));
     }
@@ -7844,6 +7705,9 @@ export class TasUI {
         if (menuOpt) menuOpt.textContent = followLabel;
       }
       if (this.panelRoot?.querySelectorAll) syncPickers(deckEvalSelect.closest?.('[data-theme-picker]')?.parentElement ?? this.panelRoot);
+      const trigger = deckEvalSelect.closest?.('[data-theme-picker]')?.querySelector?.('.controller-trigger');
+      const selectedLabel = deckEvalSelect.selectedOptions?.[0]?.textContent;
+      if (trigger && selectedLabel) trigger.title = selectedLabel;
     }
     this.refreshAutoLoadSection();
   }
@@ -10727,8 +10591,8 @@ export class TasUI {
     const bar = this.$('tas-header-history');
     const [leftSeat, rightSeat] = this.displaySeatOrder();
     const leftHead = shell?.querySelector(`[data-seat-heading="${leftSeat}"]`);
-    const leftGroup = leftHead?.querySelector('.tas-seat-head-group') ?? leftHead?.querySelector('[data-fold-seat]');
-    const rightGroup = shell?.querySelector(`[data-seat-heading="${rightSeat}"] .tas-seat-head-group`) ?? shell?.querySelector(`[data-seat-heading="${rightSeat}"] [data-fold-seat]`);
+    const leftGroup = leftHead?.querySelector('.tas-seat-name-anchor') ?? leftHead?.querySelector('[data-seat-select]') ?? leftHead?.querySelector('[data-fold-seat]');
+    const rightGroup = shell?.querySelector(`[data-seat-heading="${rightSeat}"] .tas-seat-name-anchor`) ?? shell?.querySelector(`[data-seat-heading="${rightSeat}"] [data-seat-select]`) ?? shell?.querySelector(`[data-seat-heading="${rightSeat}"] [data-fold-seat]`);
     const leftRect = leftGroup?.getBoundingClientRect();
     const rightRect = rightGroup?.getBoundingClientRect();
     const seamRect = leftHead?.getBoundingClientRect();

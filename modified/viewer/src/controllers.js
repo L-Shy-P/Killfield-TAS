@@ -5,12 +5,13 @@ import { loadPrism2 } from './prism2.js?v=tas-release-20261225a';
 import { loadV4, getV4WasmBytes, unloadV4 } from './v4bot.js?v=ux9-perf-20261203';
 import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261225a';
 import { loadV7, unloadV7 } from './v7.js?v=tas-release-20261208a';
+import { loadInfinity, loadInfinityGuide, loadInfinityG2, unloadInfinity, unloadInfinityGuide, unloadInfinityG2 } from './infinity.js?v=tas-release-20261228c';
 import { HybridPolicy } from './hybrid.js?v=tas-release-20261225a';
 import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
 
 /** 运行时控制器注册表，观看、对战和 TAS 共用。
- * 排序规则：优先按参数量降序，参数量同量级按版本号降序（大致对应实战强度），
- * 内置搜索引擎 Killfield 倒数第二、Laika 最后。
+ * 排序规则：神经网络优先、大模型优先、高版本号优先、强力 AI 优先；
+ * 纯算法 / 搜索 AI（Infinity 纯搜索、Killfield、Laika）始终排在分割线下方，Killfield 倒数第二、Laika 最后。
  */
 const BASE_CONTROLLERS = [
   { id: 't10', name: 'T1.0 网络', nameZh: 'T1.0 网络', nameEn: 'T1.0 Net', kind: 'policy', stateful: 't10', hasEval: true, parameterEstimate: 115497000 },
@@ -25,6 +26,7 @@ const BASE_CONTROLLERS = [
   { id: 'neon15', name: 'Neon 1.5', kind: 'policy', stateful: 'neon', neonKind: 1, parameterEstimate: 496000 },
   { id: 'neon1', name: 'Neon 1', kind: 'policy', stateful: 'neon', neonKind: 0, parameterEstimate: 334200 },
   { id: 'anchor3', name: 'Anchor V3', kind: 'policy', manifest: 'assets/anchor_v3.json', weights: 'assets/anchor_v3.bin', parameterCount: 268669, upstream: true },
+  { id: 'challenge_u38', name: 'KataRun2 u38', kind: 'policy', manifest: 'assets/challenge_u38.json', weights: 'assets/challenge_u38.bin', parameterCount: 268669, upstream: true },
   { id: 'fable', name: 'Fable 5.2', kind: 'policy', manifest: 'assets/fable_hybrid.json', weights: 'assets/fable_hybrid.bin', parameterCount: 261501 },
   { id: 'hybridnight2', name: 'HybridNight 2', kind: 'policy', manifest: 'assets/hybrid_night2.json', weights: 'assets/hybrid_night2.bin', parameterCount: 261501, upstream: true },
   { id: 'anchor2', name: 'Anchor2', kind: 'policy', manifest: 'assets/anchor2.json', weights: 'assets/anchor2.bin', parameterCount: 261501 },
@@ -32,6 +34,10 @@ const BASE_CONTROLLERS = [
   { id: 'hybridnight', name: 'HybridNight', kind: 'policy', manifest: 'assets/hybrid_night.json', weights: 'assets/hybrid_night.bin', parameterCount: 261501 },
   { id: 'anchor', name: 'Anchor', kind: 'policy', manifest: 'assets/anchor.json', weights: 'assets/anchor.bin', parameterCount: 261501 },
   { id: 'hybrid', name: 'Hybrid', kind: 'policy', manifest: 'assets/hybrid.json', weights: 'assets/hybrid.bin', parameterCount: 228280 },
+  { id: 'infinity_g1', name: 'Infinity G1', nameZh: 'Infinity G1', nameEn: 'Infinity G1', kind: 'policy', stateful: 'infinity_g1', parameterCount: 112874, assetBytes: 451496 },
+  { id: 'infinity_g2', name: 'Infinity G2', nameZh: 'Infinity G2', nameEn: 'Infinity G2', kind: 'policy', stateful: 'infinity_g2', parameterCount: 70656, assetBytes: 606172 },
+  // ---- 纯算法 / 搜索 AI（始终位于分割线下方） ----
+  { id: 'infinity', name: 'Infinity (纯搜索)', nameZh: 'Infinity (纯搜索)', nameEn: 'Infinity (Search)', kind: 'policy', stateful: 'infinity', pureSearch: true, assetBytes: 315747 },
   { id: 'killfield', name: 'Killfield', kind: 'engine' },
   { id: 'laika', name: 'Laika', kind: 'engine' },
 ];
@@ -78,6 +84,35 @@ export const hasEvalHeadController = (id) => POLICY_CONTROLLERS.some((controller
 export const isV7Controller = (id) => AI_CONTROLLERS.some((controller) => controller.id === id && controller.kind === 'v7');
 export const isTasController = (id) => TAS_CONTROLLER_IDS.includes(id);
 export const controllerSpec = (id) => AI_CONTROLLERS.find((controller) => controller.id === id) ?? null;
+export const isAlgorithmicController = (specOrId) => {
+  const spec = typeof specOrId === 'string' ? controllerSpec(specOrId) : specOrId;
+  return !!spec && (spec.kind === 'engine' || !!spec.pureSearch);
+};
+export const isInfinityController = (id) => {
+  const spec = controllerSpec(id);
+  return spec?.stateful === 'infinity' || spec?.stateful === 'infinity_g1' || spec?.stateful === 'infinity_g2';
+};
+/** Insert a single silent `{ separator: true }` item between neural and pure-algorithmic options. */
+export function insertAlgorithmicSeparator(items) {
+  const out = [];
+  let sawNeural = false;
+  let inserted = false;
+  for (const item of items) {
+    if (item?.separator) continue;
+    const spec = controllerSpec(item?.id ?? item?.value);
+    if (!spec) { out.push(item); continue; }
+    if (isAlgorithmicController(spec)) {
+      if (sawNeural && !inserted) {
+        out.push({ separator: true });
+        inserted = true;
+      }
+    } else {
+      sawNeural = true;
+    }
+    out.push(item);
+  }
+  return out;
+}
 
 function effectiveParamCount(spec) {
   const raw = spec?.parameterCount ?? spec?.parameterEstimate
@@ -104,7 +139,7 @@ export function registerAiController(spec) {
     const params = effectiveParamCount(copy);
     const tier = magnitudeTier(params);
     let insertAt = AI_CONTROLLERS.findIndex((existing) => {
-      if (existing.kind === 'engine') return true;
+      if (isAlgorithmicController(existing)) return true;
       const exParams = effectiveParamCount(existing);
       const exTier = magnitudeTier(exParams);
       if (tier !== exTier) return tier > exTier;
@@ -147,6 +182,10 @@ export const BUILTIN_LAZY_FINGERPRINTS = Object.freeze({
   t08r2: 't08r2-v1/0580591f09cf3a94958f87a5132f7fdeab282ca9855178aa2e9bb11e694b5404/7b8760ae71ce4ab98880462c1379fe4bfcaff2da609dc50039134e307d9d0d9a',
   t05: 't05-v1/b8605b8adbdf1f22e43f63526d32e9cd0e996aecd73ebdf78bb25cc3c2b74297/2c2fe18260c170afda01ebe566146e47538f00696b212f50c0638d2826771936',
   r21: 'r21-v1/1f1d85230e03cd185c5403ac5d8989280b813de6bf7dce8d018b8f091dba76fd/7b45cc4a86ab43f8beb5330d3679ddc722e24e59e97d53346de0b7375c242140',
+  challenge_u38: '482dd47b003459ed01397651c9007d190d9e73348288678c96713023b8a1f096/2684e35f365a76b5f4fb8835406d18947350d4939790d030cd743cd0ea591e10',
+  infinity_g1: 'infinity-g1-v1/6b4b937c91496ade50f16053148493625c678902da677c1f7b556c172430c203/be5e057323ff900e0c44866dfebe10e1b881a3d20fceea74ba51b1f80e3aadb3',
+  infinity_g2: 'infinity-g2-v1/6b4b937c91496ade50f16053148493625c678902da677c1f7b556c172430c203/963640991fcb244d37d97d1fafa7af8c1270df976e922514ee9ae074f0d922dc/066013146d97688cc59abde3399ef1e110e4bff9c0fdef0f370e4070af774777',
+  infinity: 'infinity-v1/6b4b937c91496ade50f16053148493625c678902da677c1f7b556c172430c203',
   prism2: 'prism2-v1/897b32fde505fa3d60d52efed3383162e7219cf43d346a50e4e0d1c5fe18ca29/96d48cdfcd9a86e6cdcb841af5f6da173f47aa7e26a7fd167b80292a11bad83c/15d9e08949a11814598e9c72ca4efa6601ee39b72762eb73283fb2aff0993156/de3b1d7ecec51f933db3dcaff5f6911ff6b275410bafaaeb3a06150e62dad7a0',
   neon1: 'neon-live-v1/0/e8330b68f25fc5fdf9f4721a8c56cdf8dd7366ac24041f9c3bfb1af9f01fad61',
   neon15: 'neon-live-v1/1/e8330b68f25fc5fdf9f4721a8c56cdf8dd7366ac24041f9c3bfb1af9f01fad61',
@@ -315,6 +354,24 @@ export async function ensurePolicyLoaded(policies, id, { onProgress, signal } = 
           create: r21.create, wasmBytes: r21.wasmBytes, weights: r21.weights, module: r21.module,
           search: null, matrix: false, label: 'R2.1', hasLogits: true, hasEval: false,
         });
+      } else if (group === 'infinity') {
+        const inf = await loadInfinity();
+        policies.set('infinity', {
+          create: inf.create, wasmBytes: inf.wasmBytes, module: inf.module,
+          label: 'Infinity', pureSearch: true, hasLogits: false, hasEval: false,
+        });
+      } else if (group === 'infinity_g1') {
+        const g1 = await loadInfinityGuide();
+        policies.set('infinity_g1', {
+          create: g1.create, wasmBytes: g1.wasmBytes, weights: g1.weights, module: g1.module,
+          label: 'Infinity G1', hasLogits: false, hasEval: false,
+        });
+      } else if (group === 'infinity_g2') {
+        const g2 = await loadInfinityG2();
+        policies.set('infinity_g2', {
+          create: g2.create, wasmBytes: g2.wasmBytes, treeWasmBytes: g2.treeWasmBytes, weights: g2.weights, module: g2.module,
+          label: 'Infinity G2', hasLogits: false, hasEval: false,
+        });
       } else if (group === 'prism2') {
         const [fable, anchorV3, hybridNight2] = await Promise.all([
           ensurePolicyLoaded(policies, 'fable', { signal }),
@@ -386,6 +443,18 @@ export function unloadPolicy(policies, id) {
   }
   const existing = policies.get(id);
   policies.delete(id);
+  if (id === 'infinity') {
+    unloadInfinity();
+    return [id];
+  }
+  if (id === 'infinity_g1') {
+    unloadInfinityGuide();
+    return [id];
+  }
+  if (id === 'infinity_g2') {
+    unloadInfinityG2();
+    return [id];
+  }
   if (isObserverController(id)) {
     unloadSharedObserver(id, existing?.module ?? null);
   }
@@ -473,6 +542,20 @@ export async function policyFingerprints(policies, sha256, { includeLazyBuiltins
       ]);
       return [spec.id, `${spec.stateful}-v1/${wasmHash}/${weightsHash}`];
     }
+    if (spec.stateful === 'infinity') {
+      const h = await sha256(policy.wasmBytes);
+      return [spec.id, `infinity-v1/${h}`];
+    }
+    if (spec.stateful === 'infinity_g1') {
+      const [wasmHash, weightsHash] = await Promise.all([sha256(policy.wasmBytes), sha256(policy.weights)]);
+      return [spec.id, `infinity-g1-v1/${wasmHash}/${weightsHash}`];
+    }
+    if (spec.stateful === 'infinity_g2') {
+      const [wasmHash, treeHash, weightsHash] = await Promise.all([
+        sha256(policy.wasmBytes), sha256(policy.treeWasmBytes), sha256(policy.weights),
+      ]);
+      return [spec.id, `infinity-g2-v1/${wasmHash}/${treeHash}/${weightsHash}`];
+    }
     if (spec.stateful === 'prism2') {
       const hashes = await Promise.all([
         sha256(policy.wasmBytes),
@@ -513,7 +596,16 @@ export function populateAiPicker(picker, selected, filter = () => true) {
   }));
   select.value = Object.hasOwn(CONTROLLER_NAMES, selected) && choices.some(({ id }) => id === selected)
     ? selected : (choices[0]?.id ?? BASE_CONTROLLERS[0].id);
-  menu.replaceChildren(...choices.map(({ id, name }) => {
+  const divided = insertAlgorithmicSeparator(choices);
+  menu.replaceChildren(...divided.map((item) => {
+    if (item.separator) {
+      const sep = document.createElement('div');
+      sep.className = 'controller-menu-sep';
+      sep.setAttribute('role', 'separator');
+      sep.setAttribute('aria-hidden', 'true');
+      return sep;
+    }
+    const { id, name } = item;
     const option = document.createElement('button');
     option.type = 'button';
     option.setAttribute('role', 'option');

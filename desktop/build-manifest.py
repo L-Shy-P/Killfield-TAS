@@ -53,11 +53,16 @@ def build_manifest(
             "sha256": sha256_file(path),
         }
 
+    content_digest = hashlib.sha256()
+    for rel in sorted(files):
+        content_digest.update(f"{rel}:{files[rel]['sha256']}\n".encode("utf-8"))
+
     manifest = {
         "format": "killfield-tas-release-manifest",
         "schema": 1,
         "version": ver,
         "minShellVersion": min_shell,
+        "contentHash": content_digest.hexdigest(),
         "releasedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "changelog": changelog or [
             "桌面端实验版：支持无黑框 WebView2 原生窗口、文件级增量热更新与大模型按需断点续传下载。",

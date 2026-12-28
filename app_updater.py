@@ -125,6 +125,16 @@ def is_newer_version(remote_ver: str, local_ver: str) -> bool:
     return _parse_semver(remote_ver) > _parse_semver(local_ver)
 
 
+def compute_files_content_hash(files_map: dict[str, dict | str]) -> str:
+    """Deterministic SHA-256 over sorted `relPath:sha256` pairs for content identity."""
+    h = hashlib.sha256()
+    for rel in sorted(files_map):
+        entry = files_map[rel]
+        digest = str(entry.get("sha256") if isinstance(entry, dict) else entry).lower()
+        h.update(f"{rel}:{digest}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -657,6 +667,15 @@ class AppManager:
                 return None
         return None
 
+    def _read_install_hashes(self) -> dict | None:
+        path = self.app_dir / "install-hashes.json"
+        if path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
     def _prune_stale_overlay(self) -> None:
         meta = self._read_overlay_meta()
         if not meta:
@@ -664,6 +683,14 @@ class AppManager:
         overlay_ver = str(meta.get("version") or "0.0.0")
         if is_newer_version(self.base_version, overlay_ver):
             shutil.rmtree(self.overlay_dir, ignore_errors=True)
+            return
+        # Also discard redundant same-version overlay when base content hash already matches.
+        if _parse_semver(self.base_version) == _parse_semver(overlay_ver):
+            base_hashes = self._read_install_hashes()
+            overlay_hash = str(meta.get("contentHash") or "").lower()
+            base_hash = str((base_hashes or {}).get("contentHash") or "").lower()
+            if overlay_hash and base_hash and overlay_hash == base_hash:
+                shutil.rmtree(self.overlay_dir, ignore_errors=True)
 
     @property
     def active_version(self) -> str:
@@ -1091,6 +1118,8 @@ class AppManager:
         shell_required = is_newer_version(min_shell, self.shell_version)
 
         changed_files = []
+        effective_hashes: dict[str, str] = {}
+        remote_hashes: dict[str, str] = {}
         total_delta_bytes = 0
         files_map = manifest.get("files", {})
         for raw_rel, entry in files_map.items():
@@ -1103,6 +1132,8 @@ class AppManager:
             expected_sha = str(entry["sha256"]).lower()
             expected_size = int(entry.get("size") or 0)
             local_sha = self._effective_viewer_sha256(viewer_rel)
+            remote_hashes[viewer_rel] = expected_sha
+            effective_hashes[viewer_rel] = (local_sha or "missing").lower()
             if local_sha != expected_sha:
                 changed_files.append({
                     "path": viewer_rel,
@@ -1112,7 +1143,30 @@ class AppManager:
                 })
                 total_delta_bytes += expected_size
 
-        has_update = (len(changed_files) > 0 and (is_newer_version(remote_version, self.active_version) or bool(manifest_override))) or shell_required
+        remote_content_hash = str(manifest.get("contentHash") or compute_files_content_hash(remote_hashes)).lower()
+        local_content_hash = compute_files_content_hash(effective_hashes)
+        content_match = (len(changed_files) == 0)
+        remote_sem = _parse_semver(remote_version)
+        local_sem = _parse_semver(self.active_version)
+
+        if shell_required:
+            has_update = True
+            update_kind = "shell-required"
+        elif remote_sem > local_sem and len(changed_files) > 0:
+            has_update = True
+            update_kind = "upgrade"
+        elif remote_sem == local_sem and len(changed_files) > 0:
+            has_update = True
+            update_kind = "content-diff"
+        elif manifest_override and len(changed_files) > 0:
+            has_update = True
+            update_kind = "content-diff"
+        elif remote_sem < local_sem:
+            has_update = False
+            update_kind = "ahead"
+        else:
+            has_update = False
+            update_kind = "up-to-date"
         mirror_labels = {
             "gitee": "Gitee",
             "github": "GitHub",
@@ -1163,6 +1217,10 @@ class AppManager:
             "minShellVersion": min_shell,
             "shellUpdateRequired": shell_required,
             "hasUpdate": has_update,
+            "updateKind": update_kind,
+            "contentMatch": content_match,
+            "localContentHash": local_content_hash,
+            "remoteContentHash": remote_content_hash,
             "changedCount": len(changed_files),
             "deltaBytes": total_delta_bytes,
             "changedFiles": changed_files,
@@ -1242,6 +1300,7 @@ class AppManager:
                 meta = {
                     "version": check["remoteVersion"],
                     "baseVersion": self.base_version,
+                    "contentHash": check.get("remoteContentHash", ""),
                     "appliedAt": _utc_now(),
                     "mirror": check["mirror"],
                     "changedCount": len(changed),

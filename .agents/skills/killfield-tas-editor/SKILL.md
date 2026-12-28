@@ -90,8 +90,9 @@ node tools/tas-cli.mjs adopt-ai "my-tas - Agent实验" --map 0 --seat 0 --from 4
 Once a branch achieves the objective (e.g. opponent KO with zero self-KO through `SETTLE`):
 
 ```bash
-node tools/tas-cli.mjs edit "my-tas - Agent实验" --map 0 --seat 0 --ops "45-54:down+left, 55:down+fire, 56-75:up+right"
+node tools/tas-cli.mjs edit "my-tas - Agent实验" --map 0 --seat 0 --ops "45-54:down+left, 55:down+fire, 56-75:up+right" --until-settle
 node tools/tas-cli.mjs inspect "my-tas - Agent实验"
+node tools/tas-cli.mjs next-map "my-tas - Agent实验" --ascii
 ```
 
 Remind the user to refresh the browser (or select the cloned project in `工程管理`) to watch and play back the updated TAS!
@@ -101,3 +102,5 @@ Remind the user to refresh the browser (or select the cloned project in `工程�
 ## Detailed Reference
 
 For complete CLI flags, `--json` output schemas, batch JSON op files, and tactical tips (dodging, bank shots, AI seat overrides), read [references/cli-reference.md](./references/cli-reference.md).
+
+For firsthand T0.5 behavior analysis, physics gotchas (`HEADER = 138`, fire cooldown, wall end-caps, 1-cell lock), and counterplay notes for future AI agents, read [references/t05-tactics.md](./references/t05-tactics.md).

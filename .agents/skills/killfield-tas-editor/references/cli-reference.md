@@ -99,11 +99,18 @@ Note: Keep temporary renders inside a scratch directory (not `userdata/` or `ori
 
 ### `edit`
 ```bash
-node tools/tas-cli.mjs edit <project> --map 0 --seat 0 --ops "10-25:up+right, 26:fire" [--extend 60] [--dry-run]
+node tools/tas-cli.mjs edit <project> --map 0 --seat 0 --ops "10-25:up+right, 26:fire" [--extend 60] [--until-settle] [--dry-run]
 ```
-- Simulates the entire map before and after applying edits and prints a concise diff (`len`, `redKO`, `blkKO`, `settle`, `score`).
+- Simulates the entire map before and after applying edits and prints a concise diff (`len`, `redKO`, `blkKO`, `settle`, `score`, `winner`).
 - `--extend N` advances `N` extra frames after the edited tail so you can observe bullet travel or settlement.
+- `--until-settle` advances pure neutral `[0, 0]` frames after a KO until the 75-frame settlement finishes (`roundEnded: true`).
 - `--dry-run` evaluates the edit without writing to disk.
+
+### `next-map`
+```bash
+node tools/tas-cli.mjs next-map <project> [--dry-run] [--ascii]
+```
+Completes any remaining neutral settlement padding on the final map, verifies `roundEnded: true`, advances to the next random/chained map, saves (with `actionCache`), and prints the new map's seed and opening state.
 
 ### `adopt-ai`
 ```bash

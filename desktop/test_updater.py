@@ -150,9 +150,26 @@ def run_tests() -> None:
                 ).read())
                 assert check["hasUpdate"] is True
                 assert check["remoteVersion"] == "0.2.1"
+                assert check["updateKind"] == "upgrade"
+                assert check["contentMatch"] is False
                 assert check["changedCount"] == 1
                 assert check["changedFiles"][0]["path"] == "src/app.js"
                 print("PASS 3: Incremental update check detects exact 1-file delta")
+
+                # 3b. Same-version manifest with different file hash MUST still be flagged as content-diff!
+                same_ver_manifest = {
+                    **manifest,
+                    "version": "0.2.0",
+                }
+                cdn_files["same-ver-diff.json"] = json.dumps(same_ver_manifest).encode("utf-8")
+                check_sv = json.loads(urllib.request.urlopen(
+                    f"{base_url}/api/app/update/check?manifestUrl={cdn_base}/same-ver-diff.json", timeout=5
+                ).read())
+                assert check_sv["hasUpdate"] is True, check_sv
+                assert check_sv["updateKind"] == "content-diff", check_sv
+                assert check_sv["contentMatch"] is False
+                assert check_sv["changedCount"] == 1
+                print("PASS 3b: Same-version manifest with changed SHA-256 detected as content-diff")
 
                 # 4. Verify tampered SHA-256 manifest is rejected safely without touching overlay
                 req_bad = urllib.request.Request(

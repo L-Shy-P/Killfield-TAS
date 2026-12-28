@@ -263,23 +263,24 @@ body.tas-mode .tas-config .controller-trigger i { flex:none; }
 }
 
 .tas-input-source { position:relative; text-align:center; padding-inline:4px !important; overflow:hidden; white-space:nowrap; }
-.tas-source-content { display:flex; align-items:center; justify-content:center; gap:4px; }
+.tas-source-content,
 .tas-source-content:has(> .tas-assist-badge:not([hidden])) {
-  display:grid;
-  grid-template-columns:minmax(0, 1fr) auto;
-  grid-auto-flow:column;
-  grid-auto-columns:max-content;
-  justify-content:stretch;
+  display:flex;
   align-items:center;
+  justify-content:center;
+  gap:4px;
+  min-width:0;
+  max-width:100%;
+  overflow:hidden;
 }
 :lang(en) .tas-source-content { --tas-source-label-width:60px; }
 .tas-source-content:has(.tas-source-label[data-kind="ai"]):has(> .tas-assist-badge[data-intent="match"]) { --tas-source-label-width:67px; }
-.tas-source-content:has(> .tas-assist-badge:not([hidden])) > .tas-fold-labels { justify-self:end; min-width:0; overflow:hidden; }
+.tas-source-content:has(> .tas-assist-badge:not([hidden])) > .tas-fold-labels { flex:0 1 auto; min-width:0; overflow:hidden; }
 .tas-input-source .tas-source-content > :is(.tas-assist-badge, .tas-inline-event) {
   flex:none;
   margin-inline-start:0;
 }
-.tas-table .tas-source-content > .tas-assist-badge { justify-self:start; justify-content:flex-start; }
+.tas-table .tas-source-content > .tas-assist-badge { flex:0 0 auto; justify-content:center; }
 .tas-source-content > .tas-assist-badge[data-suggested-keys]::after {
   content:' ' attr(data-suggested-keys);
   white-space:pre;
@@ -1164,6 +1165,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .controller-picker.open .controller-menu { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
 .controller-picker:last-child .controller-menu { right: -1px; left: auto; }
 .controller-menu button { display: flex; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; font-size: 13px; text-align: left; }
+.controller-menu-sep { height: 1px; margin: 5px 8px; background: var(--line-strong, rgba(23,24,22,.16)); pointer-events: none; }
 .controller-menu button:hover { background: rgba(23,24,22,.055); }
 .controller-menu button[aria-selected="true"] { color: var(--accent); background: rgba(49,95,98,.09); font-weight: 700; }
 .role-red .controller-menu button[aria-selected="true"] { color: var(--red); background: var(--red-soft); }
@@ -3611,6 +3613,11 @@ body.tas-mode .tas-project-bar:hover:where(:enabled) {
   background:rgba(255,255,255,.62);
 }
 .model-list.model-grid .model-empty { grid-column:1 / -1; }
+.model-list.model-grid li.model-list-divider {
+  grid-column:1 / -1; height:1px; min-height:0; margin:4px 2px; padding:0;
+  border:0; border-radius:0; background:var(--line-strong, rgba(23,24,22,.18));
+  box-shadow:none; pointer-events:none;
+}
 .model-import-footer {
   flex:none; margin-top:8px; padding-top:11px; border-top:1px solid var(--line);
 }
@@ -4472,15 +4479,11 @@ body.tas-mode .tas-project-bar-name {
 }
 .tas-deck-header {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 5px 8px;
   padding: 5px 0;
-}
-.tas-deck-header :is(.tas-deck-eval-picker, .tas-assist-btn, .tas-segmented, .tas-disclosure, .tas-record-options > button) {
-  transform-origin: top left;
 }
 .tas-deck-header .tas-segmented { position: relative; isolation: isolate; }
 .tas-deck-indicator {
@@ -4502,18 +4505,58 @@ body.tas-mode .tas-project-bar-name {
 .tas-deck-header-right {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
 }
-.tas-deck-header-left { flex: 0 0 auto; }
+.tas-deck-header-left {
+  grid-column: 1;
+  flex-wrap: nowrap;
+}
+.tas-deck-header-right {
+  grid-column: 2;
+  justify-self: end;
+  justify-content: flex-end;
+}
 .tas-deck-header-mid {
-  flex: 1 1 auto;
-  justify-content: center;
+  grid-column: 1 / -1;
+  justify-self: start;
+  justify-content: flex-start;
+  flex-wrap: wrap;
 }
 .tas-deck-header-mid .tas-record-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
   gap: 5px;
+  min-width: 0;
+}
+.tas-record-mode-slots {
+  display: grid;
+  align-items: center;
+  flex: none;
+}
+.tas-record-mode-slots > .tas-record-options {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  justify-self: start;
+  transition: opacity .16s ease, transform .20s cubic-bezier(.22,1,.36,1), visibility 0s linear .16s;
+}
+.tas-record-mode-slots > .tas-record-options[data-active='0'] {
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  visibility: hidden;
+}
+.tas-record-mode-slots > .tas-record-options[data-active='1'] {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  visibility: visible;
+  transition: opacity .16s ease .04s, transform .20s cubic-bezier(.22,1,.36,1), visibility 0s linear 0s;
 }
 .tas-deck-header-mid .tas-choice button,
 .tas-deck-header-mid #tas-auto-advance,
@@ -4523,13 +4566,13 @@ body.tas-mode .tas-project-bar-name {
   padding: 2px 7px;
   font-size: 11px;
   white-space: nowrap;
-  overflow: hidden;
 }
 .tas-panel .tas-deck-header .tas-segmented button,
 .tas-panel .tas-deck-header .tas-segmented button[aria-pressed="true"] {
   font-weight: 600;
 }
-#tas-auto-state {
+#tas-auto-state,
+#tas-auto-settle-state {
   display: inline-block;
   min-width: 1.5ch;
   text-align: center;
@@ -4537,22 +4580,50 @@ body.tas-mode .tas-project-bar-name {
 .tas-deck-header-mid .tas-record-options > .tas-segmented {
   overflow: hidden;
 }
-.tas-deck-header-right {
-  margin-inline-start: auto;
-}
-@container tas-deck (min-width: 760px) {
+@container tas-deck (min-width: 680px) {
   .tas-deck-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .tas-deck-header-left {
+    grid-column: 1;
+  }
+  .tas-deck-header-mid {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
   }
   .tas-deck-header-right {
-    justify-content: flex-end;
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+@container tas-deck (min-width: 680px) and (max-width: 790px) {
+  .tas-deck-header:has(#tas-override:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .tas-deck-header:has(#tas-override:not([hidden])) .tas-deck-header-right {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .tas-deck-header:has(#tas-override:not([hidden])) .tas-deck-header-mid {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
+    justify-content: flex-start;
+  }
+}
+@container tas-deck (max-width: 470px) {
+  .tas-deck-header-mid .tas-record-controls {
+    flex-wrap: wrap;
   }
 }
 .tas-deck-header-left .tas-assist-btn {
   min-height: 25px;
   padding: 2px 8px;
   font-size: 11.5px;
+  white-space: nowrap;
 }
 .tas-transport-collapse .tas-transport {
   padding: 5px 0 6px;
@@ -4640,10 +4711,15 @@ body.tas-mode .tas-project-bar-name {
   gap: 3px;
 }
 .tas-fold-arrow {
-  font-size: .8em;
-  transition: transform 300ms ease;
+  display: block;
+  width: 0;
+  height: 0;
+  font-size: 0;
+  border-block: 3px solid transparent;
+  border-left: 4px solid currentColor;
+  transform-origin: center;
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
 }
-[data-fold-seat][aria-expanded="false"] .tas-fold-arrow { transform: rotate(-90deg); }
 .tas-fold-wipe {
   position: absolute;
   left: 0;
@@ -4680,10 +4756,16 @@ body.tas-mode .tas-project-bar-name {
 .tas-timeline-shell[data-folding-seat="1"] :is([data-source-cell="1"], [data-source-subhead="1"]) .tas-fold-labels {
   opacity: var(--tas-fold-label-opacity);
 }
+.tas-deck-eval-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+}
 .tas-deck-eval-picker .picker-compact .controller-trigger {
   min-height: 25px;
+  min-width: 84px;
+  max-width: 138px;
   padding: 2px 8px;
-  gap: 7px;
+  gap: 6px;
   font-size: 11.5px;
   font-weight: 620;
   white-space: nowrap;
@@ -4691,6 +4773,12 @@ body.tas-mode .tas-project-bar-name {
   color: var(--accent);
   border-color: rgba(49,95,98,.26);
   background: rgba(49,95,98,.07);
+}
+.tas-deck-eval-picker .picker-compact .controller-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tas-deck-eval-picker .picker-compact .controller-trigger:hover {
   border-color: rgba(49,95,98,.46);
@@ -6360,6 +6448,7 @@ body.tas-mode:has(.stage.tas-playing) .tas-table .tas-assist-badge,
   :is(.tas-win-meter,.tas-fire-bar) > i,
   .tas-frame-field #tas-frame,
   .tas-deck-indicator,
+  .tas-record-mode-slots > .tas-record-options,
   .tas-rollout-pill,
   .tas-inline-event:not([hidden]),
   .tas-event-pill,
@@ -10912,114 +11001,115 @@ body.tas-mode .tas-table-wrap {
 .tas-config[data-roles-swapped="1"] > :last-child { order: 1; }
 .tas-seat-select[data-roles-swapped="1"] > [data-seat-role="red"] { order: 1; }
 .tas-seat-select[data-roles-swapped="1"] > [data-seat-role="black"] { order: 2; }
-/* Merged seat-selector + fold controls inside timeline column headers (always Left = Red, Right = Black) */
-.tas-seat-head-group {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--tas-control-background);
-  overflow: hidden;
-  vertical-align: middle;
-  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+/* Borderless centered seat headers with non-shifting active dot + bottom-aligned status label
+   and symmetric corner fold capsules (Left = Red, Right = Black; no underline or column tint). */
+.tas-table thead th[data-seat-heading] {
+  position: relative;
+  text-align: center;
+  padding-inline: 26px;
+  cursor: pointer;
+  background: transparent;
+  transition: background-color .16s ease;
 }
-.tas-table .tas-seat-head-group > button {
+.tas-table thead th[data-seat-heading][data-seat-role="red"]:hover:not(:has(.tas-seat-fold-btn:hover)),
+.tas-table thead th[data-seat-heading][data-seat-role="red"][data-active-seat="1"] {
+  background: rgba(184, 46, 54, .095);
+}
+.tas-table thead th[data-seat-heading][data-seat-role="black"]:hover:not(:has(.tas-seat-fold-btn:hover)),
+.tas-table thead th[data-seat-heading][data-seat-role="black"][data-active-seat="1"] {
+  background: rgba(23, 24, 22, .07);
+}
+.tas-table thead th[data-seat-heading] > .tas-seat-select-btn {
   width: auto;
-  min-height: 19px;
-  padding: 0 7px;
+  min-height: 22px;
+  padding: 0 2px;
   margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 18px;
+  box-shadow: none;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color .14s ease, color .14s ease;
 }
-.tas-table .tas-seat-head-group > .tas-seat-select-btn:hover:where(:enabled) {
-  background: rgba(23, 24, 22, .06);
-  color: var(--ink);
+.tas-table thead th[data-seat-heading][data-seat-role="red"] > .tas-seat-select-btn {
+  color: var(--red);
 }
-.tas-table .tas-seat-head-group > .tas-seat-fold-btn {
-  padding: 0 5px 0 4px;
-  border-left: 1px solid var(--line);
-  color: var(--muted);
+.tas-table thead th[data-seat-heading] > .tas-seat-select-btn:hover,
+.tas-table thead th[data-seat-heading] > .tas-seat-select-btn:active {
+  background: transparent;
+  box-shadow: none;
+  transform: none;
 }
-.tas-table .tas-seat-head-group > .tas-seat-fold-btn:hover:where(:enabled) {
-  background: rgba(23, 24, 22, .07);
-  color: var(--ink);
-}
-.tas-seat-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--ink);
-  opacity: .42;
-  transition: opacity .14s ease, transform .14s ease;
-}
-[data-seat-role="red"] .tas-seat-dot {
-  background: var(--red);
-  opacity: .55;
+.tas-seat-name-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  line-height: 1.25;
 }
 .tas-seat-active-tag {
-  display: none;
-  font-size: 9px;
-  font-weight: 650;
+  position: absolute;
+  left: calc(100% + 5px);
+  bottom: 1px;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
   letter-spacing: .01em;
-  opacity: .92;
+  color: var(--muted);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-3px);
+  pointer-events: none;
+  transition: opacity .16s ease, transform .20s cubic-bezier(.22, 1, .36, 1);
 }
 th[data-seat-heading][data-active-seat="1"]:not([data-collapsed="1"]) .tas-seat-active-tag {
-  display: inline;
-}
-th[data-seat-heading][data-active-seat="1"] {
-  box-shadow: inset 0 -2px 0 var(--ink);
-}
-th[data-seat-heading][data-active-seat="1"][data-seat-role="red"] {
-  box-shadow: inset 0 -2px 0 var(--red);
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group {
-  border-color: var(--ink);
-  background: var(--ink);
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-select-btn {
-  color: #fff;
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-select-btn:hover:where(:enabled) {
-  background: rgba(255, 255, 255, .10);
-  color: #fff;
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-fold-btn {
-  border-left-color: rgba(255, 255, 255, .22);
-  color: rgba(255, 255, 255, .85);
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-head-group > .tas-seat-fold-btn:hover:where(:enabled) {
-  background: rgba(255, 255, 255, .14);
-  color: #fff;
-}
-th[data-seat-heading][data-active-seat="1"] .tas-seat-dot {
-  background: #fff;
   opacity: 1;
+  transform: translateX(0);
 }
-th[data-seat-heading][data-active-seat="1"][data-seat-role="red"] .tas-seat-head-group {
-  border-color: var(--red);
-  background: var(--red);
+.tas-table thead th[data-seat-heading] > .tas-seat-fold-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--tas-control-background);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
-/* Subtle column wash highlights whichever seat is currently being controlled */
-.tas-timeline-shell[data-active-seat="0"][data-active-role="red"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="0"], [data-actions-for="0"]),
-.tas-timeline-shell[data-active-seat="1"][data-active-role="red"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="1"], [data-actions-for="1"]) {
-  background: rgba(182, 34, 46, .035);
+.tas-table thead th[data-seat-heading][data-seat-side="left"] > .tas-seat-fold-btn {
+  left: 4px;
 }
-.tas-timeline-shell[data-active-seat="0"][data-active-role="black"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="0"], [data-actions-for="0"]),
-.tas-timeline-shell[data-active-seat="1"][data-active-role="black"] .tas-table tbody tr:not(.tas-spacer):not(.current) :is([data-source-cell="1"], [data-actions-for="1"]) {
-  background: rgba(23, 24, 22, .032);
+.tas-table thead th[data-seat-heading][data-seat-side="right"] > .tas-seat-fold-btn {
+  right: 4px;
+}
+.tas-table thead th[data-seat-heading] > .tas-seat-fold-btn:hover:where(:enabled) {
+  background: rgba(23, 24, 22, .07);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.tas-table thead th[data-seat-heading][data-seat-side="left"] > .tas-seat-fold-btn[aria-expanded="false"] .tas-fold-arrow {
+  transform: rotate(0deg);
+}
+.tas-table thead th[data-seat-heading][data-seat-side="right"] > .tas-seat-fold-btn[aria-expanded="false"] .tas-fold-arrow {
+  transform: rotate(180deg);
+}
+.tas-table thead th[data-seat-heading] > .tas-seat-fold-btn[aria-expanded="true"] .tas-fold-arrow {
+  transform: rotate(90deg);
 }
 .tas-assist-sources[data-roles-swapped="1"] > :first-child { order: 2; }
 .tas-assist-sources[data-roles-swapped="1"] > :last-child { order: 1; }

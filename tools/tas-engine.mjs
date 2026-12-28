@@ -19,6 +19,7 @@ import {
   BUILTIN_LAZY_FINGERPRINTS,
   CONTROLLER_NAMES,
   controllerSpec,
+  isObserverController,
   isPolicyController,
   isStatefulController,
   policyFingerprints,
@@ -28,6 +29,7 @@ import {
 import { FableControllers } from '../modified/viewer/src/fable.js';
 import { HybridPolicy } from '../modified/viewer/src/hybrid.js';
 import { HybridPolicy as PrismHybridPolicy } from '../modified/viewer/src/prism-hybrid.js';
+import { InfinityController, InfinityGuideV1, InfinityGuideV2 } from '../modified/viewer/src/infinity.js';
 import { createPrism2Factory } from '../modified/viewer/src/prism2.js';
 import {
   R21Controller,
@@ -211,6 +213,7 @@ export function parseOpsSpec(opsInput, defaultSeat = 0, roles = ['red', 'black']
 function walkJsonFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walkJsonFiles(full, out);
     else if (entry.isFile() && entry.name.endsWith('.json')) out.push(full);
@@ -293,19 +296,27 @@ export function loadProjectEnvelope(filePath) {
   throw new Error(`Unrecognized Killfield TAS project JSON: ${filePath}`);
 }
 
-export function saveProjectEnvelope(filePath, envelope, exportedProject, { isRawExport = false, create = false } = {}) {
+export function saveProjectEnvelope(filePath, envelope, exportedProject, { isRawExport = false, create = false, actionCache = null } = {}) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const frameCount = exportedProject.maps.reduce((sum, m) => sum + (m.inputs?.length ?? 0), 0);
+  const resolvedSource = envelope.source === 'match' || envelope.source === 'tas'
+    ? envelope.source
+    : (exportedProject.tas === false ? 'match' : 'tas');
   const payload = isRawExport
     ? exportedProject
     : {
         id: envelope.id ?? crypto.randomUUID(),
         title: envelope.title ?? path.basename(filePath, '.json'),
-        revision: (envelope.revision ?? 0) + 1,
+        revision: crypto.randomUUID(),
         updatedAt: new Date().toISOString(),
+        source: resolvedSource,
+        favorite: !!envelope.favorite,
+        archived: !!envelope.archived,
+        ...(envelope.matchMeta ? { matchMeta: envelope.matchMeta } : {}),
         mapCount: exportedProject.maps.length,
         frameCount,
         project: exportedProject,
+        ...(actionCache ? { actionCache } : {}),
       };
   const contents = JSON.stringify(payload);
   if (create) {
@@ -441,9 +452,29 @@ export class HeadlessTasRuntime {
       const sub = dirMap[spec.stateful];
       const baseDir = path.join(VIEWER_DIR, 'assets', sub);
       const wasmPath = path.join(baseDir, 'kfbot.wasm');
-      const weightsPath = path.join(baseDir, 'kfnet.bin');
-      if (!fs.existsSync(wasmPath) || !fs.existsSync(weightsPath)) {
-        throw new Error(`Missing model weights for ${spec.name}: ${weightsPath}`);
+      const isValidWeights = (p) => {
+        try {
+          const st = fs.statSync(p);
+          if (!st.isFile() || st.size === 0) return false;
+          if (st.size <= 512) {
+            const head = fs.readFileSync(p, 'utf8');
+            if (head.startsWith('version https://git-lfs.github.com/spec/v1')) return false;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const weightCandidates = [
+        path.join(baseDir, 'kfnet.bin'),
+        path.join(REPO_ROOT, 'userdata', 'builtin-models', 'assets', sub, 'kfnet.bin'),
+        ...(process.env.LOCALAPPDATA
+          ? [path.join(process.env.LOCALAPPDATA, 'Killfield TAS', 'userdata', 'builtin-models', 'assets', sub, 'kfnet.bin')]
+          : []),
+      ];
+      const weightsPath = weightCandidates.find(isValidWeights);
+      if (!fs.existsSync(wasmPath) || !weightsPath) {
+        throw new Error(`Missing model weights for ${spec.name}: tried ${weightCandidates.join(', ')}`);
       }
       const [wasmBuf, wt] = await Promise.all([fsp.readFile(wasmPath), fsp.readFile(weightsPath)]);
       const weights = new Uint8Array(wt.buffer.slice(wt.byteOffset, wt.byteOffset + wt.byteLength));
@@ -464,6 +495,66 @@ export class HeadlessTasRuntime {
       this.policies.set(id, factory);
       this.identity[id] = factory.fingerprint;
       return factory;
+    }
+
+    if (spec.stateful === 'infinity' || spec.stateful === 'infinity_g1' || spec.stateful === 'infinity_g2') {
+      const infDir = path.join(VIEWER_DIR, 'assets', 'infinity');
+      const wasmBuf = await fsp.readFile(path.join(infDir, 'kf_infinity.wasm'));
+      const mod = await WebAssembly.compile(wasmBuf);
+      if (spec.stateful === 'infinity') {
+        const entry = {
+          fingerprint: `infinity-v1/${sha256Hex(wasmBuf)}`,
+          wasmBytes: wasmBuf,
+          module: mod,
+          create: (readBuf, ctx = {}) => new InfinityController(mod, readBuf, {
+            seat: ctx.seat ?? 0, adaptive: true, label: 'Infinity',
+          }),
+        };
+        this.policies.set(id, entry);
+        this.identity[id] = entry.fingerprint;
+        return entry;
+      }
+      if (spec.stateful === 'infinity_g1') {
+        const [metaRaw, wBuf] = await Promise.all([
+          fsp.readFile(path.join(infDir, 'infinity_guide_v1.json'), 'utf8'),
+          fsp.readFile(path.join(infDir, 'infinity_guide_v1.bin')),
+        ]);
+        const guide = new InfinityGuideV1(
+          JSON.parse(metaRaw),
+          new Float32Array(wBuf.buffer.slice(wBuf.byteOffset, wBuf.byteOffset + wBuf.byteLength)),
+        );
+        const entry = {
+          fingerprint: `infinity-g1-v1/${sha256Hex(wasmBuf)}/${sha256Hex(wBuf)}`,
+          wasmBytes: wasmBuf, weights: wBuf, module: mod,
+          create: (readBuf, ctx = {}) => new InfinityController(mod, readBuf, {
+            seat: ctx.seat ?? 0, adaptive: true, guideV1: guide, label: 'Infinity G1',
+          }),
+        };
+        this.policies.set(id, entry);
+        this.identity[id] = entry.fingerprint;
+        return entry;
+      }
+      const [treeBuf, metaRaw, wBuf] = await Promise.all([
+        fsp.readFile(path.join(infDir, 'infinity_g2_tree.wasm')),
+        fsp.readFile(path.join(infDir, 'infinity_guide_v2.json'), 'utf8'),
+        fsp.readFile(path.join(infDir, 'infinity_guide_v2.bin')),
+      ]);
+      const treeMod = await WebAssembly.compile(treeBuf);
+      const guide = new InfinityGuideV2(
+        JSON.parse(metaRaw),
+        new Float32Array(wBuf.buffer.slice(wBuf.byteOffset, wBuf.byteOffset + wBuf.byteLength)),
+        treeMod,
+      );
+      const entry = {
+        fingerprint: `infinity-g2-v1/${sha256Hex(wasmBuf)}/${sha256Hex(treeBuf)}/${sha256Hex(wBuf)}`,
+        wasmBytes: wasmBuf, treeWasmBytes: treeBuf, weights: wBuf, module: mod,
+        create: (readBuf, ctx = {}) => new InfinityController(mod, readBuf, {
+          seat: ctx.seat ?? 0, adaptive: true, guideV2: guide, label: 'Infinity G2',
+        }),
+      };
+      this.policies.set(id, entry);
+      this.identity[id] = entry.fingerprint;
+      return entry;
     }
 
     if (spec.stateful === 'prism2') {
@@ -595,7 +686,7 @@ export class HeadlessTasRuntime {
   }
 
   /** Instantiate an isolated WASM engine + `TasProject` session ready for exact simulation & editing. */
-  async openSession(projectData, { extraControllers = [], initialMapIndex = null } = {}) {
+  async openSession(projectData, { extraControllers = [], initialMapIndex = null, actionCache = null } = {}) {
     await this.init();
     const needed = new Set(extraControllers);
     const addCtrlList = (arr) => { if (Array.isArray(arr)) arr.forEach(c => needed.add(c)); };
@@ -603,6 +694,11 @@ export class HeadlessTasRuntime {
     for (const m of projectData?.maps ?? []) {
       addCtrlList(m.controllers);
       for (const s of m.controllerSegments ?? []) addCtrlList(s.controllers);
+      for (const track of m.generators ?? []) {
+        for (const entry of track ?? []) {
+          if (Array.isArray(entry) && entry[1]) needed.add(entry[1]);
+        }
+      }
     }
     await this.ensureControllers([...needed]);
 
@@ -692,6 +788,7 @@ export class HeadlessTasRuntime {
       roundEnded: () => frozen,
       roundTail: () => wasm.kf_tas_round_tail(handle),
       ammo: () => [wasm.kf_tas_ammo(handle, 0), wasm.kf_tas_ammo(handle, 1)],
+      bulletCount: () => readBuf()[7] | 0,
       deadSeats: () => {
         const buf = readBuf();
         const base = HEADER + (buf[5] | 0) * 4;
@@ -951,7 +1048,10 @@ export class HeadlessTasRuntime {
           maps: projectData.maps.map((m, i) => (i === initialMapIndex ? { ...m, cursor: 0 } : m)),
         };
       }
-      await project.importProjectAsync(importData, { acceptIncompatibleIdentity: true });
+      await project.importProjectAsync(importData, {
+        acceptIncompatibleIdentity: true,
+        ...(actionCache ? { actionCache } : {}),
+      });
     }
     return {
       project,

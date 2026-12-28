@@ -53,6 +53,12 @@ test('Killfield TAS CLI creates, inspects, edits, evaluates, searches, renders P
     assert.equal(created.seed, 582693031);
     assert.ok(fs.existsSync(projPath));
     const original = fs.readFileSync(projPath);
+    const createdDoc = JSON.parse(original.toString('utf8'));
+    assert.equal(createdDoc.source, 'tas');
+    assert.equal(typeof createdDoc.revision, 'string');
+    assert.ok(createdDoc.revision.length > 0);
+    assert.equal(createdDoc.project.tas, true);
+    assert.deepEqual(createdDoc.project.config.mapSeeds, []);
     await assert.rejects(runCli(['clone', projPath, '--title', 'Existing', '--out', projPath]), /EEXIST/);
     assert.deepEqual(fs.readFileSync(projPath), original);
     const clonePath = path.join(tmpDir, 'clone.json');
@@ -132,6 +138,23 @@ test('Killfield TAS CLI creates, inspects, edits, evaluates, searches, renders P
       'trim', projPath, '--map', '0', '--to', '12', '--json',
     ])).stdout);
     assert.equal(trimmed.after.length, 12);
+
+    // 10. next-map advances cleanly once a round finishes and settles (verify via self/opp KO or Laika match)
+    const multiPath = path.join(tmpDir, 'multi-map.json');
+    await runCli([
+      'create', '--title', 'NextMap Test', '--seed', '582693031', '--red', 'laika', '--black', 'hybrid',
+      '--out', multiPath, '--json',
+    ]);
+    await runCli(['edit', multiPath, '--map', '0', '--ops', '0:ai', '--extend', '400', '--until-settle', '--json']);
+    const insp0 = JSON.parse((await runCli(['inspect', multiPath, '--json'])).stdout);
+    if (insp0.maps[0].roundEnded) {
+      const next = JSON.parse((await runCli(['next-map', multiPath, '--json'])).stdout);
+      assert.equal(next.mapIndex, 1);
+      assert.ok(Number.isInteger(next.seed) && next.seed >= 0);
+      const afterDoc = JSON.parse(fs.readFileSync(multiPath, 'utf8'));
+      assert.equal(afterDoc.project.maps.length, 2);
+      assert.ok(afterDoc.actionCache, 'actionCache should be saved');
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

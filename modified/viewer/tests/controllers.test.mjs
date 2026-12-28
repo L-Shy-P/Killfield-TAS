@@ -25,12 +25,13 @@ const policies = new Map(await Promise.all(staticControllers.map(async ({ id, ma
 })));
 const fingerprints = await policyFingerprints(policies, sha256);
 
-test('twenty-one built-in AIs are sorted by parameter tier & version, with Killfield second-last and Laika last', async () => {
+test('twenty-five built-in AIs put neural models first (sorted by tier & version) and algorithmic AIs below a divider', async () => {
   assert.deepEqual(AI_CONTROLLERS.map(({ id }) => id), [
     't10', 't08r2', 't05', 'r21', 'v71',
     'neon3', 'neon3agg', 'neon2', 'prism2', 'neon15', 'neon1',
-    'anchor3', 'fable', 'hybridnight2', 'anchor2', 'hybrid_src', 'hybridnight', 'anchor', 'hybrid',
-    'killfield', 'laika',
+    'anchor3', 'challenge_u38', 'fable', 'hybridnight2', 'anchor2', 'hybrid_src', 'hybridnight', 'anchor', 'hybrid',
+    'infinity_g1', 'infinity_g2',
+    'infinity', 'killfield', 'laika',
   ]);
   assert.equal(CONTROLLER_NAMES.t10, 'T1.0 网络');
   assert.equal(CONTROLLER_NAMES.t08r2, 'T0.8r2 网络');
@@ -39,6 +40,10 @@ test('twenty-one built-in AIs are sorted by parameter tier & version, with Killf
   assert.equal(CONTROLLER_NAMES.anchor3, 'Anchor V3');
   assert.equal(CONTROLLER_NAMES.hybridnight2, 'HybridNight 2');
   assert.equal(CONTROLLER_NAMES.hybrid_src, 'Hybrid (源版)');
+  assert.equal(CONTROLLER_NAMES.challenge_u38, 'KataRun2 u38');
+  assert.equal(CONTROLLER_NAMES.infinity_g1, 'Infinity G1');
+  assert.equal(CONTROLLER_NAMES.infinity_g2, 'Infinity G2');
+  assert.equal(CONTROLLER_NAMES.infinity, 'Infinity (纯搜索)');
   assert.equal(CONTROLLER_NAMES.anchor2, 'Anchor2');
   assert.deepEqual(UPSTREAM_BUILTIN_IDS, ['anchor3', 'hybridnight2', 'hybrid_src']);
   assert.deepEqual(DEFAULT_AUTO_LOAD_MODELS, ['anchor3', 'hybridnight2', 'hybrid_src', 'hybrid']);
@@ -53,9 +58,9 @@ test('twenty-one built-in AIs are sorted by parameter tier & version, with Killf
   assert.equal(hasEvalHeadController('r21'), false);
   assert.equal(isPolicyController('laika'), false);
   assert.equal(isPolicyController('killfield'), false);
-  // Every non-engine model must report an exact or estimated parameter count.
+  // Every non-engine neural model must report an exact or estimated parameter count.
   for (const spec of AI_CONTROLLERS) {
-    if (spec.kind === 'engine') continue;
+    if (spec.kind === 'engine' || spec.pureSearch) continue;
     const count = spec.parameterCount ?? spec.parameterEstimate;
     assert.ok(Number.isSafeInteger(count) && count > 0, `missing parameter count for ${spec.id}`);
   }

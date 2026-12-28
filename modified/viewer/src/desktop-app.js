@@ -2,7 +2,7 @@
  * Desktop App, Incremental Auto-Updater, and On-Demand Large Model Downloader UI controller.
  * Completely dormant when served statically (e.g. Hugging Face Spaces) where `/api/app/info` is absent.
  */
-import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261225a";
+import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261228c";
 
 const APP_API = "/api/app";
 
@@ -576,9 +576,14 @@ export function createDesktopAppController({
         const item = classifyChangelogEntry(line, zh);
         return `<li><span class="dt-chg-tag" data-kind="${item.key}">${escapeHtml(item.label)}</span><span>${escapeHtml(item.text)}</span></li>`;
       }).join("");
+      const isContentDiff = lastCheck.updateKind === "content-diff";
       const metaBits = [formatBytes(lastCheck.deltaBytes)];
+      if (lastCheck.changedCount) metaBits.unshift(zh ? `${lastCheck.changedCount} 个文件差异` : `${lastCheck.changedCount} changed`);
       if (sourcesText) metaBits.push(sourcesText);
-      statusBadge = `<span class="dt-pill dt-pill-warn">${zh ? `v${escapeHtml(lastCheck.remoteVersion)} 可更新` : `v${escapeHtml(lastCheck.remoteVersion)} available`}</span>`;
+      statusBadge = `<span class="dt-pill dt-pill-warn">${isContentDiff
+        ? (zh ? `内容差异 · ${lastCheck.changedCount || 0} 文件` : `${lastCheck.changedCount || 0} files differ`)
+        : (zh ? `v${escapeHtml(lastCheck.remoteVersion)} 可更新` : `v${escapeHtml(lastCheck.remoteVersion)} available`)}</span>`;
+      const actionLabel = isContentDiff ? (zh ? "更新 / 修复" : "Repair / Update") : (zh ? "立即更新" : "Update");
       updateExpand = `
         <div class="dt-update-card">
           <div class="dt-update-top">
@@ -588,12 +593,15 @@ export function createDesktopAppController({
             </div>
             ${lastCheck.shellUpdateRequired
               ? `<span class="dt-pill dt-pill-err">${zh ? `需安装包 v${escapeHtml(lastCheck.minShellVersion)}` : `Installer v${escapeHtml(lastCheck.minShellVersion)}`}</span>`
-              : `<button type="button" class="dt-btn dt-btn-accent" id="desktop-apply-update">${zh ? "立即更新" : "Update"}</button>`}
+              : `<button type="button" class="dt-btn dt-btn-accent" id="desktop-apply-update">${actionLabel}</button>`}
           </div>
           ${notes ? `<ul class="dt-update-notes">${notes}</ul>` : ""}
         </div>`;
     } else if (lastCheck) {
-      statusBadge = `<span class="dt-pill dt-pill-ok">${zh ? "已是最新" : "Up to date"}</span>`;
+      const okLabel = lastCheck.contentMatch
+        ? (zh ? "校验一致" : "Verified")
+        : (zh ? "已是最新" : "Up to date");
+      statusBadge = `<span class="dt-pill dt-pill-ok">${okLabel}</span>`;
     }
 
     const heroMeta = lastCheck && sourcesText

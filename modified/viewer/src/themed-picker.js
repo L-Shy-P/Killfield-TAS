@@ -9,14 +9,14 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&'
 
 export function pickerMarkup({ id, label, options, value, theme = '', compact = false }) {
   const choices = options.map((option) => typeof option === 'string' ? { value: option, label: option } : option);
-  const selected = choices.find((option) => String(option.value) === String(value)) ?? choices[0];
+  const selected = choices.find((option) => !option.separator && String(option.value) === String(value)) ?? choices.find((option) => !option.separator);
   if (!selected) throw new Error('Picker needs at least one option');
   const classes = ['controller-picker', compact ? 'picker-compact' : '', theme ? `role-${theme}` : ''].filter(Boolean).join(' ');
   return `<div class="${classes}" data-theme-picker data-select-id="${escapeHtml(id)}" data-label-id="${escapeHtml(id)}-label">
     <span id="${escapeHtml(id)}-label">${escapeHtml(label)}</span>
     <button type="button" class="controller-trigger" aria-haspopup="listbox" aria-expanded="false"><span>${escapeHtml(selected.label)}</span><i aria-hidden="true"></i></button>
-    <div id="${escapeHtml(id)}-menu" class="controller-menu" role="listbox" aria-hidden="true">${choices.map((option) => `<button type="button" role="option" data-value="${escapeHtml(option.value)}" aria-selected="${String(option.value) === String(selected.value)}"${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}</button>`).join('')}</div>
-    <select id="${escapeHtml(id)}" class="native-controller-select" tabindex="-1" aria-hidden="true">${choices.map((option) => `<option value="${escapeHtml(option.value)}"${String(option.value) === String(selected.value) ? ' selected' : ''}${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select>
+    <div id="${escapeHtml(id)}-menu" class="controller-menu" role="listbox" aria-hidden="true">${choices.map((option) => option.separator ? '<div class="controller-menu-sep" role="separator" aria-hidden="true"></div>' : `<button type="button" role="option" data-value="${escapeHtml(option.value)}" aria-selected="${String(option.value) === String(selected.value)}"${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}</button>`).join('')}</div>
+    <select id="${escapeHtml(id)}" class="native-controller-select" tabindex="-1" aria-hidden="true">${choices.filter((option) => !option.separator).map((option) => `<option value="${escapeHtml(option.value)}"${String(option.value) === String(selected.value) ? ' selected' : ''}${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select>
   </div>`;
 }
 
@@ -39,7 +39,7 @@ function position(record) {
   const box = record.trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   if (box.bottom <= 0 || box.top >= viewport.clientHeight) { closePickers(); return; }
-  const preferred = Math.max(record.picker.getBoundingClientRect().width + 2, box.width, 128);
+  const preferred = Math.max(record.picker.getBoundingClientRect().width + 2, box.width, 158);
   const { width, left } = pickerPopupWidth(box.right, preferred, viewport.clientWidth);
   const popup = record.popup;
   const below = viewport.clientHeight - box.bottom - 14;

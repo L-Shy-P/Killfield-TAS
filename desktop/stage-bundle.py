@@ -95,6 +95,12 @@ def stage_app(*, include_large_models: bool = False) -> None:
         if src.is_file():
             shutil.copy2(src, STAGE_APP_DIR / fname)
 
+    # 1b. Headless LLM TAS CLI & agent skill docs (tiny ~130 KB)
+    for rel_dir in ("tools", ".agents/skills/killfield-tas-editor"):
+        src_dir = ROOT / rel_dir
+        if src_dir.is_dir():
+            shutil.copytree(src_dir, STAGE_APP_DIR / rel_dir)
+
     # 2. Embedded Python runtime (zero external Python requirement on user PCs)
     runtime_src = ROOT / "runtime"
     if runtime_src.is_dir():

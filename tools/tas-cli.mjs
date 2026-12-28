@@ -46,7 +46,8 @@ Commands:
   state <project> --frame F [opts]     Inspect tanks, bullets, LOS, threats, ASCII maze (--map M --ascii --eval model)
   timeline <project> [opts]            Show frame-by-frame inputs & events (--map M --from A --to B --eval model)
   eval <project> --frame F [opts]      Run real AI scoring (9-move + fire + WDL) or range blunder scan (--to F2 --model t08r2)
-  edit <project> --ops <dsl> [opts]    Apply batch edits & re-simulate (--map M --seat 0 --extend N --dry-run --file ops.json)
+  edit <project> --ops <dsl> [opts]    Apply batch edits & re-simulate (--map M --seat 0 --extend N --until-settle --dry-run --file ops.json)
+  next-map <project> [opts]            Finish neutral settlement on last map and advance to the next map (--dry-run --ascii)
   adopt-ai <project> --from A --to B   Roll out & apply an AI model over a frame range (--model t08r2 --seat 0 --dry-run)
   search <project> --from A [opts]     Fast WASM branch search (--horizon 30 --goal win|kill|survive --seat 0 --apply)
   render <project> --out <file> [opts] Render PNG/SVG frame or multi-frame contact sheet (--frame F | --frames A,B,C --trail 15)
@@ -120,6 +121,14 @@ async function simulateMapToEnd(project, mapIndex) {
   const st = analyzeRenderBuffer(project.adapter.readRender(), null, project.adapter.ammo?.(), project.roles);
   const deaths = m.markers?.deaths ?? [null, null];
   const redSeat = project.isRedSeat(1) ? 1 : 0;
+  const redDeath = deaths[redSeat] ?? null;
+  const blackDeath = deaths[1 - redSeat] ?? null;
+  let winner = null;
+  if (project.roundEnded) {
+    if (blackDeath != null && redDeath == null) winner = 'red';
+    else if (redDeath != null && blackDeath == null) winner = 'black';
+    else if (redDeath != null && blackDeath != null) winner = 'draw';
+  }
   return {
     mapIndex,
     seed: mapSeed(project.config, mapIndex),
@@ -128,12 +137,13 @@ async function simulateMapToEnd(project, mapIndex) {
     controllers: project.controllersAt(0, mapIndex),
     roles: [...project.roles],
     markers: {
-      redDeath: deaths[redSeat] ?? null,
-      blackDeath: deaths[1 - redSeat] ?? null,
+      redDeath,
+      blackDeath,
       settlement: m.markers?.settlement ?? null,
       end: m.markers?.end ?? null,
     },
     roundEnded: project.roundEnded,
+    winner,
     scores: st.scores,
     alive: [!!st.tanks[0]?.alive, !!st.tanks[1]?.alive],
   };
@@ -199,7 +209,12 @@ async function main() {
     const red = String(flags.red ?? 'manual');
     const black = String(flags.black ?? 'hybrid');
     await runtime.ensureControllers([red, black]);
-    const session = await runtime.openSession({ config: { seed, controllers: [red, black] } });
+    const config = {
+      seed,
+      controllers: [red, black],
+      ...(flags.chained ? {} : { mapSeeds: [] }),
+    };
+    const session = await runtime.openSession({ config });
     try {
       const exported = session.project.exportProject();
       const id = crypto.randomUUID();
@@ -207,9 +222,14 @@ async function main() {
       const outPath = flags.out
         ? path.resolve(flags.out)
         : path.join(PROJECTS_DIR, dateDir, `${sanitizeFileName(title)}.json`);
-      const saved = saveProjectEnvelope(outPath, { id, title, revision: 0 }, exported, { create: true });
-      const result = { id: saved.id, title: saved.title, seed, controllers: [red, black], file: outPath, relPath: path.relative(REPO_ROOT, outPath).replace(/\\/g, '/') };
-      printOutput(result, r => `Created TAS project "${r.title}"\n  id:          ${r.id}\n  seed:        ${r.seed}\n  controllers: ${r.controllers[0]} vs ${r.controllers[1]}\n  file:        ${r.relPath}`, asJson);
+      const saved = saveProjectEnvelope(
+        outPath,
+        { id, title, revision: crypto.randomUUID(), source: 'tas' },
+        exported,
+        { create: true, actionCache: session.project.exportActionCache() },
+      );
+      const result = { id: saved.id, title: saved.title, seed, mapMode: flags.chained ? 'chained' : 'random', controllers: [red, black], file: outPath, relPath: path.relative(REPO_ROOT, outPath).replace(/\\/g, '/') };
+      printOutput(result, r => `Created TAS project "${r.title}"\n  id:          ${r.id}\n  seed:        ${r.seed} (${r.mapMode})\n  controllers: ${r.controllers[0]} vs ${r.controllers[1]}\n  file:        ${r.relPath}`, asJson);
     } finally {
       session.dispose();
     }
@@ -225,7 +245,20 @@ async function main() {
     const outPath = flags.out
       ? path.resolve(flags.out)
       : path.join(PROJECTS_DIR, dateDir, `${sanitizeFileName(title)}.json`);
-    const saved = saveProjectEnvelope(outPath, { id, title, revision: 0 }, project, { create: true });
+    const saved = saveProjectEnvelope(
+      outPath,
+      {
+        id,
+        title,
+        revision: crypto.randomUUID(),
+        source: envelope.source ?? (project.tas === false ? 'match' : 'tas'),
+        favorite: !!envelope.favorite,
+        archived: !!envelope.archived,
+        ...(envelope.matchMeta ? { matchMeta: envelope.matchMeta } : {}),
+      },
+      project,
+      { create: true, actionCache: envelope.actionCache ?? null },
+    );
     const result = { id: saved.id, title: saved.title, from: path.relative(REPO_ROOT, srcFile).replace(/\\/g, '/'), file: outPath, relPath: path.relative(REPO_ROOT, outPath).replace(/\\/g, '/') };
     printOutput(result, r => `Cloned "${r.from}" -> "${r.title}"\n  id:   ${r.id}\n  file: ${r.relPath}`, asJson);
     return;
@@ -237,7 +270,11 @@ async function main() {
   const evalModel = flags.eval || flags.model ? String(flags.eval || flags.model) : null;
   const extraControllers = evalModel && evalModel !== 'true' && evalModel !== 'follow' ? [evalModel] : [];
   const requestedMap = flags.map != null && flags.map !== true ? Number(flags.map) : (cmd === 'inspect' ? 0 : null);
-  const handle = await runtime.openSession(projJson, { extraControllers, initialMapIndex: requestedMap });
+  const handle = await runtime.openSession(projJson, {
+    extraControllers,
+    initialMapIndex: requestedMap,
+    actionCache: envelope.actionCache ?? null,
+  });
   const { project, adapter } = handle;
 
   try {
@@ -264,7 +301,7 @@ async function main() {
           `File:    ${d.file}  (rev ${d.revision})`,
           `Sides:   Red=${d.controllers[redSeat]} (${CONTROLLER_NAMES[d.controllers[redSeat]] ?? d.controllers[redSeat]}) [seat ${redSeat}] vs Black=${d.controllers[blackSeat]} (${CONTROLLER_NAMES[d.controllers[blackSeat]] ?? d.controllers[blackSeat]}) [seat ${blackSeat}]`,
           `Maps (${d.maps.length}):`,
-          '  Idx  Seed        Len  RedKO  BlkKO  Settle  End  Score  Status',
+          '  Idx  Seed        Len  RedKO  BlkKO  Settle  End  Score  Winner  Status',
         ];
         for (const m of d.maps) {
           const mk = m.markers ?? {};
@@ -273,7 +310,7 @@ async function main() {
             `  ${String(m.mapIndex).padStart(3)}  ${String(m.seed).padEnd(10)}  ${String(m.length).padStart(3)}  ` +
             `${String(mk.redDeath ?? '-').padStart(5)}  ${String(mk.blackDeath ?? '-').padStart(5)}  ` +
             `${String(mk.settlement ?? '-').padStart(6)}  ${String(mk.end ?? '-').padStart(3)}  ` +
-            `${m.scores[0]}-${m.scores[1]}    ${status}`,
+            `${m.scores[0]}-${m.scores[1]}    ${String(m.winner ?? '-').padEnd(6)}  ${status}`,
           );
         }
         return lines.join('\n');
@@ -570,19 +607,75 @@ async function main() {
         await project.seekAsync(m.inputs.length);
         while (m.inputs.length < targetLen && !project.roundEnded) project.step([0, 0]);
       }
+      // Optionally advance pure neutral [0, 0] frames through the 75-frame settlement window until round ends.
+      if (flags['until-settle']) {
+        await project.seekAsync(m.inputs.length);
+        if (project.canAutoCompleteSettlement()) {
+          project.autoCompleteSettlement();
+        } else {
+          let settleGuard = 0;
+          while (!project.roundEnded && settleGuard++ < 100) {
+            const dead = adapter.deadSeats?.() ?? [];
+            if (dead.length === 0) break;
+            project.step([0, 0]);
+          }
+          if (project.canAutoCompleteSettlement()) project.autoCompleteSettlement();
+        }
+      }
       const after = await simulateMapToEnd(project, mapIndex);
       const saved = !flags['dry-run'];
       if (saved) {
-        saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport });
+        saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport, actionCache: project.exportActionCache() });
       }
       const payload = { mapIndex, dryRun: !saved, appliedOps: ops.length, before, after };
       printOutput(payload, (d) => {
         const b = d.before, a = d.after;
         return [
           `${d.dryRun ? '[DRY-RUN] ' : '[SAVED] '}Edited Map ${d.mapIndex} (${d.appliedOps} op(s)):`,
-          `  Before: len=${b.length} redKO=${b.markers.redDeath ?? '-'} blkKO=${b.markers.blackDeath ?? '-'} settle=${b.markers.settlement ?? '-'} score=${b.scores[0]}-${b.scores[1]}`,
-          `  After:  len=${a.length} redKO=${a.markers.redDeath ?? '-'} blkKO=${a.markers.blackDeath ?? '-'} settle=${a.markers.settlement ?? '-'} score=${a.scores[0]}-${a.scores[1]}`,
+          `  Before: len=${b.length} redKO=${b.markers.redDeath ?? '-'} blkKO=${b.markers.blackDeath ?? '-'} settle=${b.markers.settlement ?? '-'} score=${b.scores[0]}-${b.scores[1]} winner=${b.winner ?? '-'}`,
+          `  After:  len=${a.length} redKO=${a.markers.redDeath ?? '-'} blkKO=${a.markers.blackDeath ?? '-'} settle=${a.markers.settlement ?? '-'} score=${a.scores[0]}-${a.scores[1]} winner=${a.winner ?? '-'}`,
         ].join('\n');
+      }, asJson);
+      return;
+    }
+
+    if (cmd === 'next-map') {
+      const lastIndex = project.maps.length - 1;
+      await project.selectMap(lastIndex);
+      await project.seekAsync(project.maps[lastIndex].inputs.length);
+      if (project.canAutoCompleteSettlement()) {
+        project.autoCompleteSettlement();
+      }
+      if (!project.roundEnded) {
+        throw new Error(`Map ${lastIndex} has not ended/settled yet (frame=${project.frame}, len=${project.maps[lastIndex].inputs.length}). Finish the round and settle first (e.g. edit --until-settle).`);
+      }
+      const newMapIndex = await project.advanceToNextMap();
+      const saved = !flags['dry-run'];
+      if (saved) {
+        saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport, actionCache: project.exportActionCache() });
+      }
+      const buf = Float32Array.from(adapter.readRender());
+      const state = analyzeRenderBuffer(buf, null, adapter.ammo?.(), project.roles);
+      const payload = {
+        dryRun: !saved,
+        previousMapIndex: lastIndex,
+        mapIndex: newMapIndex,
+        seed: mapSeed(project.config, newMapIndex),
+        scores: state.scores,
+        maze: state.maze,
+        tanks: state.tanks,
+        tactical: state.tactical,
+        ascii: flags.ascii ? renderAsciiMaze(state) : undefined,
+      };
+      printOutput(payload, (d) => {
+        const lines = [
+          `${d.dryRun ? '[DRY-RUN] ' : '[SAVED] '}Advanced to Map ${d.mapIndex} (seed=${d.seed}) · Score ${d.scores[0]}-${d.scores[1]} · Maze ${d.maze.cols}x${d.maze.rows}`,
+        ];
+        if (d.tactical) {
+          lines.push(`Tactical: dist=${d.tactical.distance} (${d.tactical.distanceCells} cells) LOS=${d.tactical.directLineOfSight} redAimErr=${d.tactical.redAimErrorDeg}° blackAimErr=${d.tactical.blackAimErrorDeg}°`);
+        }
+        if (d.ascii) lines.push('', d.ascii);
+        return lines.join('\n');
       }, asJson);
       return;
     }
@@ -619,7 +712,7 @@ async function main() {
       }
       const after = await simulateMapToEnd(project, mapIndex);
       const saved = !flags['dry-run'];
-      if (saved) saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport });
+      if (saved) saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport, actionCache: project.exportActionCache() });
       printOutput({ mapIndex, seat, model, dryRun: !saved, appliedCount: applied.length, before, after }, (d) => [
         `${d.dryRun ? '[DRY-RUN] ' : '[SAVED] '}Adopted ${d.model} on seat ${d.seat} for ${d.appliedCount} frame(s) [${from}..${from + Math.max(0, d.appliedCount - 1)}]:`,
         `  Before: len=${d.before.length} redKO=${d.before.markers.redDeath ?? '-'} blkKO=${d.before.markers.blackDeath ?? '-'} score=${d.before.scores[0]}-${d.before.scores[1]}`,
@@ -655,7 +748,7 @@ async function main() {
           }
         }
         appliedSummary = await simulateMapToEnd(project, mapIndex);
-        saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport });
+        saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport, actionCache: project.exportActionCache() });
       }
       printOutput({ mapIndex, seat, fromFrame, horizon, goal, candidates: results, applied: appliedSummary }, (d) => {
         const lines = [`Search Map ${d.mapIndex} from F${d.fromFrame} (horizon=${d.horizon}, goal=${d.goal}, seat=${d.seat}):`];
@@ -728,7 +821,7 @@ async function main() {
       project.maps[mapIndex].inputs.length = Math.min(to, project.maps[mapIndex].inputs.length);
       project.maps[mapIndex].actions.length = Math.min(to, project.maps[mapIndex].actions.length);
       const after = await simulateMapToEnd(project, mapIndex);
-      if (!flags['dry-run']) saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport });
+      if (!flags['dry-run']) saveProjectEnvelope(projectFile, envelope, project.exportProject(), { isRawExport, actionCache: project.exportActionCache() });
       printOutput({ mapIndex, before, after }, d => `Trimmed Map ${d.mapIndex}: ${d.before.length} -> ${d.after.length} frames`, asJson);
       return;
     }

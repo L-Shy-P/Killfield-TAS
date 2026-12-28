@@ -2,6 +2,7 @@
 
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,8 +18,142 @@ use std::os::windows::ffi::OsStrExt;
 
 const FOOTER_MAGIC: &[u8; 8] = b"KFSETUP1";
 const FOOTER_LEN: u64 = 40;
+const INSTALL_HASHES_REL: &str = "resources/app/install-hashes.json";
 const APP_VERSION: &str = env!("KILLFIELD_APP_VERSION");
 const UNINSTALL_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KillfieldTAS";
+
+// Minimal zero-dependency FIPS 180-4 SHA-256 for real installer content verification.
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[4*i], block[4*i+1], block[4*i+2], block[4*i+3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len += data.len() as u64;
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                Self::compress(&mut self.h, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: &[u8; 64] = data[..64].try_into().unwrap();
+            Self::compress(&mut self.h, block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len * 8;
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            let pad = 64 - self.buf_len;
+            self.update(&vec![0u8; pad]);
+        }
+        let pad_zero = 56 - self.buf_len;
+        self.update(&vec![0u8; pad_zero]);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress(&mut self.h, &self.buf);
+        let mut out = String::with_capacity(64);
+        for word in self.h {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{word:08x}");
+        }
+        out
+    }
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut f = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallHashesManifest {
+    #[serde(default)]
+    content_hash: String,
+    #[serde(default)]
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+struct HashCheckSummary {
+    existing_content_hash: Option<String>,
+    package_content_hash: Option<String>,
+    content_match: bool,
+    changed_files_count: u32,
+    missing_files_count: u32,
+    modified_files_count: u32,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct SetupFooter {
@@ -38,6 +173,7 @@ struct InstallerState {
     required_bytes: u64,
     total_files: u32,
     detected_region: String,
+    package_manifest: Option<InstallHashesManifest>,
 }
 
 struct PendingSelfCleanup(Mutex<Option<PathBuf>>);
@@ -50,6 +186,12 @@ struct InstallerContextDto {
     default_install_dir: String,
     default_data_dir: String,
     existing_version: Option<String>,
+    existing_content_hash: Option<String>,
+    package_content_hash: Option<String>,
+    content_match: bool,
+    changed_files_count: u32,
+    missing_files_count: u32,
+    modified_files_count: u32,
     required_bytes: u64,
     free_bytes: Option<u64>,
     detected_region: String,
@@ -61,6 +203,12 @@ struct InstallerContextDto {
 struct TargetDirInfo {
     free_bytes: Option<u64>,
     existing_version: Option<String>,
+    existing_content_hash: Option<String>,
+    package_content_hash: Option<String>,
+    content_match: bool,
+    changed_files_count: u32,
+    missing_files_count: u32,
+    modified_files_count: u32,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +268,7 @@ fn read_footer(path: &Path) -> io::Result<SetupFooter> {
     })
 }
 
-fn peek_archive_header(setup_exe: &Path, footer: SetupFooter) -> io::Result<(u32, u64)> {
+fn peek_archive_header(setup_exe: &Path, footer: SetupFooter) -> io::Result<(u32, u64, Option<InstallHashesManifest>)> {
     let mut f = File::open(setup_exe)?;
     f.seek(SeekFrom::Start(footer.app_offset))?;
     let mut dec = ZlibDecoder::new(f.take(footer.app_len));
@@ -128,7 +276,97 @@ fn peek_archive_header(setup_exe: &Path, footer: SetupFooter) -> io::Result<(u32
     dec.read_exact(&mut hdr)?;
     let total_files = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
     let total_bytes = u64::from_le_bytes(hdr[4..12].try_into().unwrap());
-    Ok((total_files, total_bytes))
+    let mut pkg_manifest = None;
+    if total_files > 0 {
+        let mut plen_buf = [0u8; 2];
+        if dec.read_exact(&mut plen_buf).is_ok() {
+            let plen = u16::from_le_bytes(plen_buf) as usize;
+            let mut path_bytes = vec![0u8; plen];
+            if dec.read_exact(&mut path_bytes).is_ok() {
+                if let Ok(rel_str) = String::from_utf8(path_bytes) {
+                    if rel_str == INSTALL_HASHES_REL {
+                        let mut flen_buf = [0u8; 8];
+                        if dec.read_exact(&mut flen_buf).is_ok() {
+                            let flen = u64::from_le_bytes(flen_buf);
+                            if flen <= 16 * 1024 * 1024 {
+                                let mut raw = vec![0u8; flen as usize];
+                                if dec.read_exact(&mut raw).is_ok() {
+                                    pkg_manifest = serde_json::from_slice::<InstallHashesManifest>(&raw).ok();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((total_files, total_bytes, pkg_manifest))
+}
+
+fn verify_installed_hashes(install_dir: &Path, pkg_manifest: Option<&InstallHashesManifest>) -> HashCheckSummary {
+    let pkg_hash = pkg_manifest
+        .map(|m| m.content_hash.clone())
+        .filter(|s| !s.is_empty());
+    let installed_manifest_hash = fs::read_to_string(install_dir.join("resources").join("app").join("install-hashes.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<InstallHashesManifest>(&s).ok())
+        .map(|m| m.content_hash)
+        .filter(|s| !s.is_empty());
+
+    let Some(manifest) = pkg_manifest else {
+        return HashCheckSummary {
+            existing_content_hash: installed_manifest_hash,
+            package_content_hash: pkg_hash,
+            content_match: false,
+            changed_files_count: 0,
+            missing_files_count: 0,
+            modified_files_count: 0,
+        };
+    };
+
+    if !install_dir.join("Killfield TAS.exe").is_file() {
+        let total = manifest.files.len() as u32;
+        return HashCheckSummary {
+            existing_content_hash: None,
+            package_content_hash: pkg_hash,
+            content_match: false,
+            changed_files_count: total,
+            missing_files_count: total,
+            modified_files_count: 0,
+        };
+    }
+
+    let mut missing: u32 = 0;
+    let mut modified: u32 = 0;
+    let mut disk_digest = Sha256::new();
+    for (rel, expected_sha) in &manifest.files {
+        let Ok(rel_path) = sanitize_rel_path(rel) else {
+            modified += 1;
+            continue;
+        };
+        let target = install_dir.join(&rel_path);
+        match sha256_file(&target) {
+            Ok(actual) => {
+                disk_digest.update(format!("{rel}:{actual}\n").as_bytes());
+                if !actual.eq_ignore_ascii_case(expected_sha) {
+                    modified += 1;
+                }
+            }
+            Err(_) => {
+                disk_digest.update(format!("{rel}:missing\n").as_bytes());
+                missing += 1;
+            }
+        }
+    }
+    let changed = missing + modified;
+    HashCheckSummary {
+        existing_content_hash: Some(disk_digest.finalize_hex()),
+        package_content_hash: pkg_hash,
+        content_match: changed == 0,
+        changed_files_count: changed,
+        missing_files_count: missing,
+        modified_files_count: modified,
+    }
 }
 
 fn sanitize_rel_path(raw: &str) -> Result<PathBuf, String> {
@@ -684,6 +922,21 @@ fn perform_install(
         let _ = fs::remove_file(&portable_flag);
     }
 
+    // Clear stale same-version/older hot-update overlays so freshly installed files take effect cleanly.
+    let overlay_dir = if options.portable_mode {
+        install_dir.join("userdata").join("app-overlay")
+    } else {
+        default_local_app_data().join("Killfield TAS").join("userdata").join("app-overlay")
+    };
+    if let Ok(raw) = fs::read_to_string(overlay_dir.join("overlay-meta.json")) {
+        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let ov_ver = meta.get("version").and_then(|v| v.as_str()).unwrap_or("0.0.0");
+            if !ov_ver.is_empty() && compare_semver_str(ov_ver, APP_VERSION) != std::cmp::Ordering::Greater {
+                let _ = fs::remove_dir_all(&overlay_dir);
+            }
+        }
+    }
+
     // Install self (compact UI binary, ~4 MB) as the dedicated modern uninstaller
     let uninst_dest = install_dir.join("Uninstall Killfield TAS.exe");
     if let Ok(cur_exe) = env::current_exe() {
@@ -949,30 +1202,106 @@ fn is_windows_dark_mode() -> bool {
     false
 }
 
-#[tauri::command]
-fn get_installer_context(state: State<'_, InstallerState>) -> InstallerContextDto {
-    let existing_version = detect_existing_version(&state.default_install_dir);
-    let free_bytes = get_free_disk_bytes(&state.default_install_dir);
-    InstallerContextDto {
-        mode: state.mode.clone(),
-        version: APP_VERSION.to_string(),
-        default_install_dir: state.default_install_dir.to_string_lossy().to_string(),
-        default_data_dir: state.default_data_dir.to_string_lossy().to_string(),
-        existing_version,
-        required_bytes: state.required_bytes,
-        free_bytes,
-        detected_region: state.detected_region.clone(),
-        total_files: state.total_files,
+fn compare_semver_str(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let pa = parse(a);
+    let pb = parse(b);
+    let n = pa.len().max(pb.len()).max(3);
+    for i in 0..n {
+        let da = *pa.get(i).unwrap_or(&0);
+        let db = *pb.get(i).unwrap_or(&0);
+        match da.cmp(&db) {
+            std::cmp::Ordering::Equal => {}
+            ord => return ord,
+        }
     }
+    std::cmp::Ordering::Equal
 }
 
 #[tauri::command]
-fn inspect_target_dir(path: String) -> TargetDirInfo {
+async fn get_installer_context(state: State<'_, InstallerState>) -> Result<InstallerContextDto, String> {
+    let dir = state.default_install_dir.clone();
+    let data_dir = state.default_data_dir.clone();
+    let mode = state.mode.clone();
+    let req = state.required_bytes;
+    let region = state.detected_region.clone();
+    let total_files = state.total_files;
+    let manifest = state.package_manifest.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let existing_version = detect_existing_version(&dir);
+        let free_bytes = get_free_disk_bytes(&dir);
+        let hs = if existing_version.is_some() {
+            verify_installed_hashes(&dir, manifest.as_ref())
+        } else {
+            HashCheckSummary {
+                existing_content_hash: None,
+                package_content_hash: manifest.as_ref().map(|m| m.content_hash.clone()).filter(|s| !s.is_empty()),
+                content_match: false,
+                changed_files_count: total_files,
+                missing_files_count: total_files,
+                modified_files_count: 0,
+            }
+        };
+        InstallerContextDto {
+            mode,
+            version: APP_VERSION.to_string(),
+            default_install_dir: dir.to_string_lossy().to_string(),
+            default_data_dir: data_dir.to_string_lossy().to_string(),
+            existing_version,
+            existing_content_hash: hs.existing_content_hash,
+            package_content_hash: hs.package_content_hash,
+            content_match: hs.content_match,
+            changed_files_count: hs.changed_files_count,
+            missing_files_count: hs.missing_files_count,
+            modified_files_count: hs.modified_files_count,
+            required_bytes: req,
+            free_bytes,
+            detected_region: region,
+            total_files,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_target_dir(state: State<'_, InstallerState>, path: String) -> Result<TargetDirInfo, String> {
     let p = PathBuf::from(path.trim());
-    TargetDirInfo {
-        free_bytes: get_free_disk_bytes(&p),
-        existing_version: detect_existing_version(&p),
-    }
+    let manifest = state.package_manifest.clone();
+    let total_files = state.total_files;
+    tauri::async_runtime::spawn_blocking(move || {
+        let existing_version = detect_existing_version(&p);
+        let hs = if existing_version.is_some() {
+            verify_installed_hashes(&p, manifest.as_ref())
+        } else {
+            HashCheckSummary {
+                existing_content_hash: None,
+                package_content_hash: manifest.as_ref().map(|m| m.content_hash.clone()).filter(|s| !s.is_empty()),
+                content_match: false,
+                changed_files_count: total_files,
+                missing_files_count: total_files,
+                modified_files_count: 0,
+            }
+        };
+        TargetDirInfo {
+            free_bytes: get_free_disk_bytes(&p),
+            existing_version,
+            existing_content_hash: hs.existing_content_hash,
+            package_content_hash: hs.package_content_hash,
+            content_match: hs.content_match,
+            changed_files_count: hs.changed_files_count,
+            missing_files_count: hs.missing_files_count,
+            modified_files_count: hs.modified_files_count,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1233,9 +1562,9 @@ fn main() {
         default_local_app_data().join("Killfield TAS").join("userdata")
     };
 
-    let (total_files, required_bytes) = match (setup_exe.as_deref(), footer) {
-        (Some(se), Some(ft)) => peek_archive_header(se, ft).unwrap_or((220, 72 * 1024 * 1024)),
-        _ => (220, 72 * 1024 * 1024),
+    let (total_files, required_bytes, package_manifest) = match (setup_exe.as_deref(), footer) {
+        (Some(se), Some(ft)) => peek_archive_header(se, ft).unwrap_or((220, 72 * 1024 * 1024, None)),
+        _ => (220, 72 * 1024 * 1024, None),
     };
 
     let state = InstallerState {
@@ -1247,6 +1576,7 @@ fn main() {
         required_bytes,
         total_files,
         detected_region: detect_region(),
+        package_manifest,
     };
 
     let app = tauri::Builder::default()

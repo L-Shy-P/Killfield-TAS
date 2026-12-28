@@ -9,11 +9,44 @@ Binary layout:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import struct
+import tempfile
 import zlib
 
 FOOTER_MAGIC = b"KFSETUP1"
+INSTALL_HASHES_REL = "resources/app/install-hashes.json"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(256 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_install_hashes_manifest(entries: list[tuple[str, Path]], version: str) -> dict:
+    files: dict[str, str] = {}
+    for rel, src in entries:
+        if rel == INSTALL_HASHES_REL:
+            continue
+        files[rel] = sha256_file(src)
+    digest = hashlib.sha256()
+    for rel in sorted(files):
+        digest.update(f"{rel}:{files[rel]}\n".encode("utf-8"))
+    return {
+        "format": "killfield-tas-install-hashes",
+        "schema": 1,
+        "version": version,
+        "contentHash": digest.hexdigest(),
+        "files": files,
+    }
 
 
 def pack_zlib_entries(entries: list[tuple[str, Path]], level: int = 9) -> tuple[bytes, int, int]:
@@ -83,7 +116,24 @@ def build_installer(
         level=9,
     )
     app_entries = collect_app_entries(app_exe, wv2_dll, staged_app_dir)
-    app_blob, app_files, app_raw = pack_zlib_entries(app_entries, level=9)
+    app_entries = [(rel, src) for rel, src in app_entries if rel != INSTALL_HASHES_REL]
+    app_ver_path = staged_app_dir / "app-version.json"
+    pkg_version = "0.0.0"
+    if app_ver_path.is_file():
+        try:
+            pkg_version = str(json.loads(app_ver_path.read_text(encoding="utf-8")).get("version") or "0.0.0")
+        except Exception:
+            pass
+    install_manifest = build_install_hashes_manifest(app_entries, pkg_version)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
+        json.dump(install_manifest, tf, ensure_ascii=False, separators=(",", ":"))
+        manifest_tmp = Path(tf.name)
+    try:
+        # Place install-hashes.json FIRST so the installer reads it in <2 ms without scanning the whole archive.
+        ordered_entries = [(INSTALL_HASHES_REL, manifest_tmp), *app_entries]
+        app_blob, app_files, app_raw = pack_zlib_entries(ordered_entries, level=9)
+    finally:
+        manifest_tmp.unlink(missing_ok=True)
 
     ui_offset = len(stub_bytes)
     ui_len = len(ui_blob)

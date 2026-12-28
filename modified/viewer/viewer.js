@@ -44,11 +44,12 @@ import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
   syncControllerLanguage,
   controllerSpec, isPolicyController, isStatefulController, isObserverController,
+  isAlgorithmicController, isInfinityController,
   hasEvalHeadController, isV7Controller, loadCorePolicies, ensurePolicyLoaded,
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=tas-release-20261225a";
+} from "./src/controllers.js?v=tas-release-20261228c";
 import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
 import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261225a";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
@@ -59,7 +60,7 @@ import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCance
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261216a";
 import { ProjectLibrary, selectStartupTasProject } from "./src/tas-project-library.js?v=tas-release-20261227a";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261227a";
+import { TasUI } from "./src/tas-ui.js?v=tas-release-20261228e";
 import { MapLibrary, canonicalMapHash, isMapOversizedForAi, hasMapHoles, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261225a";
 import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261225a";
 import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261227a";
@@ -69,7 +70,7 @@ import {
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
 } from "./src/tas-ranked-replay.js?v=tas-release-20261227a";
 import { createTasVideoEncoder, preserveFrozenBullets, FrozenBulletTracker } from "./src/tas-video.js?v=tas-release-20261216c";
-import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261225a";
+import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261228c";
 import {
   THEME_PREFS, UI_MODES, PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
   ENTITY_DEFAULTS, MAP_DEFAULTS, MAP_COLOR_PRESETS,
@@ -3331,6 +3332,10 @@ function describeBuiltinModel(spec) {
   if (spec.stateful === "t08r2") return zh ? "观测网络 KFR2 v4 · 搜索 + 局势评估" : "Observer KFR2 v4 · Search + WDL";
   if (spec.stateful === "t05") return zh ? "观测网络 · 搜索 + 局势评估" : "Observer net · Search + WDL";
   if (spec.stateful === "r21") return zh ? "观测网络 · 策略权重" : "Observer net · Policy";
+  if (spec.stateful === "infinity_g1") return zh ? "神经 MLP 引导束搜索" : "MLP-guided beam search";
+  if (spec.stateful === "infinity_g2") return zh ? "双边 PUCT 神经树 + 束搜索" : "Dual PUCT tree + beam search";
+  if (spec.stateful === "infinity") return zh ? "纯搜索算法 (315 KB)" : "Pure search (315 KB)";
+  if (spec.id === "challenge_u38") return zh ? "PPO 联赛实验检查点" : "PPO league checkpoint";
   if (spec.stateful === "prism2") return zh ? "多模型混合 · 状态推理" : "Ensemble · Stateful";
   if (spec.stateful === "neon") return zh ? "状态策略网络" : "Stateful policy";
   if (spec.id === "fable") return zh ? "策略网络 · 安全搜索" : "Policy + safety search";
@@ -3342,6 +3347,7 @@ function describeBuiltinModel(spec) {
 
 function describeModelParameters(model) {
   const zh = lang === "zh";
+  if (model.pureSearch) return zh ? "无网络参数" : "No network weights";
   if (model.kind === "engine") return zh ? "无网络参数" : "No network weights";
   const weightBytes = model.assetSizes?.["kfnet.bin"] ?? model.bytes;
   let estimate = model.parameterEstimate;
@@ -3785,8 +3791,20 @@ function renderModelDialog() {
     list.append(makeCard(spec, metaText, remove));
   }
   const builtins = dialog.querySelector("#model-builtin-list");
-  builtins.replaceChildren(...builtinsData.map((spec) =>
+  const neuralBuiltins = builtinsData.filter((spec) => !isAlgorithmicController(spec));
+  const algoBuiltins = builtinsData.filter((spec) => isAlgorithmicController(spec));
+  const builtinNodes = neuralBuiltins.map((spec) =>
+    makeCard(spec, `${describeBuiltinModel(spec)} · ${describeModelParameters(spec)}`));
+  if (neuralBuiltins.length && algoBuiltins.length) {
+    const divider = document.createElement("li");
+    divider.className = "model-list-divider";
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-hidden", "true");
+    builtinNodes.push(divider);
+  }
+  builtinNodes.push(...algoBuiltins.map((spec) =>
     makeCard(spec, `${describeBuiltinModel(spec)} · ${describeModelParameters(spec)}`)));
+  builtins.replaceChildren(...builtinNodes);
 }
 
 async function importModelFromDialog(overrideFiles = null) {
@@ -6516,7 +6534,7 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
   const liveMapHoled = !!(liveCustomMap && typeof hasMapHoles === "function" && hasMapHoles(liveCustomMap));
   const actions = [null, null];
   for (const { seat, controller } of hybridSeats) {
-    const blockedByCustomMap = liveMapOversized || (liveMapHoled && typeof isObserverController === "function" && isObserverController(controller));
+    const blockedByCustomMap = liveMapOversized || (liveMapHoled && ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller)));
     if (opponentPaused || blockedByCustomMap) {
       wasm.kf_set_hybrid_action(handle, seat, HYBRID_NEUTRAL_ACTION);
       if (isStatefulController(controller) && !blockedByCustomMap) statefulRuntime.applied(seat, HYBRID_NEUTRAL_ACTION);
@@ -6529,7 +6547,7 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
     // Rust hybrid_history and the observer's round tracker.
     if (mode === "tas" && typeof r21MaskToAction === "function") {
       const overridden = !!(inputs?.[seat] & TAS_OVERRIDE_BIT);
-      if (typeof isObserverController === "function" && isObserverController(controller)) {
+      if ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller)) {
         const mask = overridden
           ? (inputs[seat] & 31)
           : (recordedActions != null ? ((recordedActions >>> (8 * seat)) & 255) : 255);

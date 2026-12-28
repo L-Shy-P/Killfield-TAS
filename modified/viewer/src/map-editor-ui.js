@@ -20,7 +20,7 @@ import {
   createBlankMap, cloneMapData, sanitizeMapEntry, canonicalMapHash,
   analyseCustomMap, groupIdenticalMaps, computePoolProbabilities,
 } from './map-library.js?v=tas-release-20261225a';
-import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261225a';
+import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261228c';
 
 const ROLE_FILLS = {
   red: { body: '#9e101b', turret: '#d82432', outline: '#08090b', accent: '#d82432', wedge: 'rgba(216,36,50,0.22)' },

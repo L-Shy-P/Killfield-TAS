@@ -1,0 +1,95 @@
+name: Sync Online HF Space
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "modified/viewer/**"
+      - "release-manifest.json"
+      - "app-version.json"
+      - ".github/workflows/sync-hf-space.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-hf-space
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check HF_TOKEN secret
+        id: hf_check
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::HF_TOKEN secret is not configured; skipping Hugging Face Space sync."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install huggingface_hub
+        if: steps.hf_check.outputs.ready == 'true'
+        run: python -m pip install --upgrade "huggingface_hub>=0.26"
+
+      - name: Upload viewer & release-manifest to Hugging Face Space
+        if: steps.hf_check.outputs.ready == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import tempfile
+          from huggingface_hub import HfApi
+
+          repo_root = Path(".").resolve()
+          viewer_dir = repo_root / "modified" / "viewer"
+          exclude_top = {"tests", "build.sh", "package.json", "serve.sh"}
+
+          with tempfile.TemporaryDirectory() as tmp:
+              stage = Path(tmp)
+              for src in viewer_dir.rglob("*"):
+                  if not src.is_file():
+                      continue
+                  rel = src.relative_to(viewer_dir)
+                  if rel.parts[0] in exclude_top:
+                      continue
+                  if "userdata" in rel.parts:
+                      continue
+                  dst = stage / rel
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(src, dst)
+
+              for extra in ("release-manifest.json", "app-version.json"):
+                  src = repo_root / extra
+                  if src.is_file():
+                      shutil.copy2(src, stage / extra)
+
+              api = HfApi(token=os.environ["HF_TOKEN"])
+              commit = os.environ.get("COMMIT_SHA", "")[:7]
+              api.upload_folder(
+                  repo_id="L-Shy-P/Killfield-TAS",
+                  repo_type="space",
+                  folder_path=str(stage),
+                  commit_message=f"Sync from GitHub main ({commit})" if commit else "Sync from GitHub main",
+              )
+              print("Synced modified/viewer + release-manifest.json -> L-Shy-P/Killfield-TAS")
+          PY

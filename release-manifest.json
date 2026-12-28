@@ -1,25 +1,38 @@
 {
   "format": "killfield-tas-release-manifest",
   "schema": 1,
-  "version": "0.2.4",
+  "version": "0.2.5",
   "minShellVersion": "0.2.0",
-  "releasedAt": "2026-12-27T10:07:21Z",
+  "contentHash": "d4488beb35da5d1d950cb4f48637ebf5b6de9015318e51891c4fe077681b8621",
+  "releasedAt": "2026-12-28T11:30:43Z",
   "changelog": [
     {
       "type": "feat",
-      "text": "区分只读录像与 TAS 工程（tas: true 显式标识），源站排位录像与内置对局录制导入后默认只读并可渲染无 TAS 标识视频，编辑或点击「转为 TAS 工程」后自动转为可编辑 TAS"
+      "text": "接入 yumingyuan2/killfield 全部 4 个新 AI：Infinity G1（MLP 引导束搜索）、Infinity（纯搜索，315 KB 零神经网络）、Infinity G2（双边 PUCT 神经树 + 束搜索）、KataRun2 u38（PPO 联赛实验检查点），均支持 TAS 确定性回放。"
+    },
+    {
+      "type": "feat",
+      "text": "桌面安装器与热更新升级为真实 SHA-256 内容哈希核查（安装器内置零依赖 FIPS 180-4 SHA-256，清单新增 contentHash）；同版本文件有差异时会识别为可更新/修复，不再仅比较版本号。"
+    },
+    {
+      "type": "feat",
+      "text": "新增 GitHub → Hugging Face Space 在线版自动同步工作流与本地一键发布脚本 tools/sync-online.ps1，保持线上版与开源仓库一致。"
     },
     {
       "type": "ux",
-      "text": "合并红黑操作方切换至时间轴列头，全局统一左红右黑布局，修复深色模式下拉按钮悬浮多余背景与加载圈形变，完善主种子延续提示"
+      "text": "模型库与全部下拉选择器统一按神经网络优先、大模型优先、高版本优先排序，纯算法/搜索 AI（Infinity、Killfield、Laika）置于无文字分割线下方；加宽下拉弹窗避免名称折行。"
     },
     {
-      "type": "perf",
-      "text": "优化 TAS 播放与滚轮切帧性能（单图意图扫描、轻量状态同步、同向连滚防打断），显著降低长工程播放与时间轴滚动延迟"
+      "type": "ux",
+      "text": "重构 TAS 工具栏网格与「四兄弟」录制控件动画，修复切换黑方导致的换行，逐帧/实时切换 0px 位移并优化深色模式评价下拉对比度。"
+    },
+    {
+      "type": "ux",
+      "text": "重做时间轴操作方标题栏：去除下划线、胶囊、小圆点与列底色，悬浮及选中保持操作方底色，底部对齐「操控中」不挤压居中标题，左右对称圆角正方形折叠三角胶囊，并居中「动作来源」列且防窄列溢出。"
     },
     {
       "type": "fix",
-      "text": "修复源站排位录像（如 Hybrid 15-8）多图种子、角色归属与第 1 帧同步偏差；修复桌面端重启丢失上次工程（固定本地端口 + 磁盘持久化上次工程）；安装向导支持同版本识别与一键启动"
+      "text": "修复无头 LLM TAS CLI（tools/tas-cli.mjs、tools/tas-engine.mjs）多项问题并随桌面安装包内置分发，附带 T0.5 实战策略总结文档。"
     }
   ],
   "fileBaseUrls": {
@@ -89,6 +102,14 @@
       "size": 37732,
       "sha256": "1709dd3c6ee2f0eea6381ae65529c8d1c6fd03c6542c0033f97b0ed5c3ddfee0"
     },
+    "assets/challenge_u38.bin": {
+      "size": 1074676,
+      "sha256": "2684e35f365a76b5f4fb8835406d18947350d4939790d030cd743cd0ea591e10"
+    },
+    "assets/challenge_u38.json": {
+      "size": 3659,
+      "sha256": "f7df7739a34ab4fa528bf8b5fcb3b582f0e9fa5f17ab8da446a42c99c3e1d24f"
+    },
     "assets/fable-hybrid-parity.json": {
       "size": 20836,
       "sha256": "405c7acc64a28b2eae5403a4816626ae8c45dc43062fad5dcc270a795716ccce"
@@ -129,6 +150,34 @@
       "size": 3423,
       "sha256": "b2c1a379e5b3507ac28eb6751ec5126a1d7099769c278b6c5c45869d14cb0c1d"
     },
+    "assets/infinity/infinity_g2_tree.wasm": {
+      "size": 323548,
+      "sha256": "963640991fcb244d37d97d1fafa7af8c1270df976e922514ee9ae074f0d922dc"
+    },
+    "assets/infinity/infinity_guide_v1.bin": {
+      "size": 451496,
+      "sha256": "be5e057323ff900e0c44866dfebe10e1b881a3d20fceea74ba51b1f80e3aadb3"
+    },
+    "assets/infinity/infinity_guide_v1.json": {
+      "size": 2062,
+      "sha256": "8d5f448b35f1c70f28f6185437d7fa5980d76e373e94c8b3791e79ec23821dab"
+    },
+    "assets/infinity/infinity_guide_v2.bin": {
+      "size": 282624,
+      "sha256": "066013146d97688cc59abde3399ef1e110e4bff9c0fdef0f370e4070af774777"
+    },
+    "assets/infinity/infinity_guide_v2.json": {
+      "size": 3420,
+      "sha256": "3e99c150649df5c9c00c1cfdffb6d2bd2198747709684de40b8a58d9c875e087"
+    },
+    "assets/infinity/kf_infinity.wasm": {
+      "size": 315747,
+      "sha256": "6b4b937c91496ade50f16053148493625c678902da677c1f7b556c172430c203"
+    },
+    "assets/infinity/SOURCE.md": {
+      "size": 1131,
+      "sha256": "de5c1a43f466ff16fe9db2db722daaf129dff732737461d44173e91b380fab6a"
+    },
     "assets/kfv7-runtime.wasm": {
       "size": 3620821,
       "sha256": "158b759a064357c125d87b395473fd3b92cb86ef8c9b6dc0cb055a21d04727c2"
@@ -155,7 +204,7 @@
     },
     "index.html": {
       "size": 28806,
-      "sha256": "8d63ceaf9aa4c7b8b1820b32d976d54fa436fb81275dd1c1b16fbc2b6575de96"
+      "sha256": "1807551d2b71e5392476b6ca14be974e9363900908efb85d30b8d188b64caac3"
     },
     "kf_engine.wasm": {
       "size": 284868,
@@ -178,12 +227,12 @@
       "sha256": "84bd0139eea62d03712802a4df9e7cc3f89f9d21a245dcbe876ef6d0bf4638f2"
     },
     "src/controllers.js": {
-      "size": 27665,
-      "sha256": "404181d10eb1908b6a6b798e88b77d4a4b16e22bc42f36323a54a39c7b138693"
+      "size": 32456,
+      "sha256": "15e0ceee3a187911d85dac68ad0c7019d6896396e0c36b5357f6ecb62f3a123f"
     },
     "src/desktop-app.js": {
-      "size": 61865,
-      "sha256": "1fd824ead8f8781075e1a758f6bfa801ab9b92c35ba6c5986103fd3444719780"
+      "size": 62436,
+      "sha256": "17f7acd39fbd8aa3632908ea8cd06b02e2168814efcd6921fe8466ec3b4d065f"
     },
     "src/duel-common.js": {
       "size": 11477,
@@ -201,6 +250,10 @@
       "size": 15752,
       "sha256": "86bc370cfbf08f8ed2667974a9a728d5b09221af5bef9536070037a62cb8ecf5"
     },
+    "src/infinity.js": {
+      "size": 37802,
+      "sha256": "9093932f028a8f19d78083711de1ad8c5dbe7c4175eebc3fe3b33420a34bbdf2"
+    },
     "src/input.js": {
       "size": 22362,
       "sha256": "2dc8e1d9b808ba83dc409bd1dde35d30c26d3ea1850f288ed077aeb2d6aa47e7"
@@ -211,7 +264,7 @@
     },
     "src/map-editor-ui.js": {
       "size": 153259,
-      "sha256": "2121ed978220c6bf8955e3f076a4e80f6da1664b38d69d0c1c0cdab320df7bfc"
+      "sha256": "9955a1615b83a77921dda8665ff7a180e0c14b2a8592634a7bea081a0e0b3ef3"
     },
     "src/map-library.js": {
       "size": 30288,
@@ -247,11 +300,11 @@
     },
     "src/stateful-controllers.js": {
       "size": 5467,
-      "sha256": "c4b933a5c19104de64bfd8c6d60e4ace10cb535d3821fc598fac543c28e8aeb3"
+      "sha256": "f43d7221e2cd3f2df65f4f71dda5e6f9c30e250c214cfa9643ecf3255b06ef3a"
     },
     "src/tas-compat.js": {
       "size": 39074,
-      "sha256": "c24b79cd0c3875c4017ce97d8166056855873e2c690d466d16b80765b4ea2241"
+      "sha256": "5e8acb49a57e98ffd70a278021068486fa521af824274588d9e4ff972a18bd21"
     },
     "src/tas-drafts.js": {
       "size": 13293,
@@ -275,7 +328,7 @@
     },
     "src/tas-project.js": {
       "size": 140965,
-      "sha256": "61aa2dbcc05cb5712e5bf6d130723c77dc66e77cff37ae61c5310b4e8d49b82f"
+      "sha256": "48d492fd4bd6a1e66e42af43d3b8085bd92c8dc026be296177ca46950401b853"
     },
     "src/tas-ranked-replay.js": {
       "size": 9481,
@@ -286,8 +339,8 @@
       "sha256": "cbb8e4fee7d808707891c455559d0e4eb417e6929577d783bbc9115f792ec784"
     },
     "src/tas-ui.js": {
-      "size": 592149,
-      "sha256": "c82f7cc36a8d0dd3546b1c8850fb6cee2ee59eb4622dc71ea2597c55a7e585bf"
+      "size": 584672,
+      "sha256": "938ce38b07dc89ddb859900426a4bcb273dbdf136cdf3b0550315e2e480f8c89"
     },
     "src/tas-video.js": {
       "size": 21639,
@@ -295,15 +348,15 @@
     },
     "src/tas.js": {
       "size": 28346,
-      "sha256": "6bc801e0396255d4c8dd7587dbdb985c896c51a12f5664947a6b2aaf21a41f44"
+      "sha256": "08d6c99963d3ee78ff63abb7576ddc13849c816d79eb7a24055a767cbb3b3272"
     },
     "src/theme-palette.js": {
       "size": 20866,
       "sha256": "c9984cb44268f6fa759ca3dc8cab9c2ada3ff013c9d887e197e2889750846aa6"
     },
     "src/themed-picker.js": {
-      "size": 12665,
-      "sha256": "0ab335d2cce1783d422863b0729a2c23e60e0fb8a1563e306533978def1fc2a1"
+      "size": 12856,
+      "sha256": "aac756b187ca34468673cdf0c9b2225c500f339221846441f9ee0dfcc0a212da"
     },
     "src/tuning.js": {
       "size": 3321,
@@ -338,16 +391,16 @@
       "sha256": "3c39be15f7e80e593bc53d31d562625ac040357ff543dff1b628a474156c5705"
     },
     "style.css": {
-      "size": 354813,
-      "sha256": "ec227918b77520a842b7956efefa882ee951cddfcd3ac441815ca719325fa156"
+      "size": 356718,
+      "sha256": "e979b065068491d8c33336b9346e506c6dbfb7998fc2c972d664986938c0a8fe"
     },
     "theme.css": {
-      "size": 82192,
-      "sha256": "ae5e92813a744516645b8f3894b0fdb5dc8f6b753608ff0a0c8128b8dc5fdc32"
+      "size": 80401,
+      "sha256": "8f6309b2ead1ab7c49f8c2f3f3b8fc8ab8969d11d8e6729bede4aa35721680e2"
     },
     "viewer.js": {
-      "size": 428821,
-      "sha256": "23e7909a3cb5fd6a624d149446a05615b680e54adcf02a3476062212fff7b6fc"
+      "size": 430093,
+      "sha256": "2096c7e9e0bcf2a87841792c87932c357416d3a31a78cd8085ffb4e163031e6e"
     }
   }
 }

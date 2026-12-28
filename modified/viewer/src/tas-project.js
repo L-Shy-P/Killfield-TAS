@@ -4,7 +4,7 @@
  */
 import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261227a';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=tas-release-20261227a';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261225a';
+import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261228c';
 import { canonicalMapHash } from './map-library.js?v=tas-release-20261225a';
 import { attachCompatEnvelope, sanitizeEmbeddedCustomMap, analyzeAndSalvageProject, COMPAT_CAUSES } from './tas-compat.js?v=tas-release-20261227a';
 
