@@ -16,11 +16,12 @@ import {
   MAP_COLOR_PRESETS, TANKTROUBLE_MAZE_COLOURS, sanitizeColour, colourLuminance,
 } from './theme-palette.js?v=tas-release-20261225a';
 import {
-  MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H, isMapOversizedForAi, hasMapHoles,
+  MIN_CUSTOM_MAP_W, MIN_CUSTOM_MAP_H, MAX_CUSTOM_MAP_W, MAX_CUSTOM_MAP_H,
+  isMapOversizedForAi, hasMapHoles,
   createBlankMap, cloneMapData, sanitizeMapEntry, canonicalMapHash,
-  analyseCustomMap, groupIdenticalMaps, computePoolProbabilities,
-} from './map-library.js?v=tas-release-20261225a';
-import { pickerMarkup, mountPickers, syncPickers } from './themed-picker.js?v=tas-release-20261228c';
+  analyseCustomMap, filterMapsByGroup, groupIdenticalMaps, computePoolProbabilities,
+} from './map-library.js?v=tas-release-20261230b';
+import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261230a';
 
 const ROLE_FILLS = {
   red: { body: '#9e101b', turret: '#d82432', outline: '#08090b', accent: '#d82432', wedge: 'rgba(216,36,50,0.22)' },
@@ -37,6 +38,7 @@ const ICON_EYE = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" st
 const ICON_UNDO = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.8 6.5h6.7a4 4 0 0 1 0 8H7"/></svg>`;
 const ICON_REDO = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5l3 3-3 3"/><path d="M13.2 6.5H6.5a4 4 0 0 0 0 8H9"/></svg>`;
 const ICON_CLEAR = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M6.5 2.5h3M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>`;
+const ICON_RECT = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2.2 2.2h5.8v5.8h5.8v5.8H2.2z"/><path d="M8 2.2h5.8V8" stroke-dasharray="2.1 1.9"/></svg>`;
 const ICON_RESET = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 8a5.2 5.2 0 1 1 1.5 3.7"/><path d="M2.8 4.4V8h3.6"/></svg>`;
 
 function copyFor(lang) {
@@ -44,7 +46,7 @@ function copyFor(lang) {
   return {
     zh,
     build: zh ? '建造' : 'Build',
-    spawn: zh ? '出生点' : 'Spawns',
+    spawn: zh ? '坦克' : 'Tanks',
     paint: zh ? '上色' : 'Paint',
     undo: zh ? '撤销' : 'Undo',
     redo: zh ? '重做' : 'Redo',
@@ -55,6 +57,8 @@ function copyFor(lang) {
     axisLabel: zh ? '对称轴' : 'Axis',
     autoSizeTip: zh ? '点击外圈空格自动扩展，删空外圈自动收缩（最大 16×10）' : 'Click border slots to auto-grow; remove outer tiles to shrink (max 16×10)',
     clearWalls: zh ? '清空内墙' : 'Clear walls',
+    completeRect: zh ? '补全矩形' : 'Fill rect',
+    completeRectTip: zh ? '补全为矩形地图：填充空缺格并完整保留原本所有外墙，以兼容观测系神经网络 AI' : 'Complete into a rectangular grid while preserving all original exterior walls for neural AI compatibility',
     resetSeed: zh ? '还原' : 'Reset',
     applyClean: zh ? '无更改' : 'No changes',
     applyDirty: zh ? '应用更改' : 'Apply changes',
@@ -78,24 +82,30 @@ function copyFor(lang) {
     spawnAuto: zh ? '通用' : 'Any',
     spawnRed: zh ? '红方' : 'Red',
     spawnBlack: zh ? '黑方' : 'Black',
+    placeBrush: zh ? '放置' : 'Place',
+    editingSpawn: zh ? '选中属性' : 'Selected',
+    pickTankPrompt: zh ? '左键点坦克选中' : 'Click tank to select',
+    noTanksPrompt: zh ? '左键空地放置坦克' : 'Click tile to place',
     angleBase: zh ? '朝向' : 'Heading',
     angleSpread: zh ? '随机范围' : 'Spread',
     angleFull: zh ? '360° 全随机' : '360° Random',
     angleLocked: zh ? '固定' : 'Fixed',
-    hintBuild: zh ? '点外圈加格，拖出快速扩张；悬浮元素呈虚化提示即将移除，建造会自动沿用所选颜色；滚轮缩放，右键/中键平移。' : 'Drag outward to grow; hovered elements blur softly before removal; new builds inherit active paint color; wheel zoom, right/middle drag pan.',
-    hintSpawn: zh ? '左键放置或移除出生点；右键选中并编辑角色与角度范围；拖双圆点调扇区，拖菱形旋转。' : 'Left-click places or removes a spawn; right-click edits role & angle sector; drag dual dots for spread, diamond to rotate.',
-    hintPaint: zh ? '按住喷洒，首次触碰墙体或地板即锁定本次涂抹对象；滚轮缩放，双击空白处重置视野。' : 'Drag to spray; the first wall or floor touched locks this stroke target; wheel zoom, double-click backdrop to reset.',
-    removeSpawn: zh ? '移除出生点' : 'Remove',
+    hintBuild: zh ? '点外圈加格，拖出快速扩张；悬浮元素虚化提示移除，建造沿用所选色；滚轮缩放，中键 / 空格+左键 / 空白处左键平移。' : 'Drag outward to grow; hovered elements blur before removal; wheel zoom, middle / Space+left / backdrop left-drag to pan.',
+    hintSpawn: zh ? '左键空地放置，左键坦克选中或拖动移位，右键坦克移除；中键 / 空格+左键 / 空白处左键平移视角。' : 'Left-click tile to place, click/drag tank to select or move, right-click tank to remove; middle / Space+left / backdrop left-drag to pan.',
+    hintSpawnSelected: zh ? '已选中坦克：左键空地传送，拖手柄或改下方数值调角度，右键空地 / Esc / 再点该坦克取消选中。' : 'Tank selected: left-click empty tile to teleport, drag handles or edit numbers below, right-click empty / Esc / click again to deselect.',
+    hintPaint: zh ? '按住喷洒，首次触碰墙体或地板即锁定涂抹对象；滚轮缩放，中键 / 空格+左键 / 空白处左键平移，双击空白重置视野。' : 'Drag to spray; first wall or floor touched locks target; wheel zoom, middle / Space+left / backdrop left-drag to pan, double-click backdrop to reset.',
+    removeSpawn: zh ? '移除坦克' : 'Remove',
     resetView: zh ? '重置' : 'Reset',
-    okLabel: (n, s) => zh ? (s ? `可游玩 · ${n} 格 · ${s} 出生点` : `可游玩 · ${n} 格`) : (s ? `Playable · ${n} tiles · ${s} spawns` : `Playable · ${n} tiles`),
+    okLabel: (n, s) => zh ? (s ? `可游玩 · ${n} 格 · ${s} 坦克` : `可游玩 · ${n} 格`) : (s ? `Playable · ${n} tiles · ${s} tanks` : `Playable · ${n} tiles`),
     warnSmall: zh ? '可用地板不足 2 格' : 'Need ≥2 floor tiles',
-    warnEnclosed: zh ? '存在被封死的出生点' : 'Spawn enclosed',
+    warnEnclosed: zh ? '存在被封死的坦克' : 'Tank enclosed',
     warnDisconnected: zh ? '存在隔离区域' : 'Isolated tiles',
-    warnSingleSpawn: zh ? '建议至少放置 2 个出生点' : 'Place ≥2 spawns',
-    warnSpawns: zh ? '所有出生点须互相连通' : 'Spawns must connect',
+    warnSingleSpawn: zh ? '建议至少放置 2 辆坦克' : 'Place ≥2 tanks',
+    warnSpawns: zh ? '所有坦克须互相连通' : 'Tanks must connect',
     warnOversizedAi: (w, h) => zh ? `超出 AI 范围（${w}×${h} > 12×10）· 无法运行 AI` : `Exceeds AI limit (${w}×${h} > 12×10) · No AI`,
     oversizedTag: zh ? '超 AI 范围 · 无法运行 AI' : 'Too large · No AI',
-    warnHolesAi: zh ? '含空洞/异形边界 · 不支持观测系 AI（T1.0/T0.8r2/T0.5/R2.1）' : 'Has holes · Observer AIs (T1.0/T0.8r2/T0.5/R2.1) unsupported',
+    warnHolesAi: zh ? '含空洞 · 无观测 AI' : 'Holed · No observer AI',
+    warnHolesAiTip: zh ? '含空洞/异形边界：不支持观测系神经网络 AI（T1.0 / T0.8r2 / T0.5 / R2.1），可点击「补全矩形」保留外墙补齐' : 'Has holes/irregular border: observer neural AIs (T1.0 / T0.8r2 / T0.5 / R2.1) unsupported; click "Fill rect" to complete while preserving walls',
     holesTag: zh ? '含空洞 · 无观测 AI' : 'Holed · No observer AI',
     tabLibrary: zh ? '地图列表' : 'Library',
     tabRandom: zh ? '随机配置' : 'Random',
@@ -104,6 +114,25 @@ function copyFor(lang) {
     exportJson: zh ? '导出' : 'Export',
     searchPlaceholder: zh ? '搜索地图名称或分组…' : 'Search name or group…',
     allGroups: zh ? '全部分组' : 'All groups',
+    ungrouped: zh ? '未分组' : 'Ungrouped',
+    newGroupBtn: zh ? '+ 分组' : '+ Group',
+    newGroupOption: zh ? '+ 新建分组…' : '+ New group…',
+    newGroupPlaceholder: zh ? '输入分组名称…' : 'Group name…',
+    renameGroup: zh ? '重命名' : 'Rename',
+    deleteGroup: zh ? '删组' : 'Delete',
+    confirmDeleteGroup: zh ? '确认删组' : 'Confirm?',
+    confirmBtn: zh ? '确定' : 'OK',
+    assignGroupTip: zh ? '点击调整所属分组' : 'Click to assign group',
+    addGroupTag: zh ? '+ 分组' : '+ Group',
+    groupCreated: (name) => zh ? `已创建分组「${name}」` : `Created group "${name}"`,
+    groupRenamed: (from, to) => zh ? `分组「${from}」已改名为「${to}」` : `Renamed "${from}" to "${to}"`,
+    groupDeleted: (name) => zh ? `已删除分组「${name}」，组内地图已移至未分组` : `Removed "${name}"; maps moved to Ungrouped`,
+    mapMovedGroup: (name, g) => zh
+      ? (g ? `「${name}」已移入分组「${g}」` : `「${name}」已设为未分组`)
+      : (g ? `Moved "${name}" to "${g}"` : `Moved "${name}" to Ungrouped`),
+    emptyGroup: (name) => zh
+      ? `分组「${name}」中暂无地图。切回「全部分组」后，点击地图卡片的分组标签或右侧顶部「分组」即可加入。`
+      : `No maps in "${name}" yet. Switch to All groups and click a card's group badge or editor Group menu to add maps.`,
     showArchived: zh ? '归档' : 'Archived',
     untitled: zh ? '未命名地图' : 'Untitled map',
     nameLabel: zh ? '地图名称' : 'Name',
@@ -374,6 +403,34 @@ class SparseMazeModel {
     return set;
   }
 
+  /** Fill every missing cell inside the current bounding box (min 2×2) to turn an
+   *  irregular/holed map into a full solid rectangle while converting every former
+   *  exterior wall along the hole boundaries into explicit interior walls so original
+   *  outer walls, painted wall colors, and the playable arena stay 100% unchanged. */
+  completeToRectangle() {
+    const b = this.getTileBounds();
+    if (!b) return { addedTiles: [] };
+    const minX = b.minX;
+    const minY = b.minY;
+    const maxX = Math.min(minX + MAX_CUSTOM_MAP_W - 1, Math.max(b.maxX, minX + MIN_CUSTOM_MAP_W - 1));
+    const maxY = Math.min(minY + MAX_CUSTOM_MAP_H - 1, Math.max(b.maxY, minY + MIN_CUSTOM_MAP_H - 1));
+    const origTiles = new Set(this.tiles);
+    const addedTiles = [];
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        const key = tk(x, y);
+        if (origTiles.has(key)) continue;
+        this.tiles.add(key);
+        addedTiles.push([x, y]);
+        if (origTiles.has(tk(x, y - 1))) this.hWalls.add(tk(x, y - 1));
+        if (origTiles.has(tk(x, y + 1))) this.hWalls.add(tk(x, y));
+        if (origTiles.has(tk(x - 1, y))) this.vWalls.add(tk(x, y));
+        if (origTiles.has(tk(x + 1, y))) this.vWalls.add(tk(x + 1, y));
+      }
+    }
+    return { addedTiles };
+  }
+
   /** Export auto-trimmed canonical Killfield map data. */
   toData() {
     this.prune();
@@ -438,8 +495,10 @@ class SparseMazeModel {
 }
 
 /** Exact Killfield top-down tank silhouette helper (zero letters!). */
-function drawEditorTank(ctx, x, y, deg, scale, role = 'auto', { alpha = 1, dashed = false } = {}) {
-  const pal = ROLE_FILLS[role] ?? ROLE_FILLS.auto;
+const GREY_TANK_PAL = { body: '#6c7480', turret: '#98a1ae', outline: '#323740', accent: '#8e97a4' };
+
+function drawEditorTank(ctx, x, y, deg, scale, role = 'auto', { alpha = 1, dashed = false, greyscale = false } = {}) {
+  const pal = greyscale ? GREY_TANK_PAL : (ROLE_FILLS[role] ?? ROLE_FILLS.auto);
   const th = deg * C.DEG;
   const c = Math.cos(th);
   const sn = Math.sin(th);
@@ -492,6 +551,219 @@ function drawEditorTank(ctx, x, y, deg, scale, role = 'auto', { alpha = 1, dashe
   ctx.strokeStyle = pal.outline;
   ctx.lineWidth = Math.max(1, scale * 4.5);
   ctx.stroke();
+  ctx.restore();
+}
+
+/** Crisp "one-ring-larger" tank-colored outer frame used for hover ghosts,
+ *  teleport/drag targets, selection highlights, and unified appear/disappear animations. */
+function drawTankFrame(ctx, cx, cy, s, role, floorDark, {
+  scale = 1,
+  alpha = 1,
+  dashed = true,
+  dashOffset = 0,
+  fillAlpha = 0.10,
+  lineWidth = 2.1,
+  cornerTicks = true,
+  danger = false,
+} = {}) {
+  if (alpha <= 0.01) return;
+  const side = s * 0.80 * scale;
+  const half = side / 2;
+  const rad = Math.max(4, side * 0.16);
+  let stroke = floorDark ? '#6ed0d6' : '#2f7d82';
+  let fill = `rgba(79,144,148,${fillAlpha.toFixed(3)})`;
+  let outerHalo = null;
+  if (danger) {
+    stroke = floorDark ? '#ff5f6d' : '#d82432';
+    fill = `rgba(216,36,50,${fillAlpha.toFixed(3)})`;
+  } else if (role === 'red') {
+    stroke = floorDark ? '#ff4f5e' : '#d82432';
+    fill = `rgba(216,36,50,${fillAlpha.toFixed(3)})`;
+  } else if (role === 'black') {
+    stroke = '#15181d';
+    if (floorDark) {
+      outerHalo = 'rgba(222,230,242,0.58)';
+      fill = `rgba(16,19,24,${(fillAlpha * 1.9).toFixed(3)})`;
+    } else {
+      fill = `rgba(23,25,28,${(fillAlpha * 1.25).toFixed(3)})`;
+    }
+  }
+
+  ctx.save();
+  ctx.globalAlpha *= Math.max(0, Math.min(1, alpha));
+  ctx.beginPath();
+  ctx.roundRect(cx - half, cy - half, side, side, rad);
+  if (fillAlpha > 0) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  const dashLen = Math.max(5, side * 0.14);
+  const gapLen = Math.max(3.5, side * 0.09);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (outerHalo) {
+    ctx.strokeStyle = outerHalo;
+    ctx.lineWidth = lineWidth + 2.6;
+    if (dashed) {
+      ctx.setLineDash([dashLen, gapLen]);
+      ctx.lineDashOffset = -dashOffset;
+    } else {
+      ctx.setLineDash([]);
+    }
+    ctx.stroke();
+  }
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  if (dashed) {
+    ctx.setLineDash([dashLen, gapLen]);
+    ctx.lineDashOffset = -dashOffset;
+  } else {
+    ctx.setLineDash([]);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (cornerTicks) {
+    const tick = Math.max(4, side * 0.17);
+    const pad = half + 1.3;
+    const drawTicksPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(cx - pad, cy - pad + tick); ctx.lineTo(cx - pad, cy - pad); ctx.lineTo(cx - pad + tick, cy - pad);
+      ctx.moveTo(cx + pad - tick, cy - pad); ctx.lineTo(cx + pad, cy - pad); ctx.lineTo(cx + pad, cy - pad + tick);
+      ctx.moveTo(cx + pad, cy + pad - tick); ctx.lineTo(cx + pad, cy + pad); ctx.lineTo(cx + pad - tick, cy + pad);
+      ctx.moveTo(cx - pad + tick, cy + pad); ctx.lineTo(cx - pad, cy + pad); ctx.lineTo(cx - pad, cy + pad - tick);
+      ctx.stroke();
+    };
+    if (outerHalo) {
+      ctx.strokeStyle = outerHalo;
+      ctx.lineWidth = Math.max(1.8, lineWidth + 0.35) + 2.4;
+      drawTicksPath();
+    }
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.8, lineWidth + 0.35);
+    drawTicksPath();
+  }
+  ctx.restore();
+}
+
+/** Disappear / removal visual: full-tile flowing grey diagonal stripes over a
+ *  desaturated semi-transparent grey tank (never red-on-red!). */
+function drawTankDisappearCell(ctx, ox, oy, gx, gy, s, angle, tankScale, isDark, {
+  progress = 0,
+  holoTime = 0,
+  preview = false,
+  dashedTank = false,
+} = {}) {
+  const x0 = ox + gx * s;
+  const y0 = oy + gy * s;
+  const cx = x0 + s * 0.5;
+  const cy = y0 + s * 0.5;
+  const p = Math.max(0, Math.min(1, progress));
+  const easeOut = 1 - Math.pow(1 - p, 2.6);
+  const fade = preview ? 1 : (1 - easeOut);
+  if (fade <= 0.01) return;
+
+  // 1. Desaturated grey semi-transparent tank
+  if (!preview) {
+    drawEditorTank(ctx, cx, cy, angle, tankScale * (1 - 0.18 * easeOut), 'auto', {
+      alpha: fade * 0.68,
+      dashed: dashedTank,
+      greyscale: true,
+    });
+  }
+
+  // 2. Flowing grey 45° diagonal stripes covering the entire tile interior
+  const inset = Math.max(1.5, s * 0.045);
+  const iw = Math.max(2, s - inset * 2);
+  ctx.save();
+  ctx.globalAlpha *= fade;
+  ctx.beginPath();
+  ctx.rect(x0 + inset, y0 + inset, iw, iw);
+  ctx.clip();
+
+  ctx.fillStyle = isDark ? 'rgba(136,144,158,0.16)' : 'rgba(92,98,108,0.14)';
+  ctx.fillRect(x0 + inset, y0 + inset, iw, iw);
+
+  const spacing = Math.max(8, s * 0.17);
+  const shift = (holoTime * 34) % spacing;
+  ctx.strokeStyle = isDark ? 'rgba(196,204,216,0.44)' : 'rgba(86,92,102,0.38)';
+  ctx.lineWidth = Math.max(2.0, s * 0.052);
+  ctx.beginPath();
+  for (let d = -iw - spacing; d <= iw * 2 + spacing; d += spacing) {
+    const startX = x0 + inset + d + shift;
+    ctx.moveTo(startX, y0 + inset + iw + 2);
+    ctx.lineTo(startX - iw - 4, y0 + inset - 2);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = isDark ? 'rgba(196,204,216,0.34)' : 'rgba(86,92,102,0.30)';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(x0 + inset + 0.5, y0 + inset + 0.5, iw - 1, iw - 1);
+  ctx.restore();
+}
+
+/** Unified floor-deletion visual (same flowing-hatch dissolve family as tank deletion,
+ *  clearly distinguished by reverse `\` wide architectural demolition bands + flowing
+ *  dashed perimeter + soft floor-to-backdrop dissolve — zero red-on-red!). */
+function drawTileDeleteCell(ctx, ox, oy, gx, gy, s, floorColor, isDark, {
+  progress = 0,
+  holoTime = 0,
+  preview = false,
+} = {}) {
+  const x0 = ox + gx * s;
+  const y0 = oy + gy * s;
+  const cx = x0 + s * 0.5;
+  const cy = y0 + s * 0.5;
+  const p = Math.max(0, Math.min(1, progress));
+  const easeOut = 1 - Math.pow(1 - p, 2.5);
+  const fade = preview ? 1 : (1 - easeOut);
+  if (fade <= 0.01) return;
+
+  const sc = preview ? 1 : (1 - 0.16 * easeOut);
+  const side = Math.max(4, (s - 2) * sc);
+  const half = side / 2;
+  const tileDark = colourLuminance(floorColor) < 115;
+
+  ctx.save();
+  ctx.globalAlpha *= fade;
+  ctx.beginPath();
+  ctx.rect(cx - half, cy - half, side, side);
+  ctx.clip();
+
+  if (preview) {
+    // Softly ghost the existing floor toward canvas backdrop
+    ctx.fillStyle = isDark ? 'rgba(21,24,31,0.44)' : 'rgba(235,232,224,0.48)';
+    ctx.fillRect(cx - half, cy - half, side, side);
+  } else {
+    // Shrinking translucent tile echo dissolving into backdrop alongside crumble debris
+    ctx.save();
+    ctx.globalAlpha *= 0.48;
+    ctx.fillStyle = floorColor;
+    ctx.fillRect(cx - half, cy - half, side, side);
+    ctx.restore();
+  }
+
+  // Reverse `\` (-45°) wide flowing architectural bands (distinct from tank `/` thin grey lines)
+  const band = Math.max(11, s * 0.24);
+  const shift = (holoTime * 26) % band;
+  ctx.strokeStyle = tileDark ? 'rgba(214,220,230,0.24)' : 'rgba(44,50,60,0.18)';
+  ctx.lineWidth = Math.max(3.6, s * 0.095);
+  ctx.beginPath();
+  for (let d = -side - band; d <= side * 2 + band; d += band) {
+    const startX = cx - half + d - shift;
+    ctx.moveTo(startX, cy - half - 2);
+    ctx.lineTo(startX + side + 4, cy + half + 2);
+  }
+  ctx.stroke();
+
+  // Flowing dashed perimeter frame (opposite dash flow, neutral high-contrast slate)
+  const inset = 1.6;
+  ctx.strokeStyle = tileDark ? 'rgba(224,230,238,0.72)' : 'rgba(52,58,68,0.62)';
+  ctx.lineWidth = 1.7;
+  ctx.setLineDash([Math.max(5, side * 0.14), Math.max(3.5, side * 0.09)]);
+  ctx.lineDashOffset = holoTime * 22;
+  ctx.strokeRect(cx - half + inset, cy - half + inset, side - inset * 2, side - inset * 2);
+  ctx.setLineDash([]);
   ctx.restore();
 }
 
@@ -744,6 +1016,7 @@ class MazeEditorSurface {
     this.tool = 'build';
     this.spawnRole = 'auto';
     this.selectedSpawnKey = null;
+    this.hoverRemoveBtn = false;
     this.paintColour = '#315f62';
     this.paintColourChosen = false;
     this.mirror = false;
@@ -774,7 +1047,9 @@ class MazeEditorSurface {
     this.particles = [];
     this.dissolveParticles = [];
     this.sprayMist = [];
-    this.spawnRings = [];
+    this.spawnFx = [];
+    this.tileDeleteFx = [];
+    this.wallDeleteFx = [];
     this.shake = 0;
     this.spinAngle = 0;
     this.holoTime = 0;
@@ -804,13 +1079,16 @@ class MazeEditorSurface {
     this.model.loadData(map);
     this.undoStack = [];
     this.redoStack = [];
-    this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+    this.selectedSpawnKey = null;
+    this.hoverRemoveBtn = false;
     this.popAnims.clear();
     this.paintReveals.clear();
     this.particles = [];
     this.dissolveParticles = [];
     this.sprayMist = [];
-    this.spawnRings = [];
+    this.spawnFx = [];
+    this.tileDeleteFx = [];
+    this.wallDeleteFx = [];
     this.mirrorAnim = null;
     this.hideHalfAnim = null;
     this.dragVisited.clear();
@@ -852,7 +1130,7 @@ class MazeEditorSurface {
   commitMutation({ skipReachable = false } = {}) {
     this.model.prune();
     if (this.selectedSpawnKey && !this.model.spawns.has(this.selectedSpawnKey)) {
-      this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+      this.selectedSpawnKey = null;
     }
     if (!skipReachable) this.reachableSet = this.model.reachableSet();
     const data = this.model.toData();
@@ -869,7 +1147,7 @@ class MazeEditorSurface {
   triggerPop(key, kind = 'tile') {
     const existing = this.popAnims.get(key);
     if (existing && existing.t < 0.04) return;
-    this.popAnims.set(key, { t: 0, dur: kind === 'spawn' ? 0.28 : kind === 'tile' ? 0.24 : 0.19, kind });
+    this.popAnims.set(key, { t: 0, dur: kind === 'spawn' ? 0.28 : kind === 'tile' ? 0.24 : 0.22, kind });
     this.scheduleFrame();
   }
 
@@ -961,88 +1239,79 @@ class MazeEditorSurface {
     this.scheduleFrame();
   }
 
-  spawnWallDustWorld(ori, ex, ey, color, { shakeStrength = 2.0, layer = 'under' } = {}) {
+  spawnWallDustWorld(ori, ex, ey, color, { shakeStrength = 1.6, layer = 'under', delay = 0 } = {}) {
     const [wx1, wy1, wx2, wy2] = this._edgeWorldCoords(ori, ex, ey);
     const horizontal = ori === 'h';
     const midX = (wx1 + wx2) / 2, midY = (wy1 + wy2) / 2;
-    for (let i = 0; i < 8; i++) {
-      const along = ((i + 0.5) / 8 - 0.5) * 0.92 + (Math.random() - 0.5) * 0.10;
+    // Lateral ground-hugging puffs strictly along inner 76% of seam (never poking past perpendicular corners)
+    for (let i = 0; i < 6; i++) {
+      const along = ((i + 0.5) / 6 - 0.5) * 0.76 + (Math.random() - 0.5) * 0.08;
       const side = i % 2 === 0 ? 1 : -1;
-      const spd = 0.85 + Math.random() * 0.72;
+      const spd = 0.72 + Math.random() * 0.58;
       this._pushParticle({
         layer,
         kind: 'wisp',
-        wx: midX + (horizontal ? along : 0),
-        wy: midY + (horizontal ? 0 : along),
-        wvx: horizontal ? (Math.random() - 0.5) * 0.35 : side * spd,
-        wvy: horizontal ? side * spd : (Math.random() - 0.5) * 0.35,
-        wSize: 0.09 + Math.random() * 0.055,
+        wx: midX + (horizontal ? along : side * 0.04),
+        wy: midY + (horizontal ? side * 0.04 : along),
+        wvx: horizontal ? (Math.random() - 0.5) * 0.22 : side * spd,
+        wvy: horizontal ? side * spd : (Math.random() - 0.5) * 0.22,
+        wSize: 0.075 + Math.random() * 0.045,
         seed: Math.random() * 100,
         rot: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 2.8,
-        t: 0, dur: 0.36 + Math.random() * 0.18, color,
-      });
-    }
-    for (const end of [-0.5, 0.5]) {
-      this._pushParticle({
-        layer,
-        kind: 'wisp',
-        wx: midX + (horizontal ? end : 0),
-        wy: midY + (horizontal ? 0 : end),
-        wvx: horizontal ? Math.sign(end) * (0.75 + Math.random() * 0.4) : (Math.random() - 0.5) * 0.45,
-        wvy: horizontal ? (Math.random() - 0.5) * 0.45 : Math.sign(end) * (0.75 + Math.random() * 0.4),
-        wSize: 0.08 + Math.random() * 0.04,
-        seed: Math.random() * 100,
-        rot: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 2.8,
-        t: 0, dur: 0.32 + Math.random() * 0.14, color,
+        vr: (Math.random() - 0.5) * 1.8,
+        t: -delay, dur: 0.30 + Math.random() * 0.14, color,
       });
     }
     if (shakeStrength > 0) this.shake = Math.max(this.shake, shakeStrength);
     this.scheduleFrame();
   }
 
-  spawnWallShatterWorld(ori, ex, ey, color, { shakeStrength = 3.0 } = {}) {
+  spawnWallShatterWorld(ori, ex, ey, color, { shakeStrength = 2.0 } = {}) {
     const [wx1, wy1, wx2, wy2] = this._edgeWorldCoords(ori, ex, ey);
     const horizontal = ori === 'h';
     const midX = (wx1 + wx2) / 2, midY = (wy1 + wy2) / 2;
-    const pieces = 5 + Math.floor(Math.random() * 3);
+    // Add clean 4-segment fracture dissolve along the seam itself
+    this.wallDeleteFx.push({ ori, ex, ey, color, t: 0, dur: 0.26, seed: Math.random() * 100 });
+    // Crisp wall-scale masonry chips strictly UNDER intact neighboring walls (zero overlap on surviving walls!)
+    const pieces = 5;
     for (let i = 0; i < pieces; i++) {
-      const fc = (i + 0.5) / pieces - 0.5;
+      const fc = ((i + 0.5) / pieces - 0.5) * 0.80;
       const side = i % 2 === 0 ? 1 : -1;
-      const slant = (Math.random() - 0.5) * 0.45;
+      const slant = (Math.random() - 0.5) * 0.32;
+      const latSpd = 0.78 + Math.random() * 0.68;
       this._pushParticle({
-        layer: 'over',
+        layer: 'under',
         kind: 'wall-shard',
-        wx: midX + (horizontal ? fc : 0),
-        wy: midY + (horizontal ? 0 : fc),
-        wvx: (horizontal ? fc * 0.85 : side * (1.05 + Math.random() * 0.95)) + (Math.random() - 0.5) * 0.35,
-        wvy: (horizontal ? side * (1.05 + Math.random() * 0.95) : fc * 0.85) - 0.25,
-        z: 0, vz: 0.85 + Math.random() * 0.72, gravityZ: 5.8,
-        ww: Math.max(0.11, 1 / pieces + 0.045), wh: 0.085 + Math.random() * 0.045, slant,
-        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 8.2,
-        rest: 0, maxRest: 0.44 + Math.random() * 0.22, lands: true,
-        t: 0, dur: 1.2, color,
+        wx: midX + (horizontal ? fc : side * 0.03),
+        wy: midY + (horizontal ? side * 0.03 : fc),
+        wvx: horizontal ? fc * 0.55 + (Math.random() - 0.5) * 0.25 : side * latSpd,
+        wvy: horizontal ? side * latSpd : fc * 0.55 + (Math.random() - 0.5) * 0.25,
+        z: 0, vz: 0.65 + Math.random() * 0.45, gravityZ: 5.4,
+        ww: 0.11 + Math.random() * 0.04, wh: 0.052 + Math.random() * 0.022, slant,
+        rot: horizontal ? 0 : Math.PI / 2, vr: (Math.random() - 0.5) * 7.5,
+        t: 0, dur: 0.38 + Math.random() * 0.12, color,
       });
     }
-    for (let i = 0; i < 6; i++) {
-      const fc = (Math.random() - 0.5) * 0.9;
+    for (let i = 0; i < 5; i++) {
+      const fc = (Math.random() - 0.5) * 0.78;
       const side = Math.random() < 0.5 ? 1 : -1;
+      const latSpd = 0.95 + Math.random() * 0.85;
       this._pushParticle({
-        layer: 'over',
+        layer: 'under',
         kind: 'gravel',
         wx: midX + (horizontal ? fc : 0),
         wy: midY + (horizontal ? 0 : fc),
-        wvx: horizontal ? (Math.random() - 0.5) * 0.9 : side * (1.25 + Math.random() * 1.1),
-        wvy: horizontal ? side * (1.25 + Math.random() * 1.1) : (Math.random() - 0.5) * 0.9,
-        z: 0, vz: 1.1 + Math.random() * 0.8, gravityZ: 6.2,
-        ww: 0.052 + Math.random() * 0.042, wh: 0.048 + Math.random() * 0.042,
-        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 16,
-        t: 0, dur: 0.46 + Math.random() * 0.18, color,
+        wvx: horizontal ? (Math.random() - 0.5) * 0.65 : side * latSpd,
+        wvy: horizontal ? side * latSpd : (Math.random() - 0.5) * 0.65,
+        z: 0, vz: 0.85 + Math.random() * 0.55, gravityZ: 6.0,
+        ww: 0.042 + Math.random() * 0.028, wh: 0.038 + Math.random() * 0.026,
+        rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 14,
+        t: 0, dur: 0.34 + Math.random() * 0.14, color,
       });
     }
-    this.spawnWallDustWorld(ori, ex, ey, color, { shakeStrength: 0, layer: 'under' });
+    this.spawnWallDustWorld(ori, ex, ey, color, { shakeStrength: 0, layer: 'under', delay: 0 });
     if (shakeStrength > 0) this.shake = Math.max(this.shake, shakeStrength);
+    this.scheduleFrame();
   }
 
   spawnTileCrumble(gx, gy, color) {
@@ -1054,28 +1323,28 @@ class MazeEditorSurface {
       const am = (a0 + a1) / 2;
       const spd = 0.55 + Math.random() * 0.85;
       this._pushParticle({
-        layer: 'over',
+        layer: 'under',
         kind: 'slab',
         wx: cx + Math.cos(am) * 0.16, wy: cy + Math.sin(am) * 0.16,
         wvx: Math.cos(am) * spd, wvy: Math.sin(am) * spd,
         z: 0, vz: 0.30 + Math.random() * 0.38, gravityZ: 5.0,
-        wr0: 0.28 + Math.random() * 0.14, aSpan: a1 - a0,
+        wr0: 0.24 + Math.random() * 0.11, aSpan: a1 - a0,
         rot: am, vr: (Math.random() - 0.5) * 3.8,
-        t: 0, dur: 0.56 + Math.random() * 0.16, color, darken: true,
+        t: 0, dur: 0.48 + Math.random() * 0.14, color, darken: true,
       });
     }
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 8; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 1.0 + Math.random() * 1.6;
+      const spd = 0.9 + Math.random() * 1.3;
       this._pushParticle({
-        layer: 'over',
+        layer: 'under',
         kind: 'gravel',
         wx: cx + Math.cos(a) * 0.14, wy: cy + Math.sin(a) * 0.14,
         wvx: Math.cos(a) * spd, wvy: Math.sin(a) * spd,
-        z: 0, vz: 0.9 + Math.random() * 0.95, gravityZ: 5.2,
-        ww: 0.06 + Math.random() * 0.075, wh: 0.05 + Math.random() * 0.065,
+        z: 0, vz: 0.85 + Math.random() * 0.8, gravityZ: 5.4,
+        ww: 0.052 + Math.random() * 0.055, wh: 0.044 + Math.random() * 0.048,
         rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 14,
-        t: 0, dur: 0.48 + Math.random() * 0.2, color, darken: true,
+        t: 0, dur: 0.42 + Math.random() * 0.16, color, darken: true,
       });
     }
     // Dust stays strictly UNDER remaining walls so floor debris never smears across walls!
@@ -1128,10 +1397,77 @@ class MazeEditorSurface {
     this.scheduleFrame();
   }
 
-  spawnHologramRing(gx, gy, role, out = false) {
-    const pal = ROLE_FILLS[role] ?? ROLE_FILLS.auto;
-    this.spawnRings.push({ gx, gy, t: 0, dur: out ? 0.28 : 0.36, color: pal.accent, out });
+  spawnTankFx(gx, gy, role, kind = 'appear', { angle = 0 } = {}) {
+    const dur = kind === 'disappear' ? 0.28 : kind === 'select' ? 0.22 : 0.30;
+    this.spawnFx.push({ gx, gy, role, kind, angle, t: 0, dur });
     this.scheduleFrame();
+  }
+
+  /** Compute current visual angle of a spawn for smooth disappear/drag continuity. */
+  spawnVisualAngle(key, sp) {
+    if (!sp) return this.spinAngle;
+    if ((sp.angleSpread ?? 360) < 360) return sp.baseAngle ?? 0;
+    let idx = 0;
+    for (const k of this.model.spawns.keys()) {
+      if (k === key) break;
+      idx++;
+    }
+    return (this.spinAngle + idx * 180) % 360;
+  }
+
+  /** Move / teleport a tank from `originKey` to `(destGx, destGy)` with unified
+   *  disappear-at-origin + appear-at-destination animation (respecting mirror symmetry). */
+  moveSpawnTo(originKey, destGx, destGy) {
+    const srcSpawn = this.model.spawns.get(originKey);
+    const destKey = tk(destGx, destGy);
+    if (!srcSpawn || !this.model.hasTile(destGx, destGy) || destKey === originKey) return false;
+    const [ox0, oy0] = pk(originKey);
+    const srcAngle = this.spawnVisualAngle(originKey, srcSpawn);
+
+    let mirrorPair = null;
+    if (this.mirror) {
+      const axis = this.activeMirrorAxis();
+      const mOrigX = Math.round(2 * axis - 1 - ox0);
+      const mDestX = Math.round(2 * axis - 1 - destGx);
+      const mOrigKey = tk(mOrigX, oy0);
+      const mDestKey = tk(mDestX, destGy);
+      if (mOrigX !== ox0 && this.model.spawns.has(mOrigKey) && mDestX !== destGx && this.model.hasTile(mDestX, destGy)) {
+        const destBlocked = this.model.spawns.has(destKey) && destKey !== mOrigKey;
+        const mDestBlocked = this.model.spawns.has(mDestKey) && mDestKey !== originKey;
+        if (!destBlocked && !mDestBlocked) {
+          mirrorPair = {
+            mOrigX, mOrigY: oy0, mOrigKey,
+            mDestX, mDestY: destGy, mDestKey,
+            mSpawn: { ...this.model.spawns.get(mOrigKey) },
+            mAngle: this.spawnVisualAngle(mOrigKey, this.model.spawns.get(mOrigKey)),
+          };
+        }
+      }
+    }
+
+    if (!mirrorPair && this.model.spawns.has(destKey)) return false;
+
+    this.pushUndo();
+    const copySrc = { ...srcSpawn };
+    if (mirrorPair) {
+      this.model.spawns.delete(originKey);
+      this.model.spawns.delete(mirrorPair.mOrigKey);
+      this.model.spawns.set(destKey, copySrc);
+      this.model.spawns.set(mirrorPair.mDestKey, mirrorPair.mSpawn);
+      this.spawnTankFx(ox0, oy0, copySrc.role, 'disappear', { angle: srcAngle });
+      this.spawnTankFx(mirrorPair.mOrigX, mirrorPair.mOrigY, mirrorPair.mSpawn.role, 'disappear', { angle: mirrorPair.mAngle });
+      this.spawnTankFx(destGx, destGy, copySrc.role, 'appear', { angle: srcAngle });
+      this.spawnTankFx(mirrorPair.mDestX, mirrorPair.mDestY, mirrorPair.mSpawn.role, 'appear', { angle: mirrorPair.mAngle });
+    } else {
+      this.model.spawns.delete(originKey);
+      this.model.spawns.set(destKey, copySrc);
+      this.spawnTankFx(ox0, oy0, copySrc.role, 'disappear', { angle: srcAngle });
+      this.spawnTankFx(destGx, destGy, copySrc.role, 'appear', { angle: srcAngle });
+    }
+    this.selectedSpawnKey = destKey;
+    this.sfx.spawnHologram(true);
+    this.commitMutation();
+    return true;
   }
 
   emitHalfDissolveDust(sweepWorldX, sb) {
@@ -1226,7 +1562,10 @@ class MazeEditorSurface {
   hasActiveAnimations() {
     if (!this.isVisible()) return false;
     if (this.popAnims.size || this.paintReveals.size || this.particles.length || this.dissolveParticles.length
-        || this.sprayMist.length || this.spawnRings.length || this.mirrorAnim || this.hideHalfAnim || this.shake > 0.05) {
+        || this.sprayMist.length || this.spawnFx.length || this.tileDeleteFx.length || this.wallDeleteFx.length
+        || this.mirrorAnim || this.hideHalfAnim || this.shake > 0.05
+        || this.dragState?.kind === 'move-spawn' || this.dragState?.kind === 'right-pending'
+        || this.hoverRemoveBtn || (this.tool === 'spawn' && Boolean(this.selectedSpawnKey))) {
       return true;
     }
     if (Math.abs(this.targetZoom - this.userZoom) > 0.002
@@ -1332,9 +1671,17 @@ class MazeEditorSurface {
       }
       if (this.hideHalfAnim.t >= this.hideHalfAnim.dur) this.hideHalfAnim = null;
     }
-    for (let i = this.spawnRings.length - 1; i >= 0; i--) {
-      this.spawnRings[i].t += dt;
-      if (this.spawnRings[i].t >= this.spawnRings[i].dur) this.spawnRings.splice(i, 1);
+    for (let i = this.spawnFx.length - 1; i >= 0; i--) {
+      this.spawnFx[i].t += dt;
+      if (this.spawnFx[i].t >= this.spawnFx[i].dur) this.spawnFx.splice(i, 1);
+    }
+    for (let i = this.tileDeleteFx.length - 1; i >= 0; i--) {
+      this.tileDeleteFx[i].t += dt;
+      if (this.tileDeleteFx[i].t >= this.tileDeleteFx[i].dur) this.tileDeleteFx.splice(i, 1);
+    }
+    for (let i = this.wallDeleteFx.length - 1; i >= 0; i--) {
+      this.wallDeleteFx[i].t += dt;
+      if (this.wallDeleteFx[i].t >= this.wallDeleteFx[i].dur) this.wallDeleteFx.splice(i, 1);
     }
     this.render(dt);
     if (this.hasActiveAnimations()) this.scheduleFrame();
@@ -1358,6 +1705,7 @@ class MazeEditorSurface {
         <div class="kme-tool-group">
           <button type="button" data-kme-act="undo" disabled title="${c.undo}">${ICON_UNDO}</button>
           <button type="button" data-kme-act="redo" disabled title="${c.redo}">${ICON_REDO}</button>
+          <button type="button" data-kme-act="complete-rect" disabled title="${c.completeRectTip}">${ICON_RECT}<span>${c.completeRect}</span></button>
           <button type="button" data-kme-act="clear" title="${c.clearWalls}">${ICON_CLEAR}<span>${c.clearWalls}</span></button>
           <button type="button" data-kme-act="reset" title="${c.resetSeed}">${ICON_RESET}</button>
         </div>
@@ -1373,14 +1721,29 @@ class MazeEditorSurface {
       <div class="kme-dock-slot" data-kme-dock-slot>
         <div class="kme-subbar kme-spawn-bar" data-kme-spawn-bar hidden>
           <div class="kme-spawn-row">
-            <div class="kme-tool-group kme-role-group">
-              <button type="button" data-kme-role="auto" aria-pressed="true">${miniTankSvg('auto')}<span>${c.spawnAuto}</span></button>
-              <button type="button" data-kme-role="red" aria-pressed="false">${miniTankSvg('red')}<span>${c.spawnRed}</span></button>
-              <button type="button" data-kme-role="black" aria-pressed="false">${miniTankSvg('black')}<span>${c.spawnBlack}</span></button>
+            <div class="kme-spawn-brush">
+              <span class="kme-swatches-label">${c.placeBrush}</span>
+              <div class="kme-tool-group kme-role-group" role="group" aria-label="${c.placeBrush}">
+                <button type="button" data-kme-role="auto" aria-pressed="true">${miniTankSvg('auto')}<span>${c.spawnAuto}</span></button>
+                <button type="button" data-kme-role="red" aria-pressed="false">${miniTankSvg('red')}<span>${c.spawnRed}</span></button>
+                <button type="button" data-kme-role="black" aria-pressed="false">${miniTankSvg('black')}<span>${c.spawnBlack}</span></button>
+              </div>
             </div>
-            <div class="kme-spawn-angles" data-kme-angle-panel hidden>
-              <label class="kme-slider-mini"><span>${c.angleBase} <b data-kme-base-out>0°</b></span><input type="range" min="0" max="359" data-kme-base value="0"></label>
-              <label class="kme-slider-mini"><span>${c.angleSpread} <b data-kme-spread-out>360°</b></span><input type="range" min="0" max="360" step="5" data-kme-spread value="360"></label>
+            <div class="kme-spawn-angles" data-kme-angle-panel>
+              <span class="kme-swatches-label kme-edit-tag" data-kme-edit-tag>${c.editingSpawn}</span>
+              <div class="kme-tool-group kme-role-group kme-edit-role-group" role="group" aria-label="${c.editingSpawn}">
+                <button type="button" data-kme-edit-role="auto" aria-pressed="false">${miniTankSvg('auto')}<span>${c.spawnAuto}</span></button>
+                <button type="button" data-kme-edit-role="red" aria-pressed="false">${miniTankSvg('red')}<span>${c.spawnRed}</span></button>
+                <button type="button" data-kme-edit-role="black" aria-pressed="false">${miniTankSvg('black')}<span>${c.spawnBlack}</span></button>
+              </div>
+              <div class="kme-slider-mini">
+                <div class="kme-slider-head"><span>${c.angleBase}</span><label class="kme-angle-num-wrap"><input type="number" class="kme-angle-num" min="0" max="359" step="1" data-kme-base-num value="0"><i>°</i></label></div>
+                <input type="range" min="0" max="359" data-kme-base value="0">
+              </div>
+              <div class="kme-slider-mini">
+                <div class="kme-slider-head"><span>${c.angleSpread}</span><label class="kme-angle-num-wrap"><input type="number" class="kme-angle-num" min="0" max="360" step="5" data-kme-spread-num value="360"><i>°</i></label></div>
+                <input type="range" min="0" max="360" step="5" data-kme-spread value="360">
+              </div>
               <div class="kme-angle-chips">
                 <button type="button" data-kme-spread-preset="360">${c.angleFull}</button>
                 <button type="button" data-kme-spread-preset="180">180°</button>
@@ -1454,9 +1817,12 @@ class MazeEditorSurface {
       btn.setAttribute('aria-pressed', String(btn.dataset.kmeTool === this.tool));
     }
     const selSpawn = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
-    const activeRole = (this.tool === 'spawn' && selSpawn) ? selSpawn.role : this.spawnRole;
     for (const btn of this.root.querySelectorAll('[data-kme-role]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.kmeRole === activeRole));
+      btn.setAttribute('aria-pressed', String(!selSpawn && btn.dataset.kmeRole === this.spawnRole));
+    }
+    for (const btn of this.root.querySelectorAll('[data-kme-edit-role]')) {
+      btn.setAttribute('aria-pressed', String(Boolean(selSpawn) && btn.dataset.kmeEditRole === selSpawn.role));
+      btn.disabled = !selSpawn;
     }
     const mirrorBtn = this.root.querySelector('[data-kme-act="mirror"]');
     if (mirrorBtn) mirrorBtn.setAttribute('aria-pressed', String(this.mirror));
@@ -1483,29 +1849,63 @@ class MazeEditorSurface {
     if (dockSlot) dockSlot.dataset.mode = this.tool;
     const anglePanel = this.root.querySelector('[data-kme-angle-panel]');
     if (anglePanel) {
-      anglePanel.hidden = !selSpawn;
+      anglePanel.hidden = false;
+      anglePanel.dataset.empty = selSpawn ? '0' : '1';
+      const editTag = this.root.querySelector('[data-kme-edit-tag]');
+      if (editTag) {
+        editTag.textContent = selSpawn
+          ? c.editingSpawn
+          : (this.model.spawns.size > 0 ? c.pickTankPrompt : c.noTanksPrompt);
+      }
+      const baseEl = this.root.querySelector('[data-kme-base]');
+      const spreadEl = this.root.querySelector('[data-kme-spread]');
+      const baseNumEl = this.root.querySelector('[data-kme-base-num]');
+      const spreadNumEl = this.root.querySelector('[data-kme-spread-num]');
+      const remBtn = this.root.querySelector('[data-kme-act="remove-spawn"]');
+      if (baseEl) baseEl.disabled = !selSpawn;
+      if (spreadEl) spreadEl.disabled = !selSpawn;
+      if (baseNumEl) baseNumEl.disabled = !selSpawn;
+      if (spreadNumEl) spreadNumEl.disabled = !selSpawn;
+      if (remBtn) remBtn.disabled = !selSpawn;
       if (selSpawn) {
         const base = clampDeg(selSpawn.baseAngle ?? 0);
         const spread = selSpawn.angleSpread ?? 360;
-        const baseEl = this.root.querySelector('[data-kme-base]');
-        const spreadEl = this.root.querySelector('[data-kme-spread]');
         if (baseEl && document.activeElement !== baseEl) baseEl.value = String(base);
         if (spreadEl && document.activeElement !== spreadEl) spreadEl.value = String(spread);
-        this.root.querySelector('[data-kme-base-out]').textContent = `${base}°`;
-        this.root.querySelector('[data-kme-spread-out]').textContent = spread >= 360 ? '360°' : `${spread}°`;
+        if (baseNumEl && document.activeElement !== baseNumEl) baseNumEl.value = String(base);
+        if (spreadNumEl && document.activeElement !== spreadNumEl) spreadNumEl.value = String(spread);
         for (const ch of this.root.querySelectorAll('[data-kme-spread-preset]')) {
+          ch.disabled = false;
           ch.setAttribute('aria-pressed', String(Number(ch.dataset.kmeSpreadPreset) === spread));
+        }
+      } else {
+        if (baseNumEl && document.activeElement !== baseNumEl) baseNumEl.value = '';
+        if (spreadNumEl && document.activeElement !== spreadNumEl) spreadNumEl.value = '';
+        if (baseNumEl) baseNumEl.placeholder = '—';
+        if (spreadNumEl) spreadNumEl.placeholder = '—';
+        for (const ch of this.root.querySelectorAll('[data-kme-spread-preset]')) {
+          ch.disabled = true;
+          ch.setAttribute('aria-pressed', 'false');
         }
       }
     }
 
     const hint = this.root.querySelector('[data-kme-hint]');
-    if (hint) hint.textContent = this.tool === 'spawn' ? c.hintSpawn : this.tool === 'paint' ? c.hintPaint : c.hintBuild;
+    if (hint) {
+      hint.textContent = this.tool === 'spawn'
+        ? (selSpawn ? c.hintSpawnSelected : c.hintSpawn)
+        : this.tool === 'paint' ? c.hintPaint : c.hintBuild;
+    }
 
     const data = preData ?? this.model.toData();
     const analysis = preAnalysis ?? (this.model.tiles.size < 2
       ? { ok: false, solidCount: this.model.tiles.size, reachableCount: this.model.tiles.size, warnings: ['too_small'] }
       : analyseCustomMap(data));
+    const rectBtn = this.root.querySelector('[data-kme-act="complete-rect"]');
+    if (rectBtn) {
+      const canFillRect = this.model.tiles.size >= 2 && Boolean(analysis.hasHoles);
+      rectBtn.disabled = !canFillRect;
+    }
     const pill = this.root.querySelector('[data-kme-status]');
     if (pill) {
       const oversized = Boolean(analysis.oversizedAi);
@@ -1515,10 +1915,10 @@ class MazeEditorSurface {
       else if (analysis.warnings.includes('enclosed_spawn')) pill.textContent = c.warnEnclosed;
       else if (analysis.warnings.includes('spawns_disconnected')) pill.textContent = c.warnSpawns;
       else if (oversized) pill.textContent = c.warnOversizedAi(data.width, data.height);
-      else if (holed) pill.textContent = c.warnHolesAi;
-      else if (analysis.warnings.includes('single_spawn')) pill.textContent = c.warnSingleSpawn;
-      else if (analysis.warnings.includes('disconnected_tiles')) pill.textContent = `${c.warnDisconnected} · ${analysis.reachableCount}/${analysis.solidCount}`;
-      else pill.textContent = c.okLabel(analysis.solidCount, analysis.spawnCount);
+      else if (holed) { pill.textContent = c.warnHolesAi; pill.title = c.warnHolesAiTip; }
+      else if (analysis.warnings.includes('single_spawn')) { pill.textContent = c.warnSingleSpawn; pill.title = ''; }
+      else if (analysis.warnings.includes('disconnected_tiles')) { pill.textContent = `${c.warnDisconnected} · ${analysis.reachableCount}/${analysis.solidCount}`; pill.title = ''; }
+      else { pill.textContent = c.okLabel(analysis.solidCount, analysis.spawnCount); pill.title = ''; }
     }
     this.syncZoomPill();
 
@@ -1536,25 +1936,37 @@ class MazeEditorSurface {
       const toolBtn = event.target.closest?.('[data-kme-tool]');
       if (toolBtn) {
         this.tool = toolBtn.dataset.kmeTool;
-        if (this.tool === 'spawn' && !this.selectedSpawnKey) {
-          this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        if (this.tool !== 'spawn') {
+          this.selectedSpawnKey = null;
+          this.hoverRemoveBtn = false;
         }
         this.syncControls(); this.scheduleFrame(); return;
       }
       const roleBtn = event.target.closest?.('[data-kme-role]');
       if (roleBtn) {
-        const nextRole = roleBtn.dataset.kmeRole;
-        this.spawnRole = nextRole;
+        // Placement brush selector: NEVER mutates already-placed tanks; clears selection so you're ready to place.
+        this.spawnRole = roleBtn.dataset.kmeRole;
+        this.selectedSpawnKey = null;
+        this.hoverRemoveBtn = false;
+        this.syncControls(); this.scheduleFrame();
+        return;
+      }
+      const editRoleBtn = event.target.closest?.('[data-kme-edit-role]');
+      if (editRoleBtn) {
+        const nextRole = editRoleBtn.dataset.kmeEditRole;
         const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
         if (sel && sel.role !== nextRole) {
           this.pushUndo();
           sel.role = nextRole;
           const [sx, sy] = pk(this.selectedSpawnKey);
-          this.spawnHologramRing(sx, sy, nextRole);
+          this.spawnTankFx(sx, sy, nextRole, 'select');
           if (this.mirror) {
             const mx = Math.round(2 * this.activeMirrorAxis() - 1 - sx);
             const mSp = mx !== sx ? this.model.spawns.get(tk(mx, sy)) : null;
-            if (mSp) mSp.role = nextRole === 'red' ? 'black' : nextRole === 'black' ? 'red' : 'auto';
+            if (mSp) {
+              mSp.role = nextRole === 'red' ? 'black' : nextRole === 'black' ? 'red' : 'auto';
+              this.spawnTankFx(mx, sy, mSp.role, 'select');
+            }
           }
           this.commitMutation();
         } else {
@@ -1618,20 +2030,9 @@ class MazeEditorSurface {
         this.syncControls();
         this.scheduleFrame();
       } else if (act === 'remove-spawn' && this.selectedSpawnKey) {
-        const sp = this.model.spawns.get(this.selectedSpawnKey);
-        if (sp) {
-          this.pushUndo();
-          const [sx, sy] = pk(this.selectedSpawnKey);
-          for (const [tx, ty] of this.mirrorTileCoords(sx, sy)) {
-            const partner = this.model.spawns.get(tk(tx, ty));
-            if (!partner) continue;
-            this.spawnHologramRing(tx, ty, partner.role, true);
-            this.model.spawns.delete(tk(tx, ty));
-          }
-          this.sfx.spawnHologram(false);
-          this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
-          this.commitMutation({ skipReachable: true });
-        }
+        const [sx, sy] = pk(this.selectedSpawnKey);
+        this.hoverRemoveBtn = false;
+        this.removeSpawnAt(sx, sy);
       } else if (act === 'undo' && this.undoStack.length) {
         this.redoStack.push(this.model.clone());
         this.model = this.undoStack.pop();
@@ -1639,6 +2040,22 @@ class MazeEditorSurface {
       } else if (act === 'redo' && this.redoStack.length) {
         this.undoStack.push(this.model.clone());
         this.model = this.redoStack.pop();
+        this.commitMutation();
+      } else if (act === 'complete-rect') {
+        if (this.model.tiles.size < 2) return;
+        const snapshot = this.model.clone();
+        const { addedTiles } = this.model.completeToRectangle();
+        if (!addedTiles.length) return;
+        this.undoStack.push(snapshot);
+        if (this.undoStack.length > 60) this.undoStack.shift();
+        this.redoStack.length = 0;
+        const theme = this.getThemeColors();
+        const floorDef = this.model.useThemeColors ? theme.ground : (this.model.defaultFloor ?? theme.ground);
+        addedTiles.forEach(([tx, ty], i) => {
+          this.triggerPop(`t:${tx},${ty}`, 'tile');
+          if (i < 16) this.spawnBuildTileFX(tx, ty, floorDef);
+        });
+        this.sfx.slamTile();
         this.commitMutation();
       } else if (act === 'clear') {
         this.pushUndo();
@@ -1649,7 +2066,7 @@ class MazeEditorSurface {
       } else if (act === 'reset') {
         this.pushUndo();
         this.model = this.initialSnapshot.clone();
-        this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        this.selectedSpawnKey = null;
         this.view.ready = false;
         this.commitMutation();
       } else if (act === 'fill-floor') {
@@ -1686,19 +2103,18 @@ class MazeEditorSurface {
     });
 
     let sliderUndoArmed = false;
-    const onAngleSlider = (field) => (e) => {
+    const applyAngleField = (field, rawVal, { allowAutoSpread = true } = {}) => {
       const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
-      if (!sel) return;
+      if (!sel || !Number.isFinite(rawVal)) return;
       if (!sliderUndoArmed) {
         this.pushUndo();
         sliderUndoArmed = true;
       }
-      const val = Number(e.target.value);
       if (field === 'base') {
-        sel.baseAngle = clampDeg(val);
-        if ((sel.angleSpread ?? 360) >= 360) sel.angleSpread = 90;
+        sel.baseAngle = clampDeg(rawVal);
+        if (allowAutoSpread && (sel.angleSpread ?? 360) >= 360) sel.angleSpread = 90;
       } else {
-        sel.angleSpread = Math.max(0, Math.min(360, Math.round(val)));
+        sel.angleSpread = Math.max(0, Math.min(360, Math.round(rawVal)));
       }
       if (this.mirror && this.selectedSpawnKey) {
         const [sx, sy] = pk(this.selectedSpawnKey);
@@ -1711,16 +2127,49 @@ class MazeEditorSurface {
       }
       this.commitMutation({ skipReachable: true });
     };
+    const onAngleSlider = (field) => (e) => applyAngleField(field, Number(e.target.value));
+    const onAngleNumInput = (field) => (e) => {
+      const str = String(e.target.value ?? '').trim();
+      if (str === '' || str === '-') return;
+      const num = Number(str);
+      if (Number.isFinite(num)) applyAngleField(field, num);
+    };
+    const onAngleNumCommit = (field) => (e) => {
+      sliderUndoArmed = false;
+      const sel = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+      if (!sel) return;
+      const num = Number(e.target.value);
+      if (Number.isFinite(num)) applyAngleField(field, num);
+      sliderUndoArmed = false;
+      this.syncControls();
+    };
     const clearSliderUndo = () => { sliderUndoArmed = false; };
     const baseSlider = this.root.querySelector('[data-kme-base]');
     const spreadSlider = this.root.querySelector('[data-kme-spread]');
+    const baseNum = this.root.querySelector('[data-kme-base-num]');
+    const spreadNum = this.root.querySelector('[data-kme-spread-num]');
+    const remSpawnBtn = this.root.querySelector('[data-kme-act="remove-spawn"]');
     baseSlider?.addEventListener('input', onAngleSlider('base'));
     spreadSlider?.addEventListener('input', onAngleSlider('spread'));
     baseSlider?.addEventListener('change', clearSliderUndo);
     spreadSlider?.addEventListener('change', clearSliderUndo);
+    baseNum?.addEventListener('input', onAngleNumInput('base'));
+    spreadNum?.addEventListener('input', onAngleNumInput('spread'));
+    baseNum?.addEventListener('change', onAngleNumCommit('base'));
+    spreadNum?.addEventListener('change', onAngleNumCommit('spread'));
+    baseNum?.addEventListener('blur', onAngleNumCommit('base'));
+    spreadNum?.addEventListener('blur', onAngleNumCommit('spread'));
+    remSpawnBtn?.addEventListener('pointerenter', () => {
+      if (this.selectedSpawnKey) { this.hoverRemoveBtn = true; this.scheduleFrame(); }
+    });
+    remSpawnBtn?.addEventListener('pointerleave', () => {
+      if (this.hoverRemoveBtn) { this.hoverRemoveBtn = false; this.scheduleFrame(); }
+    });
 
     this.canvas.addEventListener('pointermove', (e) => this.handlePointerMove(e));
     this.canvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
+    this.canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+    this.canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.canvas.addEventListener('dblclick', (e) => {
       const hit = this.hitTest(e.clientX, e.clientY);
@@ -1787,11 +2236,23 @@ class MazeEditorSurface {
           return;
         }
       }
+      if (e.key === 'Escape' && this.tool === 'spawn' && this.selectedSpawnKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.selectedSpawnKey = null;
+        this.hoverRemoveBtn = false;
+        this.syncControls();
+        this.scheduleFrame();
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const k = e.key.toLowerCase();
       if (k === '1' || k === '2' || k === '3') {
         this.tool = k === '1' ? 'build' : k === '2' ? 'spawn' : 'paint';
-        if (this.tool === 'spawn' && !this.selectedSpawnKey) this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
+        if (this.tool !== 'spawn') {
+          this.selectedSpawnKey = null;
+          this.hoverRemoveBtn = false;
+        }
         this.syncControls(); this.scheduleFrame(); return;
       }
       if (k === 'm') {
@@ -1811,14 +2272,63 @@ class MazeEditorSurface {
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
-    const endDrag = () => {
+    const endDrag = (ev) => {
       if (this.dragState) {
+        const prev = this.dragState;
+        this.dragState = null;
         this.mirrorAxisX = null;
         this.dragVisited.clear();
-        if (this.dragState.kind === 'rotate' || this.dragState.kind === 'rotate-start' || this.dragState.kind === 'rotate-end') {
+        if (prev.kind === 'right-pending') {
+          if (ev?.type !== 'pointercancel' && !prev.cancelled) {
+            if (prev.hitTankKey && this.model.spawns.has(prev.hitTankKey)) {
+              const [gx, gy] = pk(prev.hitTankKey);
+              this.removeSpawnAt(gx, gy);
+            } else if (this.selectedSpawnKey) {
+              this.selectedSpawnKey = null;
+              this.hoverRemoveBtn = false;
+              this.syncControls();
+            }
+          }
+          this.canvas.style.cursor = 'pointer';
+          this.scheduleFrame();
+          return;
+        }
+        if (prev.kind === 'backdrop-pan') {
+          if (ev?.type !== 'pointercancel' && this.tool === 'spawn' && this.selectedSpawnKey) {
+            this.selectedSpawnKey = null;
+            this.hoverRemoveBtn = false;
+            this.syncControls();
+          }
+          this.canvas.style.cursor = this.tool === 'paint' ? 'none' : 'grab';
+          this.scheduleFrame();
+          return;
+        }
+        if (prev.kind === 'move-spawn') {
+          if (ev?.type !== 'pointercancel') {
+            if (prev.moved) {
+              if (prev.validDrop && this.model.spawns.has(prev.originKey)) {
+                this.moveSpawnTo(prev.originKey, prev.targetGx, prev.targetGy);
+              }
+            } else if (this.model.spawns.has(prev.originKey)) {
+              if (prev.wasSelected) {
+                this.selectedSpawnKey = null;
+                this.hoverRemoveBtn = false;
+              } else {
+                const sp = this.model.spawns.get(prev.originKey);
+                this.selectedSpawnKey = prev.originKey;
+                this.spawnTankFx(prev.gx, prev.gy, sp.role, 'select');
+                this.sfx.spawnHologram(true);
+              }
+              this.syncControls();
+            }
+          }
+          this.canvas.style.cursor = 'pointer';
+          this.scheduleFrame();
+          return;
+        }
+        if (prev.kind === 'rotate' || prev.kind === 'rotate-start' || prev.kind === 'rotate-end') {
           this.commitMutation();
         }
-        this.dragState = null;
         this.canvas.style.cursor = this.tool === 'paint' ? 'none' : 'pointer';
         this.scheduleFrame();
       }
@@ -1878,7 +2388,8 @@ class MazeEditorSurface {
     const { ox, oy, s } = this.view;
     const cx = ox + (gx + 0.5) * s;
     const cy = oy + (gy + 0.5) * s;
-    const r = Math.max(22, s * 0.44);
+    // Keep handles strictly within the tile boundary so they never steal clicks on neighboring tiles.
+    const r = Math.max(12, Math.min(26, s * 0.42));
     const base = clampDeg(sp.baseAngle ?? 0);
     const spread = Math.max(0, Math.min(360, sp.angleSpread ?? 360));
     const half = spread / 2;
@@ -1916,13 +2427,14 @@ class MazeEditorSurface {
       if (sp) {
         const [sx, sy] = pk(this.selectedSpawnKey);
         const h = this.spawnHandlesPx(sx, sy, sp);
-        if (Math.hypot(px - h.start.x, py - h.start.y) <= 10) {
+        const hitR = Math.max(6, Math.min(10, s * 0.22));
+        if (Math.hypot(px - h.start.x, py - h.start.y) <= hitR) {
           return { px, py, gx: sx, gy: sy, handle: 'start', edge: null };
         }
-        if (Math.hypot(px - h.end.x, py - h.end.y) <= 10) {
+        if (Math.hypot(px - h.end.x, py - h.end.y) <= hitR) {
           return { px, py, gx: sx, gy: sy, handle: 'end', edge: null };
         }
-        if (Math.hypot(px - h.center.x, py - h.center.y) <= 10) {
+        if (Math.hypot(px - h.center.x, py - h.center.y) <= hitR) {
           return { px, py, gx: sx, gy: sy, handle: 'center', edge: null };
         }
       }
@@ -1995,7 +2507,7 @@ class MazeEditorSurface {
               this.model.wallColors.set(`${ori}:${ex}:${ey}`, this.paintColour);
             }
             this.triggerPop(`w:${ori}:${ex}:${ey}`, 'wall');
-            this.spawnWallDustWorld(ori, ex, ey, this.paintColourChosen ? this.paintColour : wallDef);
+            this.spawnWallDustWorld(ori, ex, ey, this.paintColourChosen ? this.paintColour : wallDef, { delay: 0.075 });
             this.sfx.slamWall();
           } else {
             this.spawnWallShatterWorld(ori, ex, ey, prevColor);
@@ -2045,6 +2557,7 @@ class MazeEditorSurface {
           const prevCol = this.model.floorColors.get(tk(tx, ty)) ?? floorDef;
           this.model.tiles.delete(tk(tx, ty));
           this.dragVisited.add(`t:${tx},${ty}`);
+          this.tileDeleteFx.push({ gx: tx, gy: ty, color: prevCol, t: 0, dur: 0.28 });
           this.spawnTileCrumble(tx, ty, prevCol);
         }
         for (const [, [ori, ex, ey, col]] of candidateEdges) {
@@ -2059,43 +2572,6 @@ class MazeEditorSurface {
         return true;
       }
       return false;
-    }
-
-    if (this.tool === 'spawn') {
-      if (!this.model.hasTile(hit.gx, hit.gy)) return false;
-      const key = tk(hit.gx, hit.gy);
-      if (dragMode.action === 'edit') {
-        if (!this.model.spawns.has(key)) return false;
-        this.selectedSpawnKey = key;
-        this.spawnHologramRing(hit.gx, hit.gy, this.model.spawns.get(key).role);
-        this.sfx.spawnHologram(true);
-        this.syncControls(); this.scheduleFrame();
-        return false;
-      }
-      // Left-click: remove if already occupied, otherwise place a new spawn.
-      if (this.model.spawns.has(key)) {
-        const targets = this.mirrorTileCoords(hit.gx, hit.gy);
-        for (const [tx, ty] of targets) {
-          const sp = this.model.spawns.get(tk(tx, ty));
-          if (!sp) continue;
-          this.spawnHologramRing(tx, ty, sp.role, true);
-          this.model.spawns.delete(tk(tx, ty));
-        }
-        this.sfx.spawnHologram(false);
-        this.selectedSpawnKey = [...this.model.spawns.keys()][0] ?? null;
-        return true;
-      }
-      // Unlimited candidate tank spawns (matching TankTrouble's official MazeCreator!)
-      const targets = this.mirrorTileCoords(hit.gx, hit.gy).filter(([tx, ty]) => this.model.hasTile(tx, ty));
-      targets.forEach(([tx, ty], i) => {
-        const role = i === 0 ? this.spawnRole : (this.spawnRole === 'red' ? 'black' : this.spawnRole === 'black' ? 'red' : 'auto');
-        this.model.spawns.set(tk(tx, ty), { role, baseAngle: 0, angleSpread: 360 });
-        this.triggerPop(`s:${tx},${ty}`, 'spawn');
-        this.spawnHologramRing(tx, ty, role);
-      });
-      this.sfx.spawnHologram(true);
-      this.selectedSpawnKey = key;
-      return true;
     }
 
     if (this.tool === 'paint') {
@@ -2146,18 +2622,47 @@ class MazeEditorSurface {
     return false;
   }
 
-  handlePointerDown(e) {
-    // Spawn tool right-click selects/opens editing on an existing spawn.
-    if (e.button === 2 && this.tool === 'spawn') {
-      const hit = this.hitTest(e.clientX, e.clientY);
-      if (hit && this.model.spawns.has(tk(hit.gx, hit.gy))) {
-        e.preventDefault();
-        this.applyHit(hit, { kind: 'spawn', action: 'edit' });
-        return;
-      }
+  /** Remove tank at `(gx, gy)` (and mirror partner if Mirror is active) with grey-hatch disappear animation. */
+  removeSpawnAt(gx, gy) {
+    const key = tk(gx, gy);
+    if (!this.model.spawns.has(key)) return false;
+    this.pushUndo();
+    for (const [tx, ty] of this.mirrorTileCoords(gx, gy)) {
+      const tKey = tk(tx, ty);
+      const sp = this.model.spawns.get(tKey);
+      if (!sp) continue;
+      this.spawnTankFx(tx, ty, sp.role, 'disappear', { angle: this.spawnVisualAngle(tKey, sp) });
+      this.model.spawns.delete(tKey);
+      if (this.selectedSpawnKey === tKey) this.selectedSpawnKey = null;
     }
-    // Right/middle button or Space+left pans the viewport smoothly!
-    if (e.button === 1 || e.button === 2 || (e.button === 0 && this.spacePanning)) {
+    this.sfx.spawnHologram(false);
+    this.commitMutation({ skipReachable: true });
+    return true;
+  }
+
+  handlePointerDown(e) {
+    // Never bind right-button drag to panning (avoids conflict with Edge/Chrome mouse gestures).
+    // In Tank tool: pure right-click (<6px) deletes a tank or deselects; dragging away cancels cleanly.
+    if (e.button === 2) {
+      if (this.tool !== 'spawn') return;
+      e.preventDefault();
+      this.canvas.setPointerCapture?.(e.pointerId);
+      const hit = this.hitTest(e.clientX, e.clientY);
+      this.hover = hit;
+      const hitKey = hit && !hit.handle && this.model.hasTile(hit.gx, hit.gy) && this.model.spawns.has(tk(hit.gx, hit.gy))
+        ? tk(hit.gx, hit.gy) : null;
+      this.dragState = {
+        kind: 'right-pending',
+        startX: e.clientX,
+        startY: e.clientY,
+        hitTankKey: hitKey,
+        cancelled: false,
+      };
+      this.scheduleFrame();
+      return;
+    }
+    // Middle-button drag or Space+left drag pans the viewport from anywhere (browser-gesture safe!).
+    if (e.button === 1 || (e.button === 0 && this.spacePanning)) {
       e.preventDefault();
       this.canvas.setPointerCapture?.(e.pointerId);
       this.dragState = { kind: 'pan', startX: e.clientX, startY: e.clientY, startPanX: this.panX, startPanY: this.panY };
@@ -2168,7 +2673,21 @@ class MazeEditorSurface {
     this.mirrorAxisX = this.activeMirrorAxis();
     this.dragVisited.clear();
     const hit = this.hitTest(e.clientX, e.clientY);
-    if (!hit) { this.mirrorAxisX = null; return; }
+    const startBackdropPan = () => {
+      this.canvas.setPointerCapture?.(e.pointerId);
+      this.dragState = {
+        kind: 'backdrop-pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: this.panX,
+        startPanY: this.panY,
+      };
+      this.mirrorAxisX = null;
+    };
+    if (!hit) {
+      startBackdropPan();
+      return;
+    }
     this.canvas.setPointerCapture?.(e.pointerId);
     if (hit.handle && this.selectedSpawnKey) {
       const sp = this.model.spawns.get(this.selectedSpawnKey);
@@ -2190,6 +2709,49 @@ class MazeEditorSurface {
       this.canvas.style.cursor = 'grabbing';
       return;
     }
+    if (this.tool === 'spawn') {
+      if (!this.model.hasTile(hit.gx, hit.gy)) {
+        startBackdropPan();
+        return;
+      }
+      const key = tk(hit.gx, hit.gy);
+      if (this.model.spawns.has(key)) {
+        // Left-click selects/deselects tank; left-drag (>=6px) moves it smoothly to another floor tile!
+        this.dragState = {
+          kind: 'move-spawn',
+          originKey: key,
+          wasSelected: key === this.selectedSpawnKey,
+          gx: hit.gx,
+          gy: hit.gy,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          curPx: hit.px,
+          curPy: hit.py,
+          targetGx: hit.gx,
+          targetGy: hit.gy,
+          validDrop: false,
+          moved: false,
+        };
+        return;
+      }
+      // Left-click empty floor tile: teleport if a tank is selected, otherwise place a new tank!
+      if (this.selectedSpawnKey && this.model.spawns.has(this.selectedSpawnKey)) {
+        this.moveSpawnTo(this.selectedSpawnKey, hit.gx, hit.gy);
+        this.mirrorAxisX = null;
+        return;
+      }
+      this.pushUndo();
+      const targets = this.mirrorTileCoords(hit.gx, hit.gy).filter(([tx, ty]) => this.model.hasTile(tx, ty));
+      targets.forEach(([tx, ty], i) => {
+        const role = i === 0 ? this.spawnRole : (this.spawnRole === 'red' ? 'black' : this.spawnRole === 'black' ? 'red' : 'auto');
+        this.model.spawns.set(tk(tx, ty), { role, baseAngle: 0, angleSpread: 360 });
+        this.spawnTankFx(tx, ty, role, 'appear');
+      });
+      this.sfx.spawnHologram(true);
+      this.commitMutation();
+      this.mirrorAxisX = null;
+      return;
+    }
     let dragMode = { kind: 'tile', value: 1 };
     if (this.tool === 'build') {
       if (hit.edge) {
@@ -2200,7 +2762,7 @@ class MazeEditorSurface {
     } else if (this.tool === 'paint') {
       if (hit.edge) dragMode = { kind: 'paint-wall' };
       else if (this.model.hasTile(hit.gx, hit.gy)) dragMode = { kind: 'paint-floor' };
-      else { this.mirrorAxisX = null; return; }
+      else { startBackdropPan(); return; }
       const [wx, wy] = this.pxToWorld(hit.px, hit.py);
       this.emitSprayBurstWorld(wx, wy, this.paintColour, 12);
       this.sfx.spray();
@@ -2219,6 +2781,31 @@ class MazeEditorSurface {
     const rect = this.canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    if (this.dragState?.kind === 'right-pending') {
+      if (!this.dragState.cancelled && Math.hypot(e.clientX - this.dragState.startX, e.clientY - this.dragState.startY) >= 6) {
+        this.dragState.cancelled = true;
+        this.scheduleFrame();
+      }
+      return;
+    }
+    if (this.dragState?.kind === 'backdrop-pan') {
+      if (Math.hypot(e.clientX - this.dragState.startX, e.clientY - this.dragState.startY) >= 5) {
+        this.dragState = {
+          kind: 'pan',
+          startX: this.dragState.startX,
+          startY: this.dragState.startY,
+          startPanX: this.dragState.startPanX,
+          startPanY: this.dragState.startPanY,
+        };
+        this.canvas.style.cursor = 'grabbing';
+        this.targetPanX = this.dragState.startPanX + (e.clientX - this.dragState.startX);
+        this.targetPanY = this.dragState.startPanY + (e.clientY - this.dragState.startY);
+        this.clampTargetPan(this.canvas.clientWidth || 560, Math.max(140, (this.canvas.clientHeight || 368) - this.dockPad), Math.max(1.05, this.targetZoom));
+        this.syncZoomPill();
+        this.scheduleFrame();
+      }
+      return;
+    }
     if (this.dragState?.kind === 'pan') {
       this.targetPanX = this.dragState.startPanX + (e.clientX - this.dragState.startX);
       this.targetPanY = this.dragState.startPanY + (e.clientY - this.dragState.startY);
@@ -2258,9 +2845,41 @@ class MazeEditorSurface {
       }
       return;
     }
+    if (this.dragState?.kind === 'move-spawn') {
+      const drag = this.dragState;
+      drag.curPx = px;
+      drag.curPy = py;
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 6) {
+        drag.moved = true;
+        this.selectedSpawnKey = drag.originKey;
+        this.canvas.style.cursor = 'grabbing';
+        this.syncControls();
+      }
+      const hit = this.hitTest(e.clientX, e.clientY);
+      this.hover = hit;
+      if (hit && this.model.hasTile(hit.gx, hit.gy)) {
+        const destKey = tk(hit.gx, hit.gy);
+        drag.targetGx = hit.gx;
+        drag.targetGy = hit.gy;
+        drag.validDrop = destKey !== drag.originKey && !this.model.spawns.has(destKey);
+      } else {
+        drag.validDrop = false;
+      }
+      this.scheduleFrame();
+      return;
+    }
     const hit = this.hitTest(e.clientX, e.clientY);
     this.hover = hit;
-    this.canvas.style.cursor = hit?.handle ? 'grab' : this.tool === 'paint' ? 'none' : this.spacePanning ? 'grab' : 'pointer';
+    const hoverExistingTank = this.tool === 'spawn' && hit && !hit.handle && this.model.spawns.has(tk(hit.gx, hit.gy));
+    const isBackdrop = !hit
+      || (this.tool === 'spawn' && !hit.handle && !this.model.hasTile(hit.gx, hit.gy))
+      || (this.tool === 'paint' && !hit.edge && !this.model.hasTile(hit.gx, hit.gy));
+    this.canvas.style.cursor = hit?.handle ? 'grab'
+      : hoverExistingTank ? 'grab'
+      : this.spacePanning ? 'grab'
+      : isBackdrop ? 'grab'
+      : this.tool === 'paint' ? 'none'
+      : 'pointer';
     if (this.dragState && hit) {
       if (this.applyHit(hit, this.dragState)) {
         this.commitMutation();
@@ -2445,25 +3064,26 @@ class MazeEditorSurface {
           }
           if (!exists && !this.model.canAddTiles(targets)) continue;
           if (exists) {
-            ctx.save();
-            ctx.fillStyle = isDark ? `rgba(21,24,31,${(0.36 + pulse * 0.22).toFixed(2)})` : `rgba(235,232,224,${(0.40 + pulse * 0.22).toFixed(2)})`;
-            ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2);
-            ctx.fillStyle = isDark ? `rgba(255,100,112,${(0.11 + pulse * 0.12).toFixed(2)})` : `rgba(216,36,50,${(0.08 + pulse * 0.11).toFixed(2)})`;
-            ctx.fillRect(x0 + 2, y0 + 2, s - 4, s - 4);
-            ctx.strokeStyle = isDark ? `rgba(255,112,124,${(0.42 + pulse * 0.34).toFixed(2)})` : `rgba(216,36,50,${(0.38 + pulse * 0.30).toFixed(2)})`;
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([4, 4]);
-            ctx.strokeRect(x0 + 2.5, y0 + 2.5, s - 5, s - 5);
-            ctx.restore();
+            if (this.popAnims.has(`t:${tx},${ty}`)) continue;
+            const fc = this.model.floorColors.get(tk(tx, ty)) ?? floorDef;
+            drawTileDeleteCell(ctx, ox, oy, tx, ty, s, fc, isDark, {
+              progress: 0,
+              holoTime: this.holoTime,
+              preview: true,
+            });
           } else {
+            if (this.tileDeleteFx.some((f) => f.gx === tx && f.gy === ty)) continue;
             ctx.save();
-            ctx.globalAlpha = 0.45 + pulse * 0.16;
+            ctx.globalAlpha = 0.34;
             ctx.fillStyle = this.paintColourChosen ? this.paintColour : (isDark ? '#83b6b9' : '#315f62');
             ctx.fillRect(x0 + 2, y0 + 2, s - 4, s - 4);
-            ctx.globalAlpha = 0.72;
-            ctx.strokeStyle = isDark ? '#cde9eb' : '#315f62';
-            ctx.lineWidth = 1.4;
+            ctx.globalAlpha = 0.86;
+            ctx.strokeStyle = this.paintColourChosen ? this.paintColour : (isDark ? '#9bd2d5' : '#2f7d82');
+            ctx.lineWidth = 1.7;
+            ctx.setLineDash([Math.max(5, s * 0.13), Math.max(3.5, s * 0.08)]);
+            ctx.lineDashOffset = -this.holoTime * 20;
             ctx.strokeRect(x0 + 2.5, y0 + 2.5, s - 5, s - 5);
+            ctx.setLineDash([]);
             ctx.restore();
           }
         } else if (this.tool === 'paint' && !this.hover.edge && this.model.hasTile(tx, ty)) {
@@ -2471,6 +3091,15 @@ class MazeEditorSurface {
           ctx.fillRect(x0 + 1, y0 + 1, s - 2, s - 2); ctx.restore();
         }
       }
+    }
+
+    // 2b. Unified floor-deletion dissolve animations (seamlessly continuing hover reverse-`\` hatch!)
+    for (const dfx of this.tileDeleteFx) {
+      drawTileDeleteCell(ctx, ox, oy, dfx.gx, dfx.gy, s, dfx.color, isDark, {
+        progress: dfx.t / dfx.dur,
+        holoTime: this.holoTime,
+        preview: false,
+      });
     }
 
     const drawParticleItem = (p) => {
@@ -2495,21 +3124,16 @@ class MazeEditorSurface {
         ctx.globalAlpha = (1 - prog) * 0.72;
         ctx.strokeRect(-r, -r, r * 2, r * 2);
       } else if (p.kind === 'slam-dust' || p.kind === 'wisp' || p.kind === 'dust') {
-        const r = p.wSize * s * (p.kind === 'slam-dust' ? (0.72 + Math.pow(prog, 0.55) * 1.65) : (0.85 + prog * 1.15));
-        const sides = 7;
-        const baseA = p.kind === 'slam-dust' ? 0.54 : 0.44;
-        ctx.fillStyle = isDark
-          ? `rgba(212,218,228,${baseA})`
-          : `rgba(112,106,98,${p.kind === 'slam-dust' ? 0.42 : 0.34})`;
-        ctx.beginPath();
-        for (let si = 0; si < sides; si++) {
-          const a = (si / sides) * Math.PI * 2;
-          const rad = r * (0.64 + 0.46 * Math.abs(Math.sin((p.seed ?? 1) + si * 2.13)));
-          const vx = Math.cos(a) * rad, vy = Math.sin(a) * rad;
-          if (si === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
-        }
-        ctx.closePath();
-        ctx.fill();
+        // Layered soft puff cloud (replaces jagged 7-sided polygons!)
+        const r = p.wSize * s * (p.kind === 'slam-dust' ? (0.72 + Math.pow(prog, 0.55) * 1.45) : (0.75 + prog * 1.05));
+        const softA = Math.pow(1 - prog, 1.7) * (p.kind === 'slam-dust' ? 0.34 : 0.28);
+        ctx.globalAlpha = softA;
+        ctx.fillStyle = isDark ? '#d8dee8' : '#7b756d';
+        const s1 = Math.sin(p.seed ?? 1) * r * 0.28;
+        const c1 = Math.cos((p.seed ?? 1) * 1.7) * r * 0.24;
+        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(s1, c1, r * 0.72, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(-c1 * 0.9, s1 * 0.8, r * 0.58, 0, Math.PI * 2); ctx.fill();
       } else if (p.kind === 'wall-shard') {
         const pw = p.ww * s, ph = p.wh * s;
         ctx.fillStyle = p.color;
@@ -2542,20 +3166,48 @@ class MazeEditorSurface {
       if (p.layer === 'under') drawParticleItem(p);
     }
 
-    // 4. Walls (auto perimeter + pop-in animated interior walls + organic paint wipe)
+    // 4. Walls (auto perimeter + overhead drop-slam interior walls without corner overshoot + organic paint wipe)
     const wallWidth = Math.max(3, Math.round(s / 12));
     ctx.lineWidth = wallWidth;
     ctx.lineCap = 'square';
     const drawSeg = (x1, y1, x2, y2, color, key = null, revKey = null) => {
-      const sc = key ? springScale(key) : 1;
+      const pop = key ? this.popAnims.get(key) : null;
       const rev = revKey ? this.paintReveals.get(revKey) : null;
-      const drawLine = (col, ax = x1, ay = y1, bx = x2, by = y2) => {
+      const drawLine = (col, ax = x1, ay = y1, bx = x2, by = y2, lw = wallWidth) => {
+        ctx.lineWidth = lw;
         ctx.strokeStyle = col;
         ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
       };
-      if (Math.abs(sc - 1) > 0.01) {
+      if (pop && pop.kind === 'wall') {
+        const p = Math.min(1, pop.t / pop.dur);
         const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-        drawLine(color, mx + (x1 - mx) * sc, my + (y1 - my) * sc, mx + (x2 - mx) * sc, my + (y2 - my) * sc);
+        if (p < 0.42) {
+          // Overhead drop-slam strictly clamped to <= 1.0 length (never pokes past perpendicular walls!)
+          const q = p / 0.42;
+          const drop = q * q * q;
+          const lenSc = 0.84 + 0.16 * drop;
+          const liftY = -s * 0.15 * (1 - drop);
+          const ax = mx + (x1 - mx) * lenSc, ay = my + (y1 - my) * lenSc;
+          const bx = mx + (x2 - mx) * lenSc, by = my + (y2 - my) * lenSc;
+          ctx.save();
+          ctx.globalAlpha = 0.26 * (1 - drop);
+          drawLine('#000', ax + 1.5, ay + 2.5, bx + 1.5, by + 2.5, wallWidth * 1.15);
+          ctx.globalAlpha = 0.45 + 0.55 * drop;
+          drawLine(color, ax, ay + liftY, bx, by + liftY, wallWidth * (1.24 - 0.24 * drop));
+          ctx.restore();
+        } else {
+          // Impact settle + crisp subtle landing rim flash
+          const r = (p - 0.42) / 0.58;
+          const settle = 1 - Math.pow(1 - r, 2.5);
+          drawLine(color, x1, y1, x2, y2, wallWidth * (0.94 + 0.06 * settle));
+          if (r < 0.55) {
+            ctx.save();
+            ctx.globalAlpha = (1 - r / 0.55) * 0.28;
+            drawLine('#fff', x1, y1, x2, y2, Math.max(1.2, wallWidth * 0.42));
+            ctx.restore();
+          }
+        }
+        ctx.lineWidth = wallWidth;
       } else if (rev && rev.t < rev.dur) {
         drawLine(rev.fromColor);
         if (rev.t > 0) {
@@ -2582,8 +3234,84 @@ class MazeEditorSurface {
       }
     }
 
+    // 4b. Fracturing wall-deletion dissolve segments (splits cleanly along seam and fades out without covering neighbor walls!)
+    for (const wfx of this.wallDeleteFx) {
+      const p = Math.min(1, wfx.t / wfx.dur);
+      const easeOut = 1 - Math.pow(1 - p, 2.4);
+      const fade = 1 - easeOut;
+      if (fade <= 0.01) continue;
+      const horizontal = wfx.ori === 'h';
+      const x1 = ox + wfx.ex * s;
+      const y1 = oy + (horizontal ? (wfx.ey + 1) * s : wfx.ey * s);
+      const segs = 4;
+      const pad = wallWidth * 0.45;
+      const usable = Math.max(4, s - pad * 2);
+      const subLen = usable / segs;
+      ctx.save();
+      ctx.lineCap = 'butt';
+      // 1. Brief flowing neutral cut-seam glow dissolving
+      ctx.globalAlpha = fade * 0.55;
+      ctx.strokeStyle = isDark ? 'rgba(218,224,234,0.85)' : 'rgba(54,60,70,0.75)';
+      ctx.lineWidth = Math.max(1.4, wallWidth * 0.5);
+      ctx.setLineDash([4, 4]);
+      ctx.lineDashOffset = this.holoTime * 26;
+      ctx.beginPath();
+      if (horizontal) { ctx.moveTo(x1 + pad, y1); ctx.lineTo(x1 + s - pad, y1); }
+      else { ctx.moveTo(x1, y1 + pad); ctx.lineTo(x1, y1 + s - pad); }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 2. Four fracturing sub-segments parting laterally and thinning out
+      ctx.globalAlpha = fade * 0.90;
+      ctx.strokeStyle = wfx.color;
+      ctx.lineWidth = Math.max(1.5, wallWidth * (1 - 0.52 * easeOut));
+      for (let i = 0; i < segs; i++) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        const drift = dir * s * (0.045 + 0.025 * ((i + 1) % 2)) * easeOut;
+        const rot = dir * (0.10 + 0.06 * Math.sin(wfx.seed + i * 2.1)) * easeOut;
+        const alongCenter = pad + (i + 0.5) * subLen;
+        const drawHalf = subLen * (0.44 - 0.14 * easeOut);
+        const cx = horizontal ? x1 + alongCenter : x1 + drift;
+        const cy = horizontal ? y1 + drift : y1 + alongCenter;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(rot);
+        ctx.beginPath();
+        if (horizontal) { ctx.moveTo(-drawHalf, 0); ctx.lineTo(drawHalf, 0); }
+        else { ctx.moveTo(0, -drawHalf); ctx.lineTo(0, drawHalf); }
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
     // 5. Real Tank Spawn Silhouettes + Rotation Range Wedges + Handles
     const tankScale = s / 138;
+    const tileIsDark = (tx, ty) => {
+      const fc = this.model.floorColors.get(tk(tx, ty)) ?? floorDef;
+      return colourLuminance(fc) < 115;
+    };
+    const activeDragSpawn = this.dragState?.kind === 'move-spawn' && this.dragState.moved ? this.dragState : null;
+    // Build fast lookup for active appear animations on currently placed tanks
+    const appearMap = new Map();
+    for (const fx of this.spawnFx) {
+      if (fx.kind === 'appear') appearMap.set(tk(fx.gx, fx.gy), fx);
+    }
+
+    // Collect tiles currently previewing deletion (right-press <6px on tank OR hovering Remove button)
+    const removePreviewKeys = new Set();
+    if (this.tool === 'spawn') {
+      const rpKey = (this.dragState?.kind === 'right-pending' && !this.dragState.cancelled && this.dragState.hitTankKey)
+        ? this.dragState.hitTankKey
+        : (this.hoverRemoveBtn && this.selectedSpawnKey ? this.selectedSpawnKey : null);
+      if (rpKey && this.model.spawns.has(rpKey)) {
+        const [rx, ry] = pk(rpKey);
+        for (const [tx, ty] of this.mirrorTileCoords(rx, ry)) {
+          if (this.model.spawns.has(tk(tx, ty))) removePreviewKeys.add(tk(tx, ty));
+        }
+      }
+    }
+
     let spIdx = 0;
     for (const [key, sp] of this.model.spawns) {
       const [gx, gy] = pk(key);
@@ -2593,50 +3321,103 @@ class MazeEditorSurface {
       const spread = sp.angleSpread ?? 360;
       const base = sp.baseAngle ?? 0;
       const isSelected = this.tool === 'spawn' && key === this.selectedSpawnKey;
+      const isBeingDragged = Boolean(activeDragSpawn && activeDragSpawn.originKey === key);
+      const isRemovePreview = removePreviewKeys.has(key);
       const radius = s * 0.41;
+      const fDark = tileIsDark(gx, gy);
+      const circleStroke = sp.role === 'red'
+        ? (fDark ? '#ff5260' : '#d82432')
+        : sp.role === 'black'
+          ? (fDark ? '#d0d8e4' : '#1b1f26')
+          : (fDark ? '#6ed0d6' : '#2f7d82');
 
+      // Appear animation easing: tank scales 0.58 -> 1.07 -> 1.0 & fades 0 -> 1 inside contracting outer frame
+      const app = appearMap.get(key);
+      let appearScale = 1;
+      let appearAlpha = 1;
+      if (app) {
+        const p = Math.min(1, app.t / app.dur);
+        const c1 = 1.75, c3 = c1 + 1;
+        appearScale = 0.58 + 0.42 * (1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2));
+        appearAlpha = Math.min(1, p * 2.4);
+      }
+
+      // Draw angle indicator + flowing dashed selection circle (circle ONLY — never square wrapping circle!)
       ctx.save();
+      ctx.globalAlpha *= (isBeingDragged ? 0.25 : 1) * appearAlpha * (isRemovePreview ? 0.35 : 1);
       if (spread >= 360) {
         ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = isSelected ? pal.accent : (isDark ? 'rgba(231,229,224,0.34)' : 'rgba(23,24,22,0.24)');
-        ctx.setLineDash([4, 4]); ctx.lineWidth = isSelected ? 2 : 1.4; ctx.stroke(); ctx.setLineDash([]);
-      } else if (spread > 0) {
-        ctx.beginPath(); ctx.moveTo(cx, cy);
-        ctx.arc(cx, cy, radius, (base - spread / 2 - 90) * C.DEG, (base + spread / 2 - 90) * C.DEG);
-        ctx.closePath(); ctx.fillStyle = pal.wedge; ctx.fill();
-        ctx.strokeStyle = pal.accent; ctx.lineWidth = isSelected ? 1.8 : 1.2; ctx.stroke();
+        ctx.strokeStyle = isSelected ? circleStroke : (isDark ? 'rgba(231,229,224,0.34)' : 'rgba(23,24,22,0.24)');
+        ctx.setLineDash(isSelected ? [5, 4] : [4, 4]);
+        if (isSelected) ctx.lineDashOffset = -this.holoTime * 22;
+        ctx.lineWidth = isSelected ? 2.2 : 1.4;
+        ctx.stroke();
+        ctx.setLineDash([]);
       } else {
-        const aimRad = (base - 90) * C.DEG;
-        ctx.beginPath(); ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(aimRad) * (radius + 4), cy + Math.sin(aimRad) * (radius + 4));
-        ctx.strokeStyle = pal.accent; ctx.lineWidth = 2; ctx.stroke();
+        if (isSelected) {
+          // Flowing dashed selection circle around the tank even when spread < 360°
+          ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = circleStroke;
+          ctx.globalAlpha *= 0.62;
+          ctx.setLineDash([5, 4]);
+          ctx.lineDashOffset = -this.holoTime * 22;
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha /= 0.62;
+        }
+        if (spread > 0) {
+          ctx.beginPath(); ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, radius, (base - spread / 2 - 90) * C.DEG, (base + spread / 2 - 90) * C.DEG);
+          ctx.closePath(); ctx.fillStyle = pal.wedge; ctx.fill();
+          ctx.strokeStyle = circleStroke; ctx.lineWidth = isSelected ? 1.8 : 1.2; ctx.stroke();
+        } else {
+          const aimRad = (base - 90) * C.DEG;
+          ctx.beginPath(); ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + Math.cos(aimRad) * (radius + 4), cy + Math.sin(aimRad) * (radius + 4));
+          ctx.strokeStyle = circleStroke; ctx.lineWidth = 2; ctx.stroke();
+        }
       }
       ctx.restore();
 
-      const popSc = springScale(`s:${gx},${gy}`);
-      drawEditorTank(ctx, cx, cy, spread >= 360 ? (this.spinAngle + spIdx * 180) % 360 : base, tankScale * popSc, sp.role, {
-        alpha: sp.role === 'auto' ? 0.90 : 1,
+      const curAngle = spread >= 360 ? (this.spinAngle + spIdx * 180) % 360 : base;
+      const drawAlpha = (sp.role === 'auto' ? 0.90 : 1) * (isBeingDragged ? 0.26 : 1) * appearAlpha * (isRemovePreview ? 0.50 : 1);
+      drawEditorTank(ctx, cx, cy, curAngle, tankScale * appearScale, sp.role, {
+        alpha: drawAlpha,
         dashed: sp.role === 'auto',
+        greyscale: isRemovePreview,
       });
-      if (isSelected) {
+
+      if (isRemovePreview) {
+        drawTankDisappearCell(ctx, ox, oy, gx, gy, s, curAngle, tankScale, isDark, {
+          progress: 0,
+          holoTime: this.holoTime,
+          preview: true,
+        });
+      }
+
+      if (isSelected && !isBeingDragged && !isRemovePreview) {
         const hh = this.spawnHandlesPx(gx, gy, sp);
-        // Dual sector-edge handles (start & end) + center heading diamond!
-        const drawCircleHandle = (pt) => {
-          ctx.beginPath(); ctx.arc(pt.x, pt.y, 5.2, 0, Math.PI * 2);
+        const hoverHandle = this.hover?.handle ?? null;
+        // Dual sector-edge handles (start & end) + center heading diamond sitting right on the flowing circle
+        const drawCircleHandle = (pt, kind) => {
+          const hot = hoverHandle === kind;
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, hot ? 6.5 : 5.0, 0, Math.PI * 2);
           ctx.fillStyle = '#fff'; ctx.fill();
-          ctx.strokeStyle = pal.accent; ctx.lineWidth = 2.2; ctx.stroke();
+          ctx.strokeStyle = circleStroke; ctx.lineWidth = hot ? 2.6 : 2.1; ctx.stroke();
         };
-        drawCircleHandle(hh.start);
-        drawCircleHandle(hh.end);
-        // Center diamond rotates the entire cone while keeping spread constant
+        drawCircleHandle(hh.start, 'start');
+        drawCircleHandle(hh.end, 'end');
+        const hotC = hoverHandle === 'center';
+        const ds = hotC ? 6.8 : 5.3;
         ctx.beginPath();
-        ctx.moveTo(hh.center.x, hh.center.y - 5.5);
-        ctx.lineTo(hh.center.x + 5.5, hh.center.y);
-        ctx.lineTo(hh.center.x, hh.center.y + 5.5);
-        ctx.lineTo(hh.center.x - 5.5, hh.center.y);
+        ctx.moveTo(hh.center.x, hh.center.y - ds);
+        ctx.lineTo(hh.center.x + ds, hh.center.y);
+        ctx.lineTo(hh.center.x, hh.center.y + ds);
+        ctx.lineTo(hh.center.x - ds, hh.center.y);
         ctx.closePath();
-        ctx.fillStyle = pal.accent; ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = circleStroke; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = hotC ? 1.8 : 1.4; ctx.stroke();
 
         // Live angle readout badge while dragging dual handles
         if (this.dragState?.kind === 'rotate' || this.dragState?.kind === 'rotate-start' || this.dragState?.kind === 'rotate-end') {
@@ -2645,31 +3426,85 @@ class MazeEditorSurface {
           const tw = ctx.measureText(txt).width + 12;
           const by = cy - radius - 22;
           ctx.fillStyle = isDark ? '#1a1e24' : '#fbfaf7';
-          ctx.strokeStyle = pal.accent; ctx.lineWidth = 1;
+          ctx.strokeStyle = circleStroke; ctx.lineWidth = 1;
           ctx.beginPath(); ctx.roundRect(cx - tw / 2, by, tw, 18, 999); ctx.fill(); ctx.stroke();
           ctx.fillStyle = isDark ? '#e7e5e0' : '#171816';
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(txt, cx, by + 9.5);
         }
       }
-      // Subtle TankTrouble-inspired hologram scanline shimmer
-      const scanY = cy - s * 0.34 + ((this.holoTime * 42 + spIdx * 19) % (s * 0.68));
-      ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = isDark ? '#cde9eb' : '#4f9094';
-      ctx.fillRect(cx - s * 0.28, scanY, s * 0.56, 1.4); ctx.restore();
       spIdx++;
     }
 
-    // 6. Hologram rings
-    for (const r of this.spawnRings) {
-      const p = r.t / r.dur;
-      const cx = ox + (r.gx + 0.5) * s, cy = oy + (r.gy + 0.5) * s;
-      const rad = r.out ? s * 0.42 * (1 - p) : s * (0.20 + 0.34 * p);
-      ctx.save(); ctx.globalAlpha = (1 - p) * 0.85; ctx.strokeStyle = r.color; ctx.lineWidth = 2.4 * (1 - p * 0.5);
-      ctx.beginPath(); ctx.arc(cx, cy, Math.max(1, rad), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    // 6. Unified Tank Appear (contracting color frame), Disappear (grey diagonal hatch + grey tank fade), and Select (contracting circle) FX
+    for (const fx of this.spawnFx) {
+      const p = Math.min(1, fx.t / fx.dur);
+      const easeOut = 1 - Math.pow(1 - p, 3);
+      const cx = ox + (fx.gx + 0.5) * s;
+      const cy = oy + (fx.gy + 0.5) * s;
+      const fDark = tileIsDark(fx.gx, fx.gy);
+      if (fx.kind === 'appear') {
+        drawTankFrame(ctx, cx, cy, s, fx.role, fDark, {
+          scale: 1.16 - 0.30 * easeOut,
+          alpha: (1 - p) * 0.96,
+          dashed: false,
+          fillAlpha: (1 - p) * 0.16,
+          lineWidth: 2.3 - 0.7 * p,
+          cornerTicks: true,
+        });
+      } else if (fx.kind === 'disappear') {
+        drawTankDisappearCell(ctx, ox, oy, fx.gx, fx.gy, s, fx.angle ?? this.spinAngle, tankScale, isDark, {
+          progress: p,
+          holoTime: this.holoTime,
+          preview: false,
+          dashedTank: fx.role === 'auto',
+        });
+      } else if (fx.kind === 'select') {
+        const ringCol = fx.role === 'red'
+          ? (fDark ? '#ff5260' : '#d82432')
+          : fx.role === 'black'
+            ? (fDark ? '#d0d8e4' : '#1b1f26')
+            : (fDark ? '#6ed0d6' : '#2f7d82');
+        ctx.save();
+        ctx.globalAlpha = (1 - p) * 0.80;
+        ctx.strokeStyle = ringCol;
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([5, 4]);
+        ctx.lineDashOffset = -this.holoTime * 22;
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * 0.41 * (1.26 - 0.26 * easeOut), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
-    // 7. Interactive hover guide — dynamic blurred-fade remove ghost & clean build ghost (zero + / ×!)
-    if (this.hover && !this.hover.handle) {
+    // 7. Interactive hover guide — modeless Tank interaction (empty tile = color-frame ghost; existing tank = circle hover)
+    if (activeDragSpawn) {
+      const dragSp = this.model.spawns.get(activeDragSpawn.originKey);
+      if (dragSp) {
+        if (activeDragSpawn.validDrop) {
+          const dPairs = this.mirrorTileCoords(activeDragSpawn.targetGx, activeDragSpawn.targetGy)
+            .filter(([tx, ty]) => this.model.hasTile(tx, ty));
+          dPairs.forEach(([tx, ty], i) => {
+            const r = i === 0 ? dragSp.role : (dragSp.role === 'red' ? 'black' : dragSp.role === 'black' ? 'red' : 'auto');
+            drawTankFrame(ctx, ox + (tx + 0.5) * s, oy + (ty + 0.5) * s, s, r, tileIsDark(tx, ty), {
+              scale: 1.0,
+              alpha: 0.92,
+              dashed: true,
+              dashOffset: this.holoTime * 26,
+              fillAlpha: 0.14,
+              lineWidth: 2.2,
+              cornerTicks: true,
+            });
+          });
+        }
+        const dragAng = this.spawnVisualAngle(activeDragSpawn.originKey, dragSp);
+        drawEditorTank(ctx, activeDragSpawn.curPx, activeDragSpawn.curPy, dragAng, tankScale * 1.04, dragSp.role, {
+          alpha: 0.84,
+          dashed: dragSp.role === 'auto',
+        });
+      }
+    } else if (this.hover && !this.hover.handle) {
       const { gx, gy, edge } = this.hover;
       if (edge && (this.tool === 'build' || this.tool === 'paint')) {
         const pairs = this.mirrorEdgeCoords(edge.ori, edge.ex, edge.ey);
@@ -2682,39 +3517,88 @@ class MazeEditorSurface {
             if (this.dragState.kind === 'wall' && this.dragState.value === 1 && isBreak) continue;
             if (this.dragState.kind === 'wall' && this.dragState.value === 0 && !isBreak) continue;
           }
-          const x1 = ox + ex * s;
-          const y1 = oy + (ori === 'h' ? (ey + 1) * s : ey * s);
-          const x2 = ori === 'h' ? x1 + s : x1;
-          const y2 = ori === 'h' ? y1 : y1 + s;
+          // Never paint opposite hover guide on top of an actively playing wall placement/deletion animation!
+          if (this.tool === 'build' && isBreak && this.popAnims.has(`w:${ori}:${ex}:${ey}`)) continue;
+          if (this.tool === 'build' && !isBreak && this.wallDeleteFx.some((f) => f.ori === ori && f.ex === ex && f.ey === ey)) continue;
+          const inset = this.tool === 'build' ? wallWidth * 0.45 : 0;
+          const x1 = ox + ex * s + (ori === 'h' ? inset : 0);
+          const y1 = oy + (ori === 'h' ? (ey + 1) * s : ey * s + inset);
+          const x2 = ori === 'h' ? ox + (ex + 1) * s - inset : x1;
+          const y2 = ori === 'h' ? y1 : oy + (ey + 1) * s - inset;
           ctx.save();
           if (this.tool === 'paint') {
             ctx.strokeStyle = this.paintColour;
             ctx.lineWidth = wallWidth + 4; ctx.lineCap = 'round'; ctx.globalAlpha = 0.85;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
           } else if (isBreak) {
-            ctx.strokeStyle = isDark ? '#15181f' : '#ebe8e0';
-            ctx.lineWidth = wallWidth + 6; ctx.lineCap = 'round';
-            ctx.globalAlpha = 0.32 + pulse * 0.24;
+            // Ghost the wall toward the actual adjacent floor color + crisp flowing dashed slate cut line!
+            const adjFloor = this.model.floorColors.get(tk(ex, ey)) ?? floorDef;
+            const adjDark = colourLuminance(adjFloor) < 115;
+            ctx.lineCap = 'butt';
+            ctx.strokeStyle = adjFloor;
+            ctx.lineWidth = wallWidth + 1.5;
+            ctx.globalAlpha = 0.62;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-            ctx.strokeStyle = isDark ? '#ff6470' : '#d82432';
-            ctx.lineWidth = wallWidth + 2; ctx.lineCap = 'round';
-            ctx.globalAlpha = 0.32 + pulse * 0.30;
-            ctx.setLineDash([5, 5]);
+            ctx.strokeStyle = adjDark ? 'rgba(222,228,238,0.86)' : 'rgba(48,54,64,0.82)';
+            ctx.lineWidth = Math.max(2, wallWidth * 0.72);
+            ctx.globalAlpha = 0.90;
+            ctx.setLineDash([5, 4]);
+            ctx.lineDashOffset = this.holoTime * 22;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
           } else {
+            ctx.lineCap = 'butt';
             ctx.strokeStyle = this.paintColourChosen ? this.paintColour : (isDark ? '#83b6b9' : '#315f62');
-            ctx.lineWidth = wallWidth + 2; ctx.lineCap = 'round';
-            ctx.globalAlpha = 0.56 + pulse * 0.22;
+            ctx.lineWidth = wallWidth;
+            ctx.globalAlpha = 0.82;
+            ctx.setLineDash([5, 4]);
+            ctx.lineDashOffset = -this.holoTime * 20;
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
           }
           ctx.restore();
         }
-      } else if (this.tool === 'spawn' && this.model.hasTile(gx, gy) && !this.model.spawns.has(tk(gx, gy))) {
-        const pairs = this.mirrorTileCoords(gx, gy).filter(([tx, ty]) => this.model.hasTile(tx, ty));
-        pairs.forEach(([tx, ty], i) => {
-          const r = i === 0 ? this.spawnRole : (this.spawnRole === 'red' ? 'black' : this.spawnRole === 'black' ? 'red' : 'auto');
-          drawEditorTank(ctx, ox + (tx + 0.5) * s, oy + (ty + 0.5) * s, this.spinAngle, tankScale, r, { alpha: 0.45, dashed: true });
-        });
+      } else if (this.tool === 'spawn' && this.model.hasTile(gx, gy)
+          && !(this.dragState?.kind === 'right-pending' && this.dragState.hitTankKey && !this.dragState.cancelled)) {
+        const hoverKey = tk(gx, gy);
+        const hasHere = this.model.spawns.has(hoverKey);
+        if (hasHere) {
+          // Hovering an unselected existing tank: subtle flowing dashed circle (NEVER square-around-circle!)
+          if (hoverKey !== this.selectedSpawnKey) {
+            const sp = this.model.spawns.get(hoverKey);
+            const fDark = tileIsDark(gx, gy);
+            const col = sp.role === 'red'
+              ? (fDark ? '#ff5260' : '#d82432')
+              : sp.role === 'black'
+                ? (fDark ? '#d0d8e4' : '#1b1f26')
+                : (fDark ? '#6ed0d6' : '#2f7d82');
+            ctx.save();
+            ctx.globalAlpha = 0.68;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 1.9;
+            ctx.setLineDash([5, 4]);
+            ctx.lineDashOffset = -this.holoTime * 18;
+            ctx.beginPath();
+            ctx.arc(ox + (gx + 0.5) * s, oy + (gy + 0.5) * s, s * 0.43, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else {
+          // Hovering an empty floor tile: one-ring-larger tank-colored outer frame (uses selected tank's color when teleporting, or active brush color when placing!)
+          const selSp = this.selectedSpawnKey ? this.model.spawns.get(this.selectedSpawnKey) : null;
+          const activeRole = selSp ? selSp.role : this.spawnRole;
+          const pairs = this.mirrorTileCoords(gx, gy).filter(([tx, ty]) => this.model.hasTile(tx, ty) && !this.model.spawns.has(tk(tx, ty)));
+          pairs.forEach(([tx, ty], i) => {
+            const r = i === 0 ? activeRole : (activeRole === 'red' ? 'black' : activeRole === 'black' ? 'red' : 'auto');
+            drawTankFrame(ctx, ox + (tx + 0.5) * s, oy + (ty + 0.5) * s, s, r, tileIsDark(tx, ty), {
+              scale: 1.0,
+              alpha: 0.88,
+              dashed: true,
+              dashOffset: this.holoTime * 22,
+              fillAlpha: 0.12,
+              lineWidth: 2.1,
+              cornerTicks: true,
+            });
+          });
+        }
       }
     }
 
@@ -2914,6 +3798,8 @@ export function mountMapsWorkspace(container, {
   saveExportFile = null,
   onApplyToTas = null,
   onApplyToPlay = null,
+  onGroupRenamed = null,
+  onGroupRemoved = null,
 } = {}) {
   if (!container || !library) return null;
   let activeSubTab = 'library';
@@ -2921,16 +3807,190 @@ export function mountMapsWorkspace(container, {
   let search = '';
   let showArchived = false;
   let editingId = null;
+  let currentGroup = '';
   let savedName = '';
   let savedGroup = '';
   let lastGeometryDirty = false;
   let lastMapOk = true;
   let armedDeleteKey = '';
   let armedDeleteTimer = null;
+  let armedGroupDeleteName = '';
+  let armedGroupDeleteTimer = null;
+  let groupFormState = null; // null | { kind: 'new' | 'rename' | 'card-new', oldName?, ids?, mapName? }
+  let editorGroupNewOpen = false;
+  let activeCardGroupMenu = null; // { popup, trigger, ids, mapName }
   let statusText = '';
   let statusError = false;
   let editor = null;
   let eventsBound = false;
+  let globalListenersBound = false;
+
+  function closeCardGroupMenu() {
+    if (!activeCardGroupMenu) return;
+    activeCardGroupMenu.trigger?.setAttribute?.('aria-expanded', 'false');
+    activeCardGroupMenu.popup?.remove?.();
+    activeCardGroupMenu = null;
+  }
+
+  function syncActiveCardHighlight() {
+    const listHost = container.querySelector('[data-mw-list]');
+    if (!listHost) return;
+    for (const card of listHost.querySelectorAll('[data-mw-card]')) {
+      const ids = (card.dataset.mwIds ?? '').split(',').filter(Boolean);
+      const active = Boolean(editingId && ids.includes(editingId));
+      card.classList.toggle('is-active', active);
+      if (active) card.setAttribute('aria-current', 'true');
+      else card.removeAttribute('aria-current');
+    }
+  }
+
+  function syncEditorGroupPicker() {
+    const host = container.querySelector('[data-mw-editor-group-host]');
+    if (!host) return;
+    const c = copyFor(getLang());
+    const groups = library.groups();
+    if (currentGroup && !groups.includes(currentGroup)) groups.push(currentGroup);
+    const opts = [
+      { value: '', label: c.ungrouped },
+      ...groups.map((g) => ({ value: g, label: g })),
+      { separator: true },
+      { value: '__new__', label: c.newGroupOption },
+    ];
+    const sig = `${getLang()}|${opts.map((o) => (o.separator ? '---' : `${o.value}=${o.label}`)).join('|')}`;
+    if (host.dataset.sig !== sig) {
+      if (host.querySelector('[data-theme-picker].open')) closePickers();
+      host.dataset.sig = sig;
+      host.innerHTML = pickerMarkup({
+        id: 'mw-editor-group',
+        label: c.groupLabel,
+        compact: true,
+        value: currentGroup,
+        options: opts,
+      });
+      mountPickers(host);
+    } else {
+      const sel = host.querySelector('#mw-editor-group');
+      if (sel && sel.value !== currentGroup) sel.value = currentGroup;
+      syncPickers(host);
+    }
+    const inlineForm = container.querySelector('[data-mw-editor-group-form]');
+    if (inlineForm) inlineForm.hidden = !editorGroupNewOpen;
+    host.hidden = editorGroupNewOpen;
+  }
+
+  function openEditorGroupNewForm() {
+    editorGroupNewOpen = true;
+    syncEditorGroupPicker();
+    const input = container.querySelector('[data-mw-editor-group-input]');
+    if (input) {
+      input.value = '';
+      requestAnimationFrame(() => input.focus());
+    }
+  }
+
+  function closeEditorGroupNewForm() {
+    if (!editorGroupNewOpen) return;
+    editorGroupNewOpen = false;
+    syncEditorGroupPicker();
+  }
+
+  function openSidebarGroupForm(state, initialValue = '') {
+    groupFormState = state;
+    const form = container.querySelector('[data-mw-group-form]');
+    const input = container.querySelector('[data-mw-group-form-input]');
+    if (!form || !input) return;
+    const c = copyFor(getLang());
+    input.placeholder = c.newGroupPlaceholder;
+    input.value = initialValue;
+    form.hidden = false;
+    requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
+  }
+
+  function closeSidebarGroupForm() {
+    groupFormState = null;
+    const form = container.querySelector('[data-mw-group-form]');
+    if (form) form.hidden = true;
+  }
+
+  function disarmGroupDeleteBtn() {
+    clearTimeout(armedGroupDeleteTimer);
+    armedGroupDeleteName = '';
+    const delBtn = container.querySelector('[data-mw-group-act="delete"]');
+    if (delBtn) {
+      delBtn.classList.remove('dt-btn-confirm-arm');
+      delBtn.textContent = copyFor(getLang()).deleteGroup;
+    }
+  }
+
+  function openCardGroupMenu(trigger, ids, mapName, activeGroup) {
+    if (activeCardGroupMenu?.trigger === trigger) {
+      closeCardGroupMenu();
+      return;
+    }
+    closePickers();
+    closeCardGroupMenu();
+    const c = copyFor(getLang());
+    const groups = library.groups();
+    const popup = document.createElement('div');
+    popup.className = 'picker-popup-surface mw-card-group-popup';
+    popup.dataset.closed = '0';
+    const menu = document.createElement('div');
+    menu.className = 'controller-menu picker-popup';
+    menu.setAttribute('role', 'listbox');
+    const items = [
+      { value: '', label: c.ungrouped },
+      ...groups.map((g) => ({ value: g, label: g })),
+      { separator: true },
+      { value: '__new__', label: c.newGroupOption },
+    ];
+    menu.innerHTML = items.map((opt) => (
+      opt.separator
+        ? '<div class="controller-menu-sep" role="separator" aria-hidden="true"></div>'
+        : `<button type="button" role="option" data-group-choice="${escapeHtml(opt.value)}" aria-selected="${opt.value === activeGroup}">${escapeHtml(opt.label)}</button>`
+    )).join('');
+    popup.appendChild(menu);
+    document.body.appendChild(popup);
+
+    const rect = trigger.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    const width = Math.max(146, Math.min(220, rect.width + 64));
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    popup.style.width = `${width}px`;
+    const estH = Math.min(menu.scrollHeight + 4, 248);
+    const below = vh - rect.bottom - 10;
+    const top = estH > below && rect.top - 10 > below
+      ? Math.max(8, rect.top - estH - 5)
+      : Math.min(vh - estH - 8, rect.bottom + 5);
+    menu.style.maxHeight = '244px';
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+
+    trigger.setAttribute('aria-expanded', 'true');
+    activeCardGroupMenu = { popup, trigger, ids, mapName };
+
+    menu.addEventListener('click', (ev) => {
+      const btn = ev.target.closest?.('[data-group-choice]');
+      if (!btn) return;
+      const choice = btn.dataset.groupChoice ?? '';
+      closeCardGroupMenu();
+      if (choice === '__new__') {
+        openSidebarGroupForm({ kind: 'card-new', ids, mapName }, '');
+        return;
+      }
+      library.setGroupForIds(ids, choice);
+      if (editingId && ids.includes(editingId)) {
+        currentGroup = choice;
+        savedGroup = choice;
+        syncEditorGroupPicker();
+        syncWorkspaceSaveBtn();
+      }
+      setStatus(copyFor(getLang()).mapMovedGroup(mapName, choice));
+    });
+  }
 
   function syncWorkspaceSaveBtn() {
     const c = copyFor(getLang());
@@ -2938,8 +3998,7 @@ export function mountMapsWorkspace(container, {
     const useTasBtn = container.querySelector('[data-mw-act="apply-tas"]');
     const usePlayBtn = container.querySelector('[data-mw-act="apply-play"]');
     const curName = container.querySelector('[data-mw-name]')?.value?.trim() ?? '';
-    const curGroup = container.querySelector('[data-mw-group-input]')?.value?.trim() ?? '';
-    const metaDirty = curName !== savedName || curGroup !== savedGroup;
+    const metaDirty = curName !== savedName || currentGroup !== savedGroup;
     const anyDirty = lastGeometryDirty || metaDirty || !editingId;
     if (saveBtn) {
       saveBtn.dataset.dirty = anyDirty ? '1' : '0';
@@ -2958,6 +4017,10 @@ export function mountMapsWorkspace(container, {
 
   function buildShell() {
     const c = copyFor(getLang());
+    closeCardGroupMenu();
+    editorGroupNewOpen = false;
+    groupFormState = null;
+    disarmGroupDeleteBtn();
     editor?.destroy();
     container.innerHTML = `
       <div class="mw-layout">
@@ -2976,9 +4039,19 @@ export function mountMapsWorkspace(container, {
               </div>
               <div class="mw-lib-filters">
                 <input type="search" data-mw-search value="${escapeHtml(search)}" placeholder="${c.searchPlaceholder}">
-                <div class="mw-group-picker-host" data-mw-group-host></div>
                 <label class="mw-check"><input type="checkbox" data-mw-archived ${showArchived ? 'checked' : ''}><span>${c.showArchived}</span></label>
               </div>
+              <div class="mw-group-bar">
+                <div class="mw-group-picker-host" data-mw-group-host></div>
+                <button type="button" class="mw-group-btn" data-mw-group-act="new" title="${escapeHtml(c.newGroupOption)}">${c.newGroupBtn}</button>
+                <button type="button" class="mw-group-btn" data-mw-group-act="rename" hidden>${c.renameGroup}</button>
+                <button type="button" class="mw-group-btn mw-del-btn" data-mw-group-act="delete" hidden>${c.deleteGroup}</button>
+              </div>
+              <form class="mw-group-inline-form" data-mw-group-form hidden>
+                <input type="text" maxlength="40" data-mw-group-form-input placeholder="${escapeHtml(c.newGroupPlaceholder)}">
+                <button type="submit" class="mw-group-form-ok">${c.confirmBtn}</button>
+                <button type="button" class="mw-group-form-cancel" data-mw-group-form-cancel>${c.cancel}</button>
+              </form>
             </div>
             <div class="mw-list" data-mw-list role="list"></div>
           </div>
@@ -2988,14 +4061,22 @@ export function mountMapsWorkspace(container, {
         <section class="mw-main">
           <div class="mw-editor-head">
             <div class="mw-meta-fields">
-              <label>${c.nameLabel}<input type="text" data-mw-name maxlength="80" placeholder="${c.untitled}"></label>
-              <label>${c.groupLabel}<input type="text" data-mw-group-input maxlength="40" placeholder="${c.groupPlaceholder}"></label>
+              <label class="mw-meta-field mw-meta-name">${c.nameLabel}<input type="text" data-mw-name maxlength="80" placeholder="${c.untitled}"></label>
+              <div class="mw-meta-field mw-meta-group">
+                <span class="mw-meta-label">${c.groupLabel}</span>
+                <div class="mw-editor-group-host" data-mw-editor-group-host></div>
+                <form class="mw-editor-group-form" data-mw-editor-group-form hidden>
+                  <input type="text" maxlength="40" data-mw-editor-group-input placeholder="${escapeHtml(c.newGroupPlaceholder)}">
+                  <button type="submit" class="mw-group-form-ok">${c.confirmBtn}</button>
+                  <button type="button" class="mw-group-form-cancel" data-mw-editor-group-cancel>${c.cancel}</button>
+                </form>
+              </div>
             </div>
             <div class="mw-editor-actions">
-              <button type="button" data-mw-act="save-copy">${c.saveAsNew}</button>
-              <button type="button" data-mw-act="save" class="mw-save-btn" data-dirty="0">${c.saveClean}</button>
-              <button type="button" class="mw-use-play-btn" data-mw-act="apply-play">${c.applyToPlay}</button>
-              <button type="button" class="kme-apply-btn mw-use-tas-btn" data-mw-act="apply-tas" data-dirty="1">${c.applyToTas}</button>
+              <button type="button" class="mw-sec-btn mw-use-play-btn" data-mw-act="apply-play">${c.applyToPlay}</button>
+              <button type="button" class="mw-sec-btn mw-use-tas-btn" data-mw-act="apply-tas">${c.applyToTas}</button>
+              <button type="button" class="mw-sec-btn" data-mw-act="save-copy">${c.saveAsNew}</button>
+              <button type="button" class="kme-apply-btn mw-save-btn" data-mw-act="save" data-dirty="0">${c.saveClean}</button>
             </div>
           </div>
           <div data-mw-editor-host></div>
@@ -3025,32 +4106,46 @@ export function mountMapsWorkspace(container, {
     if (!editor || !map) return;
     editingId = library.getById(map.id)?.id ?? null;
     const nameIn = container.querySelector('[data-mw-name]');
-    const groupIn = container.querySelector('[data-mw-group-input]');
     if (nameIn) nameIn.value = map.name ?? '';
-    if (groupIn) groupIn.value = map.group ?? '';
+    currentGroup = (map.group ?? '').trim();
+    editorGroupNewOpen = false;
     if (resetDirty) {
       savedName = (map.name ?? '').trim();
-      savedGroup = (map.group ?? '').trim();
+      savedGroup = currentGroup;
     }
+    syncEditorGroupPicker();
     editor.loadMap(map, { resetDirty });
     syncWorkspaceSaveBtn();
+    syncActiveCardHighlight();
   }
 
   function renderLibraryList() {
     const c = copyFor(getLang());
+    const groups = library.groups();
+    if (filterGroup && filterGroup !== '__ungrouped__' && !groups.includes(filterGroup)) {
+      filterGroup = '';
+    }
     const groupHost = container.querySelector('[data-mw-group-host]');
     if (groupHost) {
-      const groups = library.groups();
+      const allCount = filterMapsByGroup(library.maps, '', { includeArchived: showArchived }).length;
+      const ungroupedCount = filterMapsByGroup(library.maps, '__ungrouped__', { includeArchived: showArchived }).length;
       const opts = [
-        { value: '', label: c.allGroups },
-        ...groups.map((g) => ({ value: g, label: g })),
+        { value: '', label: `${c.allGroups} (${allCount})` },
+        ...groups.map((g) => ({
+          value: g,
+          label: `${g} (${filterMapsByGroup(library.maps, g, { includeArchived: showArchived }).length})`,
+        })),
+        ...(groups.length > 0 || filterGroup === '__ungrouped__'
+          ? [{ value: '__ungrouped__', label: `${c.ungrouped} (${ungroupedCount})` }]
+          : []),
       ];
       const sig = `${getLang()}|${opts.map((o) => `${o.value}=${o.label}`).join('|')}`;
       if (groupHost.dataset.sig !== sig) {
+        if (groupHost.querySelector('[data-theme-picker].open')) closePickers();
         groupHost.dataset.sig = sig;
         groupHost.innerHTML = pickerMarkup({
           id: 'mw-group-filter',
-          label: '',
+          label: c.groupLabel,
           compact: true,
           value: filterGroup,
           options: opts,
@@ -3062,37 +4157,49 @@ export function mountMapsWorkspace(container, {
         syncPickers(groupHost);
       }
     }
+    const isConcreteGroup = Boolean(filterGroup && filterGroup !== '__ungrouped__');
+    const renameBtn = container.querySelector('[data-mw-group-act="rename"]');
+    const delGrpBtn = container.querySelector('[data-mw-group-act="delete"]');
+    if (renameBtn) renameBtn.hidden = !isConcreteGroup;
+    if (delGrpBtn) delGrpBtn.hidden = !isConcreteGroup;
+    if (!isConcreteGroup || armedGroupDeleteName !== filterGroup) disarmGroupDeleteBtn();
+
+    syncEditorGroupPicker();
+
     const listHost = container.querySelector('[data-mw-list]');
     if (!listHost) return;
     const filtered = library.list({ includeArchived: showArchived, group: filterGroup, search });
-    const grouped = groupIdenticalMaps(filtered, { includeArchived: showArchived });
-    const probs = computePoolProbabilities(library.maps, library.randomConfig);
+    const grouped = groupIdenticalMaps(filtered, { includeArchived: showArchived, separateGroups: true });
+    const probs = computePoolProbabilities(library.maps, library.randomConfig, { group: filterGroup });
     const theme = getThemeColors();
-    if (!grouped.length) { listHost.innerHTML = `<div class="mw-empty">${c.emptyLib}</div>`; return; }
+    if (!grouped.length) {
+      const emptyMsg = isConcreteGroup && !search.trim() ? c.emptyGroup(filterGroup) : c.emptyLib;
+      listHost.innerHTML = `<div class="mw-empty">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
 
     listHost.innerHTML = grouped.map((g) => {
       const m = g.representative;
       const pct = m.archived ? 0 : (probs.get(g.hash) ?? 0);
-      const isEditing = g.ids.includes(editingId);
+      const isEditing = Boolean(editingId && g.ids.includes(editingId));
       const name = m.name || c.untitled;
-      return `<article class="mw-card${isEditing ? ' is-active' : ''}${m.archived ? ' is-archived' : ''}" data-mw-card="${m.id}" data-mw-ids="${g.ids.join(',')}">
+      return `<article class="mw-card${isEditing ? ' is-active' : ''}${m.archived ? ' is-archived' : ''}" data-mw-card="${m.id}" data-mw-ids="${g.ids.join(',')}"${isEditing ? ' aria-current="true"' : ''}>
         <canvas class="mw-thumb" width="76" height="50" data-thumb-id="${m.id}"></canvas>
         <div class="mw-card-info">
           <div class="mw-card-title-row">
             <strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong>
             ${g.count > 1 ? `<span class="mw-count-badge">${c.copyCount(g.count)}</span>` : ''}
-            ${m.group ? `<span class="mw-group-tag">${escapeHtml(m.group)}</span>` : ''}
-            ${isMapOversizedForAi(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnOversizedAi(m.width, m.height))}">${escapeHtml(c.oversizedTag)}</span>` : (hasMapHoles(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnHolesAi)}">${escapeHtml(c.holesTag)}</span>` : '')}
+            <button type="button" class="mw-group-tag-btn${m.group ? '' : ' is-empty'}" data-mw-card-group="${g.ids.join(',')}" data-map-name="${escapeHtml(name)}" data-current-group="${escapeHtml(m.group || '')}" aria-haspopup="listbox" aria-expanded="false" title="${escapeHtml(c.assignGroupTip)}"><span>${escapeHtml(m.group || c.addGroupTag)}</span><i aria-hidden="true"></i></button>
           </div>
           <div class="mw-card-meta">
             <span>${m.width}×${m.height}</span>
             <label class="mw-weight-field">${c.weightLabel}<input type="number" min="0.1" max="100" step="0.5" value="${m.weight}" data-mw-weight="${m.id}"></label>
             <span class="mw-prob">${m.archived ? c.showArchived : c.poolChance(pct)}</span>
+            ${isMapOversizedForAi(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnOversizedAi(m.width, m.height))}">${escapeHtml(c.oversizedTag)}</span>` : (hasMapHoles(m) ? `<span class="mw-ai-warn-tag" title="${escapeHtml(c.warnHolesAi)}">${escapeHtml(c.holesTag)}</span>` : '')}
           </div>
           <div class="mw-card-actions">
             <button type="button" class="mw-card-apply" data-mw-row="apply-tas" data-id="${m.id}">${c.applyShort}</button>
             <button type="button" class="mw-card-apply-play" data-mw-row="apply-play" data-id="${m.id}">${c.applyPlayShort}</button>
-            <button type="button" data-mw-row="edit" data-id="${m.id}">${c.edit}</button>
             <button type="button" data-mw-row="clone" data-id="${m.id}">${c.clone}</button>
             ${g.count > 1 ? `<button type="button" data-mw-row="minus" data-id="${g.ids[g.ids.length - 1]}">${c.reduceCopy}</button>` : ''}
             <button type="button" data-mw-row="archive" data-ids="${g.ids.join(',')}" data-archived="${m.archived ? '1' : '0'}">${m.archived ? c.unarchive : c.archive}</button>
@@ -3155,9 +4262,128 @@ export function mountMapsWorkspace(container, {
       </div>`;
   }
 
+  const onDocPointerDown = (event) => {
+    if (!activeCardGroupMenu) return;
+    if (activeCardGroupMenu.popup.contains(event.target) || activeCardGroupMenu.trigger.contains(event.target)) return;
+    closeCardGroupMenu();
+  };
+  const onDocKeyDown = (event) => {
+    if (event.key !== 'Escape') return;
+    if (activeCardGroupMenu) { closeCardGroupMenu(); return; }
+    if (groupFormState) closeSidebarGroupForm();
+    if (editorGroupNewOpen) closeEditorGroupNewForm();
+  };
+  const onDocScroll = (event) => {
+    if (activeCardGroupMenu && !activeCardGroupMenu.popup.contains(event.target)) closeCardGroupMenu();
+  };
+
   function bindWorkspaceEvents() {
+    if (!globalListenersBound) {
+      globalListenersBound = true;
+      document.addEventListener('pointerdown', onDocPointerDown);
+      document.addEventListener('keydown', onDocKeyDown);
+      document.addEventListener('scroll', onDocScroll, true);
+    }
+
+    container.addEventListener('submit', (event) => {
+      const c = copyFor(getLang());
+      if (event.target.matches('[data-mw-group-form]')) {
+        event.preventDefault();
+        const raw = container.querySelector('[data-mw-group-form-input]')?.value?.trim() ?? '';
+        const st = groupFormState;
+        closeSidebarGroupForm();
+        if (!raw || !st) return;
+        if (st.kind === 'new') {
+          const created = library.createGroupFolder(raw);
+          if (created) setStatus(c.groupCreated(created));
+        } else if (st.kind === 'rename' && st.oldName) {
+          if (library.renameGroupFolder(st.oldName, raw)) {
+            if (filterGroup === st.oldName) filterGroup = raw;
+            if (currentGroup === st.oldName) currentGroup = raw;
+            if (savedGroup === st.oldName) savedGroup = raw;
+            onGroupRenamed?.(st.oldName, raw);
+            renderLibraryList();
+            syncWorkspaceSaveBtn();
+            setStatus(c.groupRenamed(st.oldName, raw));
+          }
+        } else if (st.kind === 'card-new' && Array.isArray(st.ids)) {
+          const created = library.createGroupFolder(raw);
+          if (created) {
+            library.setGroupForIds(st.ids, created);
+            if (editingId && st.ids.includes(editingId)) {
+              currentGroup = created;
+              savedGroup = created;
+              syncEditorGroupPicker();
+              syncWorkspaceSaveBtn();
+            }
+            setStatus(c.mapMovedGroup(st.mapName || c.untitled, created));
+          }
+        }
+        return;
+      }
+      if (event.target.matches('[data-mw-editor-group-form]')) {
+        event.preventDefault();
+        const raw = container.querySelector('[data-mw-editor-group-input]')?.value?.trim() ?? '';
+        editorGroupNewOpen = false;
+        if (raw) {
+          const created = library.createGroupFolder(raw);
+          if (created) {
+            currentGroup = created;
+            setStatus(c.groupCreated(created));
+          }
+        }
+        syncEditorGroupPicker();
+        syncWorkspaceSaveBtn();
+      }
+    });
+
     container.addEventListener('click', (event) => {
       const c = copyFor(getLang());
+      if (event.target.closest?.('[data-mw-group-form-cancel]')) {
+        closeSidebarGroupForm();
+        return;
+      }
+      if (event.target.closest?.('[data-mw-editor-group-cancel]')) {
+        closeEditorGroupNewForm();
+        return;
+      }
+      const grpAct = event.target.closest?.('[data-mw-group-act]')?.dataset.mwGroupAct;
+      if (grpAct) {
+        if (grpAct === 'new') {
+          openSidebarGroupForm({ kind: 'new' }, '');
+        } else if (grpAct === 'rename' && filterGroup && filterGroup !== '__ungrouped__') {
+          openSidebarGroupForm({ kind: 'rename', oldName: filterGroup }, filterGroup);
+        } else if (grpAct === 'delete' && filterGroup && filterGroup !== '__ungrouped__') {
+          const btn = event.target.closest('[data-mw-group-act="delete"]');
+          if (armedGroupDeleteName !== filterGroup) {
+            armedGroupDeleteName = filterGroup;
+            clearTimeout(armedGroupDeleteTimer);
+            btn.classList.add('dt-btn-confirm-arm');
+            btn.textContent = c.confirmDeleteGroup;
+            armedGroupDeleteTimer = setTimeout(() => disarmGroupDeleteBtn(), 3500);
+            return;
+          }
+          const target = filterGroup;
+          disarmGroupDeleteBtn();
+          if (library.removeGroupFolder(target)) {
+            filterGroup = '';
+            if (currentGroup === target) currentGroup = '';
+            if (savedGroup === target) savedGroup = '';
+            onGroupRemoved?.(target);
+            renderLibraryList();
+            syncWorkspaceSaveBtn();
+            setStatus(c.groupDeleted(target));
+          }
+        }
+        return;
+      }
+      const cardGrpBtn = event.target.closest?.('[data-mw-card-group]');
+      if (cardGrpBtn) {
+        event.stopPropagation();
+        const ids = (cardGrpBtn.dataset.mwCardGroup ?? '').split(',').filter(Boolean);
+        openCardGroupMenu(cardGrpBtn, ids, cardGrpBtn.dataset.mapName || c.untitled, cardGrpBtn.dataset.currentGroup || '');
+        return;
+      }
       const tab = event.target.closest?.('[data-mw-tab]')?.dataset.mwTab;
       if (tab) {
         activeSubTab = tab;
@@ -3168,22 +4394,29 @@ export function mountMapsWorkspace(container, {
       const act = event.target.closest?.('[data-mw-act]')?.dataset.mwAct;
       if (act === 'new') {
         const theme = getThemeColors();
-        loadIntoEditor(createBlankMap({ width: 6, height: 4, name: c.untitled, defaultFloor: theme.ground, defaultWall: theme.wall }));
+        const defaultGroup = filterGroup && filterGroup !== '__ungrouped__' ? filterGroup : '';
+        loadIntoEditor(createBlankMap({
+          width: 6, height: 4, name: c.untitled, group: defaultGroup,
+          defaultFloor: theme.ground, defaultWall: theme.wall,
+        }));
         return;
       }
       if (act === 'save' || act === 'save-copy' || act === 'apply-tas' || act === 'apply-play') {
         const draft = editor.getMap();
         if (!analyseCustomMap(draft).ok) return;
         draft.name = container.querySelector('[data-mw-name]').value.trim() || c.untitled;
-        draft.group = container.querySelector('[data-mw-group-input]').value.trim();
+        draft.group = currentGroup;
         const upsert = (act === 'save' || act === 'apply-tas' || act === 'apply-play') && !!editingId;
         if (upsert) draft.id = editingId;
         const saved = library.saveMap(draft, { upsertById: upsert });
         editingId = saved.id;
+        currentGroup = (saved.group ?? '').trim();
         savedName = (saved.name ?? '').trim();
-        savedGroup = (saved.group ?? '').trim();
+        savedGroup = currentGroup;
         editor.markClean();
+        syncEditorGroupPicker();
         syncWorkspaceSaveBtn();
+        syncActiveCardHighlight();
         setStatus(c.mapSaved(saved.name));
         if (act === 'apply-tas') onApplyToTas?.(saved);
         else if (act === 'apply-play') onApplyToPlay?.(saved);
@@ -3243,8 +4476,16 @@ export function mountMapsWorkspace(container, {
           armedDeleteKey = '';
           if (ids.includes(editingId)) editingId = null;
           library.deleteGroup(ids);
+          syncWorkspaceSaveBtn();
+          syncActiveCardHighlight();
           setStatus(c.mapDeleted);
         }
+        return;
+      }
+      const cardEl = event.target.closest?.('[data-mw-card]');
+      if (cardEl && !event.target.closest('button, input, label, select, [data-theme-picker]')) {
+        const m = library.getById(cardEl.dataset.mwCard);
+        if (m) loadIntoEditor(m);
         return;
       }
       const rcAdd = event.target.closest?.('[data-rc-add]')?.dataset.rcAdd;
@@ -3283,7 +4524,25 @@ export function mountMapsWorkspace(container, {
         }).catch(() => setStatus(c.importError, true));
         return;
       }
-      if (event.target.matches('[data-mw-group], #mw-group-filter')) { filterGroup = event.target.value; renderLibraryList(); return; }
+      if (event.target.matches('[data-mw-group], #mw-group-filter')) {
+        filterGroup = event.target.value;
+        closeSidebarGroupForm();
+        disarmGroupDeleteBtn();
+        renderLibraryList();
+        return;
+      }
+      if (event.target.matches('#mw-editor-group')) {
+        const val = event.target.value;
+        if (val === '__new__') {
+          event.target.value = currentGroup;
+          syncPickers(container.querySelector('[data-mw-editor-group-host]'));
+          openEditorGroupNewForm();
+          return;
+        }
+        currentGroup = val;
+        syncWorkspaceSaveBtn();
+        return;
+      }
       if (event.target.matches('[data-mw-archived]')) { showArchived = event.target.checked; renderLibraryList(); return; }
       if (event.target.matches('[data-mw-weight]')) {
         library.setWeight(event.target.dataset.mwWeight, Number(event.target.value));
@@ -3302,7 +4561,7 @@ export function mountMapsWorkspace(container, {
     });
 
     container.addEventListener('input', (event) => {
-      if (event.target.matches('[data-mw-name], [data-mw-group-input]')) { syncWorkspaceSaveBtn(); return; }
+      if (event.target.matches('[data-mw-name]')) { syncWorkspaceSaveBtn(); return; }
       if (event.target.matches('[data-mw-search]')) { search = event.target.value; renderLibraryList(); return; }
       if (event.target.matches('[data-rc-con][type="range"]')) {
         const b = event.target.closest('label')?.querySelector('b');
@@ -3324,7 +4583,7 @@ export function mountMapsWorkspace(container, {
       const preservedDraft = editor ? editor.getMap() : null;
       const preservedEditingId = editingId;
       const preservedName = container.querySelector('[data-mw-name]')?.value ?? '';
-      const preservedGroup = container.querySelector('[data-mw-group-input]')?.value ?? '';
+      const preservedGroup = currentGroup;
       const preservedInitialHash = editor?.initialHash ?? null;
       const preservedSavedName = savedName;
       const preservedSavedGroup = savedGroup;
@@ -3333,17 +4592,30 @@ export function mountMapsWorkspace(container, {
         editingId = preservedEditingId;
         savedName = preservedSavedName;
         savedGroup = preservedSavedGroup;
+        currentGroup = preservedGroup;
         const nameIn = container.querySelector('[data-mw-name]');
-        const grpIn = container.querySelector('[data-mw-group-input]');
         if (nameIn) nameIn.value = preservedName;
-        if (grpIn) grpIn.value = preservedGroup;
+        syncEditorGroupPicker();
         editor.loadMap(preservedDraft, { resetDirty: false });
         if (preservedInitialHash) editor.initialHash = preservedInitialHash;
         lastGeometryDirty = editor.dirty;
         syncWorkspaceSaveBtn();
+        syncActiveCardHighlight();
       }
       setStatus(statusText, statusError);
     },
-    destroy() { unsub(); editor?.destroy(); },
+    destroy() {
+      closeCardGroupMenu();
+      disarmGroupDeleteBtn();
+      clearTimeout(armedDeleteTimer);
+      if (globalListenersBound) {
+        globalListenersBound = false;
+        document.removeEventListener('pointerdown', onDocPointerDown);
+        document.removeEventListener('keydown', onDocKeyDown);
+        document.removeEventListener('scroll', onDocScroll, true);
+      }
+      unsub();
+      editor?.destroy();
+    },
   };
 }

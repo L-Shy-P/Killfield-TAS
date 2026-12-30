@@ -39,7 +39,10 @@ function position(record) {
   const box = record.trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   if (box.bottom <= 0 || box.top >= viewport.clientHeight) { closePickers(); return; }
-  const preferred = Math.max(record.picker.getBoundingClientRect().width + 2, box.width, 158);
+  const minWidth = (record.picker.classList.contains('play-map-picker')
+    || record.picker.classList.contains('watch-map-picker')
+    || record.select.id === 'tas-map-gen-mode') ? 216 : 158;
+  const preferred = Math.max(record.picker.getBoundingClientRect().width + 2, box.width, minWidth);
   const { width, left } = pickerPopupWidth(box.right, preferred, viewport.clientWidth);
   const popup = record.popup;
   const below = viewport.clientHeight - box.bottom - 14;

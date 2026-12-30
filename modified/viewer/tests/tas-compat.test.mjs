@@ -189,7 +189,8 @@ test('plain seeded projects omit forward-only compat envelope; custom-map projec
     assert.deepEqual(f.adapter.mazeSize(), seededSize);
     assert.equal(f.session.maps[0].customMap, undefined);
 
-    // 5. Re-importing exported custom-map project restores 6x4 arena & frames bit-exactly.
+    // 5. Re-importing exported custom-map project restores 6x4 arena & frames bit-exactly
+    //    even when the first map ID is not 'map-1' (e.g., after deleting Map 1 or exporting a subset).
     const f2 = await createFixture();
     try {
       await f2.session.importProjectAsync(exported);
@@ -198,6 +199,16 @@ test('plain seeded projects omit forward-only compat envelope; custom-map projec
       assert.equal(f2.session.length, 2);
     } finally {
       f2.close();
+    }
+    const f3 = await createFixture();
+    try {
+      const renamedFirst = structuredClone(exported);
+      renamedFirst.maps[0].id = 'map-2';
+      await f3.session.importProjectAsync(renamedFirst, { allowSalvage: true, lang: 'zh' });
+      assert.deepEqual(f3.adapter.mazeSize(), [6, 4]);
+      assert.equal(f3.session.maps[0].customMap.name, 'Test 6x4');
+    } finally {
+      f3.close();
     }
 
     // 6. setMapSeed clears active customMap cleanly (and is undoable).

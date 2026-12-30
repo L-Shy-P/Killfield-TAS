@@ -16,9 +16,9 @@
  *      - `corrupt_data`        (数据损坏或字段错误)
  *    along with the exact origin (`source`) and fallback action taken.
  */
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_GENERATOR_INPUT_MASK, isTasSeed, seatRolesValue } from './tas.js?v=tas-release-20261227a';
-import { TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261228c';
-import { sanitizeMapEntry, analyseCustomMap, canonicalMapHash } from './map-library.js?v=tas-release-20261225a';
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_GENERATOR_INPUT_MASK, isTasSeed, seatRolesValue } from './tas.js?v=tas-release-20261229f';
+import { TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261229f';
+import { sanitizeMapEntry, analyseCustomMap, canonicalMapHash } from './map-library.js?v=tas-release-20261230b';
 
 export const CURRENT_PROJECT_SCHEMA_VERSION = 1;
 export const CURRENT_APP_VERSION = '0.2.5';

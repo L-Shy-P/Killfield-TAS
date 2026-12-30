@@ -339,6 +339,25 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .stage-loader-bar {
   background: rgba(231, 229, 224, .12);
 }
+:root[data-theme="dark"] #stage-loader-export {
+  border-color: rgba(231, 229, 224, .22);
+  background: rgba(231, 229, 224, .06);
+  color: var(--ink);
+}
+:root[data-theme="dark"] #stage-loader-export:hover:where(:enabled) {
+  border-color: rgba(231, 229, 224, .38);
+  background: rgba(231, 229, 224, .12);
+}
+:root[data-theme="dark"] #stage-loader-export[data-export-state="ok"] {
+  border-color: rgba(111, 211, 156, .45);
+  background: rgba(111, 211, 156, .12);
+  color: #6fd39c;
+}
+:root[data-theme="dark"] #stage-loader-export[data-export-state="err"] {
+  border-color: rgba(229, 77, 88, .48);
+  background: rgba(229, 77, 88, .14);
+  color: #ff8e94;
+}
 
 /* ---- TAS panels, cards, project bar & controls ----------------------- */
 :root[data-theme="dark"] :is(.tas-panel, .tas-dialog) {
@@ -666,9 +685,12 @@ html[data-theme-fallback="1"] .tas-dialog {
   border-color: transparent;
   color: rgba(231, 229, 224, .46);
 }
-:root[data-theme="dark"] .tas-table tr.tas-unsimulated td button:not(.tas-assist-ghost):not(.tas-assist-badge) {
+:root[data-theme="dark"] .tas-table tr.tas-unsimulated td button.tas-btn-unsimulated:not(.tas-assist-ghost):not(.tas-assist-badge) {
   color: rgba(231, 229, 224, .26);
   background-image: repeating-linear-gradient(135deg, rgba(231, 229, 224, .06) 0 3px, transparent 3px 6px);
+}
+:root[data-theme="dark"] .tas-table tr.tas-unsimulated > td:first-child {
+  opacity: .56;
 }
 :root[data-theme="dark"] .tas-table tr.tas-unsimulated:hover td button {
   background-image: none;
@@ -1533,6 +1555,19 @@ html[data-theme-fallback="1"] .tas-dialog {
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);
   background: color-mix(in srgb, var(--accent) 16%, var(--surface));
 }
+:root[data-theme="dark"] .tas-map-strip .tas-map-tab.is-unloaded {
+  opacity: .50;
+  border-style: dashed;
+  background: rgba(231, 229, 224, .02);
+}
+:root[data-theme="dark"] .tas-map-strip .tas-map-tab.is-unloaded:hover {
+  opacity: .90;
+  border-style: solid;
+}
+:root[data-theme="dark"] .tas-map-strip .tas-map-tab.is-hydrating {
+  opacity: .84;
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+}
 :root[data-theme="dark"] .tas-map-seed .tas-seed input::selection,
 :root[data-theme="dark"] .tas-frame-field input::selection {
   background: color-mix(in srgb, var(--accent) 48%, transparent);
@@ -1575,6 +1610,22 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .tas-project-badge {
   background: rgba(231, 229, 224, .08);
   border-color: var(--line);
+}
+:root[data-theme="dark"] .tas-project-bg-track {
+  background: rgba(231, 229, 224, .12);
+}
+:root[data-theme="dark"] .tas-project-row[data-bg-state="done"] .tas-project-bg-fill {
+  background: #6fd39c;
+}
+:root[data-theme="dark"] .tas-project-row[data-bg-state="done"] .tas-project-bg-text {
+  color: #6fd39c;
+}
+:root[data-theme="dark"] .tas-project-row[data-bg-state="error"] .tas-project-bg-text {
+  color: #ff8e94;
+}
+:root[data-theme="dark"] .tas-project-list .tas-project-row-actions .tas-project-bg-cancel:hover:where(:enabled) {
+  background: rgba(229, 77, 88, .16) !important;
+  color: #ff8e94;
 }
 :root[data-theme="dark"] .tas-paste-area {
   background: var(--dark-subtle);
@@ -1846,6 +1897,9 @@ html[data-theme-fallback="1"] .tas-dialog {
 :root[data-theme="dark"] .tas-global-rail::before {
   background: color-mix(in srgb, var(--accent) 36%, transparent);
 }
+:root[data-theme="dark"] .tas-global-loaded > i {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
 :root[data-theme="dark"] :is(.tas-global-fill, .tas-round-fill) {
   background: var(--accent);
 }
@@ -2002,6 +2056,33 @@ html[data-theme-fallback="1"] .tas-dialog {
   background: var(--dark-elevated);
   color: var(--accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent), 0 1px 3px rgba(0, 0, 0, .34);
+}
+:root[data-theme="dark"] .kme-role-group button[data-kme-role="red"][aria-pressed="true"],
+:root[data-theme="dark"] .kme-role-group button[data-kme-edit-role="red"][aria-pressed="true"],
+:root[data-theme="dark"] .tas-dialog .kme-role-group button[data-kme-role="red"][aria-pressed="true"],
+:root[data-theme="dark"] .tas-dialog .kme-role-group button[data-kme-edit-role="red"][aria-pressed="true"] {
+  background: color-mix(in srgb, #e54d58 18%, var(--dark-elevated));
+  color: #ff7a84;
+  box-shadow: 0 0 0 1px color-mix(in srgb, #e54d58 55%, transparent), 0 0 10px rgba(229, 77, 88, .18);
+}
+:root[data-theme="dark"] .kme-role-group button[data-kme-role="black"][aria-pressed="true"],
+:root[data-theme="dark"] .kme-role-group button[data-kme-edit-role="black"][aria-pressed="true"],
+:root[data-theme="dark"] .tas-dialog .kme-role-group button[data-kme-role="black"][aria-pressed="true"],
+:root[data-theme="dark"] .tas-dialog .kme-role-group button[data-kme-edit-role="black"][aria-pressed="true"] {
+  background: color-mix(in srgb, #9ca6b8 18%, var(--dark-elevated));
+  color: #eef1f5;
+  box-shadow: 0 0 0 1px rgba(231, 229, 224, .38), 0 0 10px rgba(231, 229, 224, .10);
+}
+:root[data-theme="dark"] .kme-done-spawn,
+:root[data-theme="dark"] .tas-dialog .kme-done-spawn {
+  background: var(--tas-control-background);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .kme-done-spawn:hover,
+:root[data-theme="dark"] .tas-dialog .kme-done-spawn:hover {
+  border-color: var(--line-strong);
+  background: var(--tas-control-hover);
 }
 :root[data-theme="dark"] .kme-angle-chips button[aria-pressed="true"],
 :root[data-theme="dark"] .tas-dialog .kme-angle-chips button[aria-pressed="true"] {
@@ -2183,12 +2264,10 @@ html[data-theme-fallback="1"] .tas-dialog {
   opacity: 0.95;
 }
 /* Dark mode borderless centered timeline seat headers & symmetric corner fold capsules */
-:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="red"]:hover:not(:has(.tas-seat-fold-btn:hover)),
-:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="red"][data-active-seat="1"] {
+:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="red"]:hover:not(:has(.tas-seat-fold-btn:hover)) {
   background: rgba(229, 77, 88, .15);
 }
-:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="black"]:hover:not(:has(.tas-seat-fold-btn:hover)),
-:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="black"][data-active-seat="1"] {
+:root[data-theme="dark"] .tas-table thead th[data-seat-heading][data-seat-role="black"]:hover:not(:has(.tas-seat-fold-btn:hover)) {
   background: rgba(231, 229, 224, .095);
 }
 :root[data-theme="dark"] .tas-table thead th[data-seat-heading] > .tas-seat-select-btn {

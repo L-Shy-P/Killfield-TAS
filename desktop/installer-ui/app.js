@@ -100,9 +100,9 @@
 
   let ctx = {
     mode: "install",
-    version: "0.2.4",
-    defaultInstallDir: "C:\\Users\\L_Shy_P user\\AppData\\Local\\Killfield TAS",
-    defaultDataDir: "C:\\Users\\L_Shy_P user\\AppData\\Local\\Killfield TAS\\userdata",
+    version: "0.2.6",
+    defaultInstallDir: "C:\\Users\\User\\AppData\\Local\\Killfield TAS",
+    defaultDataDir: "C:\\Users\\User\\AppData\\Local\\Killfield TAS\\userdata",
     existingVersion: null,
     existingContentHash: null,
     packageContentHash: null,
@@ -192,7 +192,7 @@
 
   function syncState() {
     const need = fmtBytes(ctx.requiredBytes || 57 * 1024 * 1024);
-    const pkgVer = ctx.version || "0.2.5";
+    const pkgVer = ctx.version || "0.2.6";
     const changed = Math.max(0, Number(ctx.changedFilesCount) || 0);
     installRelation = resolveInstallRelation(ctx.existingVersion, pkgVer, Boolean(ctx.contentMatch));
     const stage = $("view-config")?.querySelector(".center-stage");

@@ -29,7 +29,7 @@ import { STRINGS, loadLang, saveLang } from "./src/i18n.js?v=tas-release-2026122
 import { Keyboard, TouchControls } from "./src/input.js?v=tas-release-20261225a";
 import { SoundEffects, SOUND_EVENTS, SOUND_EVENT_MASK, VIDEO_AUDIO_RATE, loadVideoSoundEffects, mixVideoAudio } from "./src/audio.js?v=tas-av-20261124";
 import { Rng } from "./src/rng.js";
-import { createDesktopAppController } from "./src/desktop-app.js?v=tas-release-20261225a";
+import { createDesktopAppController } from "./src/desktop-app.js?v=tas-release-20261229b";
 import { interpolatePredictedPose, simulationBudget, runSimulationBudget } from "./src/low-latency.js?v=tas-release-20261205";
 import {
   PLAY_PACE_OPTIONS, PLAY_PACE_STORAGE_KEY, PLAY_FAST_SETTLE_STORAGE_KEY,
@@ -43,34 +43,39 @@ import { HybridPolicy } from "./src/hybrid.js?v=tas-release-20261225a";
 import {
   AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, UPSTREAM_BUILTIN_IDS,
   syncControllerLanguage,
-  controllerSpec, isPolicyController, isStatefulController, isObserverController,
+  controllerSpec, isPolicyController, isStatefulController, isObserverController, isLocalBridgeController,
   isAlgorithmicController, isInfinityController,
   hasEvalHeadController, isV7Controller, loadCorePolicies, ensurePolicyLoaded,
   unloadPolicy, loadImportedPolicies, loadV7Runtime, unloadV7Runtime,
   observerAssetUrls, normalizeControllerId, registerAiController, unregisterAiController,
   policyFingerprints, policyForController, populateAiPicker,
-} from "./src/controllers.js?v=tas-release-20261228c";
+} from "./src/controllers.js?v=tas-release-20261229f";
 import { attachV7 } from "./src/v7.js?v=tas-release-20261208a";
-import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261225a";
+import { r21ActionToMask, r21MaskToAction } from "./src/r21.js?v=tas-release-20261229b";
 import { listImportedModels, saveImportedModel, deleteImportedModel, importModelFiles } from "./src/portable-ai.js?v=tas-perf-resume-20261202";
-import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261225a";
+import { StatefulControllers } from "./src/stateful-controllers.js?v=tas-release-20261229f";
 import { FableControllers } from "./src/fable.js?v=fable-20261118";
-import { TasProject, RANKED_REPLAY_PROJECT_VERSION, mapSeed } from "./src/tas-project.js?v=tas-release-20261227a";
-import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261227a";
+import {
+  TasProject, ACTION_CACHE_VERSION, RANKED_REPLAY_PROJECT_VERSION, mapSeed,
+  isUsableActionCache, shouldBackfillActionCache, canCompileMapsIndependently,
+  mapActionCacheKeys, encodeActionCacheEntry, applySyncMask,
+} from "./src/tas-project.js?v=tas-release-20261229g";
+import { TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_OVERRIDE_BIT, throwIfSeekCancelled } from "./src/tas.js?v=tas-release-20261229f";
 import { DraftRepository } from "./src/tas-drafts.js?v=tas-release-20261216a";
 import { ProjectLibrary, selectStartupTasProject } from "./src/tas-project-library.js?v=tas-release-20261227a";
 import { IntentCache } from "./src/tas-intent-cache.js?v=tas-perf-resume-20261202";
-import { TasUI } from "./src/tas-ui.js?v=tas-release-20261228e";
-import { MapLibrary, canonicalMapHash, isMapOversizedForAi, hasMapHoles, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261225a";
-import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261225a";
-import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261227a";
+import { BackgroundProjectLoader, buildProgressiveMapOrder, mergeActionCaches } from "./src/tas-bg-loader.js?v=tas-release-20261229b";
+import { TasUI, sanitizeExportStem, downloadFile } from "./src/tas-ui.js?v=tas-release-20261230b";
+import { MapLibrary, canonicalMapHash, isMapOversizedForAi, hasMapHoles, fromEngineRenderBuffer, readMazeFromWasm, toEngineCellBytes, filterMapsByGroup, groupIdenticalMaps, pickNextMapFromPool, pickCustomSpawnPair } from "./src/map-library.js?v=tas-release-20261230b";
+import { openMiniMapEditor, mountMapsWorkspace } from "./src/map-editor-ui.js?v=tas-release-20261230h";
+import { MatchRecorder } from "./src/tas-match-recorder.js?v=tas-release-20261229b";
 import { TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isReservedNumpadCode } from "./src/tas-keymap.js?v=tas-release-20261215a";
 import {
   RankedOpponent, appendRankedFrame, applyRankedHuman, makeRankedReplay, rankedAction,
   rankedExportAllowed, readRankedReplay, toTasReplayInput,
 } from "./src/tas-ranked-replay.js?v=tas-release-20261227a";
 import { createTasVideoEncoder, preserveFrozenBullets, FrozenBulletTracker } from "./src/tas-video.js?v=tas-release-20261216c";
-import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261228c";
+import { mountPickers, syncPickers, closePickers } from "./src/themed-picker.js?v=tas-release-20261230a";
 import {
   THEME_PREFS, UI_MODES, PALETTE_GROUPS, PALETTE_ITEMS, PALETTE_MODES, PALETTE_DEFAULTS,
   ENTITY_DEFAULTS, MAP_DEFAULTS, MAP_COLOR_PRESETS,
@@ -167,6 +172,7 @@ const playAiCompatStrip = document.getElementById("play-ai-compat-strip");
 const watchMapSelect = document.getElementById("watch-map");
 const watchMapLabel = document.getElementById("watch-map-label");
 const watchMapField = document.getElementById("watch-map-field");
+const watchMapOrderButton = document.getElementById("watch-map-order");
 const watchFixedSeedInput = document.getElementById("watch-fixed-seed");
 const instantTurnButton = document.getElementById("instant-turn");
 const forwardAlignmentInput = document.getElementById("forward-alignment");
@@ -185,6 +191,7 @@ const playSpeedField = document.getElementById("play-speed-field");
 const playMapSelect = document.getElementById("play-map");
 const playMapLabel = document.getElementById("play-map-label");
 const playMapField = document.getElementById("play-map-field");
+const playMapOrderButton = document.getElementById("play-map-order");
 const playEditMapButton = document.getElementById("play-edit-map");
 const playFastSettleButton = document.getElementById("play-fast-settle");
 const playFastAfterDeathButton = document.getElementById("play-fast-after-death");
@@ -311,13 +318,39 @@ let watchDraws = 0;
 let playAiWarnDismissedKey = "";
 let tasInitPromise = null;
 const PLAY_MAP_STORAGE_KEY = "killfield-play-map-v1";
+const PLAY_MAP_ORDER_STORAGE_KEY = "killfield-play-map-order-v1";
 const WATCH_MAP_STORAGE_KEY = "killfield-watch-map-v1";
+const WATCH_MAP_ORDER_STORAGE_KEY = "killfield-watch-map-order-v1";
 const WATCH_SEED_STORAGE_KEY = "killfield-watch-seed-v1";
+let playMapOrder = (() => {
+  try {
+    const raw = localStorage.getItem(PLAY_MAP_ORDER_STORAGE_KEY);
+    if (raw === "seq" || raw === "rand") return raw;
+    if (localStorage.getItem(PLAY_MAP_STORAGE_KEY) === "list-rand") return "rand";
+    return "seq";
+  } catch { return "seq"; }
+})();
+let watchMapOrder = (() => {
+  try {
+    const raw = localStorage.getItem(WATCH_MAP_ORDER_STORAGE_KEY);
+    if (raw === "seq" || raw === "rand") return raw;
+    if (localStorage.getItem(WATCH_MAP_STORAGE_KEY) === "list-rand") return "rand";
+    return "seq";
+  } catch { return "seq"; }
+})();
 let playMapSelection = (() => {
-  try { return localStorage.getItem(PLAY_MAP_STORAGE_KEY) || "seed"; } catch { return "seed"; }
+  try {
+    const raw = localStorage.getItem(PLAY_MAP_STORAGE_KEY) || "seed";
+    if (raw === "list-seq" || raw === "list-rand") return "group:__all__";
+    return raw;
+  } catch { return "seed"; }
 })();
 let watchMapSelection = (() => {
-  try { return localStorage.getItem(WATCH_MAP_STORAGE_KEY) || "seed"; } catch { return "seed"; }
+  try {
+    const raw = localStorage.getItem(WATCH_MAP_STORAGE_KEY) || "seed";
+    if (raw === "list-seq" || raw === "list-rand") return "group:__all__";
+    return raw;
+  } catch { return "seed"; }
 })();
 let watchFixedSeed = (() => {
   try {
@@ -349,51 +382,139 @@ function currentMapEditorTheme() {
     dark: themeMode === "dark",
   };
 }
+function buildGameMapPickerOptions({ zh, includeFixedSeed = false, forTas = false } = {}) {
+  const activeMaps = mapLibrary.list({ includeArchived: false });
+  const groups = mapLibrary.groups();
+  const options = [
+    { value: "seed", label: zh ? "随机种子" : "Random seed" },
+  ];
+  if (includeFixedSeed) {
+    options.push({ value: "fixed-seed", label: zh ? "固定种子" : "Fixed seed" });
+  }
+  const groupOpts = [];
+  if (activeMaps.length > 0) {
+    groupOpts.push({
+      value: "group:__all__",
+      label: zh ? `全部自制地图 (${activeMaps.length})` : `All custom maps (${activeMaps.length})`,
+    });
+  }
+  let hasNamedGroupWithMaps = false;
+  for (const g of groups) {
+    const count = filterMapsByGroup(activeMaps, g, { includeArchived: false }).length;
+    if (count > 0) hasNamedGroupWithMaps = true;
+    groupOpts.push({
+      value: `group:${g}`,
+      label: `${g} (${count})`,
+      disabled: count === 0,
+    });
+  }
+  const ungroupedCount = filterMapsByGroup(activeMaps, "__ungrouped__", { includeArchived: false }).length;
+  if (hasNamedGroupWithMaps && ungroupedCount > 0) {
+    groupOpts.push({
+      value: "group:__ungrouped__",
+      label: zh ? `未分组地图 (${ungroupedCount})` : `Ungrouped (${ungroupedCount})`,
+    });
+  }
+  if (groupOpts.length > 0) {
+    options.push({ separator: true }, ...groupOpts);
+  }
+  const groupedMaps = groupIdenticalMaps(activeMaps, { includeArchived: false, separateGroups: true });
+  const singleMaps = forTas ? groupedMaps.slice(0, 16) : groupedMaps;
+  if (singleMaps.length > 0) {
+    options.push({ separator: true });
+    for (const entry of singleMaps) {
+      const m = entry.representative;
+      const baseName = m.name || (zh ? `未命名 ${m.width}×${m.height}` : `Untitled ${m.width}×${m.height}`);
+      const copies = entry.count > 1 ? ` ×${entry.count}` : "";
+      const groupHint = !forTas && m.group ? ` · ${m.group}` : "";
+      const prefix = forTas ? (zh ? "应用：" : "Apply: ") : "";
+      options.push({
+        value: `map:${m.id}`,
+        ids: entry.ids,
+        label: `${prefix}${baseName}${copies}${groupHint}`,
+      });
+    }
+  }
+  options.push(
+    { separator: true },
+    { value: "__manage__", label: zh ? "管理地图与分组…" : "Manage maps & groups…" },
+  );
+  return options;
+}
+
+function resolveValidMapSelection(current, options) {
+  if (current === "list-seq" || current === "list-rand") current = "group:__all__";
+  const exact = options.find((o) => !o.separator && !o.disabled && o.value === current);
+  if (exact) return exact.value;
+  if (typeof current === "string" && current.startsWith("map:")) {
+    const id = current.slice(4);
+    const merged = options.find((o) => Array.isArray(o.ids) && o.ids.includes(id));
+    if (merged) return merged.value;
+  }
+  return "seed";
+}
+
+function applyGameMapPickerDOM(selectEl, fieldEl, options, value) {
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const nextSig = options.map((o) => (o.separator ? "---" : `${o.value}:${o.label}:${o.disabled ? 1 : 0}`)).join("|");
+  if (fieldEl.dataset.mapPickerSig !== nextSig) {
+    if (fieldEl.classList.contains("open")) closePickers();
+    fieldEl.dataset.mapPickerSig = nextSig;
+    selectEl.innerHTML = options
+      .filter((o) => !o.separator)
+      .map((o) => `<option value="${esc(o.value)}"${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`)
+      .join("");
+    const menu = fieldEl.querySelector(".controller-menu") ?? document.getElementById(`${selectEl.id}-menu`);
+    if (menu) {
+      menu.innerHTML = options.map((o) => (
+        o.separator
+          ? '<div class="controller-menu-sep" role="separator" aria-hidden="true"></div>'
+          : `<button type="button" role="option" data-value="${esc(o.value)}" aria-selected="${o.value === value}"${o.disabled ? " disabled" : ""}>${esc(o.label)}</button>`
+      )).join("");
+    }
+  }
+  selectEl.value = value;
+  syncPickers(fieldEl);
+}
+
+function syncMapOrderButton(btn, visible, order, zh) {
+  if (!btn) return;
+  btn.hidden = !visible;
+  if (!visible) return;
+  const isRand = order === "rand";
+  btn.textContent = isRand ? (zh ? "随机" : "Rand") : (zh ? "顺序" : "Seq");
+  btn.setAttribute("aria-pressed", String(isRand));
+  btn.dataset.tipHead = isRand
+    ? (zh ? "当前：按权重随机" : "Order: Weighted random")
+    : (zh ? "当前：顺序轮换" : "Order: Sequential");
+  btn.dataset.tipBody = isRand
+    ? (zh ? "从所选分组中按权重随机抽图；点击切换为顺序轮换" : "Draws weighted random maps from the selected group; click for sequential")
+    : (zh ? "按所选分组的顺序依次切换地图；点击切换为按权重随机" : "Cycles sequentially through the selected group; click for weighted random");
+}
+
 function syncPlayMapControl() {
   if (!playMapSelect || !playMapField) return;
   const zh = lang === "zh";
   if (playMapLabel) playMapLabel.textContent = zh ? "地图" : "Map";
   if (playEditMapButton) playEditMapButton.textContent = zh ? "编辑" : "Edit";
-  const maps = mapLibrary.list({ includeArchived: false });
-  const options = [
-    { value: "seed", label: zh ? "随机种子" : "Random seed" },
-    { value: "list-seq", label: zh ? "自制 · 顺序" : "Library · Seq" },
-    { value: "list-rand", label: zh ? "自制 · 随机" : "Library · Rand" },
-    ...maps.map((m) => ({
-      value: `map:${m.id}`,
-      label: m.name || (zh ? `未命名 ${m.width}×${m.height}` : `Untitled ${m.width}×${m.height}`),
-    })),
-    { value: "__manage__", label: zh ? "配置地图列表…" : "Manage map list…" },
-  ];
-  const valid = options.some((o) => o.value === playMapSelection);
-  if (!valid) playMapSelection = "seed";
-  const prevValues = [...playMapSelect.options].map((o) => `${o.value}:${o.textContent}`).join("|");
-  const nextValues = options.map((o) => `${o.value}:${o.label}`).join("|");
-  if (prevValues !== nextValues) {
-    playMapSelect.innerHTML = options.map((o) =>
-      `<option value="${o.value.replace(/"/g, "&quot;")}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
-    ).join("");
-    const menu = playMapField.querySelector(".controller-menu");
-    if (menu) {
-      menu.innerHTML = options.map((o) =>
-        `<button type="button" role="option" data-value="${o.value.replace(/"/g, "&quot;")}" aria-selected="${o.value === playMapSelection}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
-      ).join("");
-    }
-  }
-  playMapSelect.value = playMapSelection;
-  syncPickers(playMapField);
+  const options = buildGameMapPickerOptions({ zh, includeFixedSeed: false });
+  playMapSelection = resolveValidMapSelection(playMapSelection, options);
+  applyGameMapPickerDOM(playMapSelect, playMapField, options, playMapSelection);
+  syncMapOrderButton(playMapOrderButton, playMapSelection.startsWith("group:"), playMapOrder, zh);
 }
 function resolvePlayCustomMap() {
   if (playMapSelection === "seed") return null;
   if (playMapSelection.startsWith("map:")) {
     return mapLibrary.getById(playMapSelection.slice(4)) ?? null;
   }
-  if (playMapSelection === "list-seq" || playMapSelection === "list-rand") {
+  if (playMapSelection.startsWith("group:")) {
+    const groupKey = playMapSelection.slice(6);
     const picked = pickNextMapFromPool({
-      mode: playMapSelection,
+      mode: playMapOrder === "rand" ? "list-rand" : "list-seq",
       index: playPoolSeqIndex++,
       maps: mapLibrary.maps,
       randomConfig: mapLibrary.randomConfig,
+      group: groupKey === "__all__" ? "" : groupKey,
     });
     return picked.kind === "custom" ? picked.map : null;
   }
@@ -403,35 +524,10 @@ function syncWatchMapControl() {
   if (!watchMapSelect || !watchMapField) return;
   const zh = lang === "zh";
   if (watchMapLabel) watchMapLabel.textContent = zh ? "地图" : "Map";
-  const maps = mapLibrary.list({ includeArchived: false });
-  const options = [
-    { value: "seed", label: zh ? "随机种子" : "Random seed" },
-    { value: "fixed-seed", label: zh ? "固定种子" : "Fixed seed" },
-    { value: "list-seq", label: zh ? "自制 · 顺序" : "Library · Seq" },
-    { value: "list-rand", label: zh ? "自制 · 随机" : "Library · Rand" },
-    ...maps.map((m) => ({
-      value: `map:${m.id}`,
-      label: m.name || (zh ? `未命名 ${m.width}×${m.height}` : `Untitled ${m.width}×${m.height}`),
-    })),
-    { value: "__manage__", label: zh ? "配置地图列表…" : "Manage map list…" },
-  ];
-  const valid = options.some((o) => o.value === watchMapSelection);
-  if (!valid) watchMapSelection = "seed";
-  const prevValues = [...watchMapSelect.options].map((o) => `${o.value}:${o.textContent}`).join("|");
-  const nextValues = options.map((o) => `${o.value}:${o.label}`).join("|");
-  if (prevValues !== nextValues) {
-    watchMapSelect.innerHTML = options.map((o) =>
-      `<option value="${o.value.replace(/"/g, "&quot;")}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
-    ).join("");
-    const menu = watchMapField.querySelector(".controller-menu");
-    if (menu) {
-      menu.innerHTML = options.map((o) =>
-        `<button type="button" role="option" data-value="${o.value.replace(/"/g, "&quot;")}" aria-selected="${o.value === watchMapSelection}">${o.label.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
-      ).join("");
-    }
-  }
-  watchMapSelect.value = watchMapSelection;
-  syncPickers(watchMapField);
+  const options = buildGameMapPickerOptions({ zh, includeFixedSeed: true });
+  watchMapSelection = resolveValidMapSelection(watchMapSelection, options);
+  applyGameMapPickerDOM(watchMapSelect, watchMapField, options, watchMapSelection);
+  syncMapOrderButton(watchMapOrderButton, watchMapSelection.startsWith("group:"), watchMapOrder, zh);
   if (watchFixedSeedInput) {
     watchFixedSeedInput.hidden = watchMapSelection !== "fixed-seed";
     watchFixedSeedInput.placeholder = zh ? "种子号" : "Seed";
@@ -445,12 +541,14 @@ function resolveWatchCustomMap() {
   if (watchMapSelection.startsWith("map:")) {
     return mapLibrary.getById(watchMapSelection.slice(4)) ?? null;
   }
-  if (watchMapSelection === "list-seq" || watchMapSelection === "list-rand") {
+  if (watchMapSelection.startsWith("group:")) {
+    const groupKey = watchMapSelection.slice(6);
     const picked = pickNextMapFromPool({
-      mode: watchMapSelection,
+      mode: watchMapOrder === "rand" ? "list-rand" : "list-seq",
       index: watchPoolSeqIndex++,
       maps: mapLibrary.maps,
       randomConfig: mapLibrary.randomConfig,
+      group: groupKey === "__all__" ? "" : groupKey,
     });
     return picked.kind === "custom" ? picked.map : null;
   }
@@ -500,6 +598,14 @@ function openActivePlayMapEditor() {
       syncPlayMapControl();
       if (typeof wasm.kf_tas_set_custom_maze === "function") {
         pushCustomMapToEngine(savedMap, { applyNow: true, seed: currentSeed || 1 });
+      }
+      hybridQueues = {};
+      roundFrames = 0;
+      statefulRuntime.reset(seatControllerForRuntime());
+      if (matchRecorder?.active) {
+        const wasManual = !!matchRecorder.manual;
+        finalizeMatchRecording({ reason: "custom-map-edit" });
+        if (wasManual || autoRecord) startMatchRecording(wasManual);
       }
       renderer.mazePath = null;
       renderer.sizeDirty = true;
@@ -635,6 +741,7 @@ async function rollRandomTasMap() {
       index: tasPoolSeqIndex++,
       maps: mapLibrary.maps,
       randomConfig: mapLibrary.randomConfig,
+      group: mapLibrary.genGroup,
     });
     if (picked.kind === "custom" && picked.map) {
       await applyCustomMapToActiveTas(picked.map);
@@ -1251,9 +1358,16 @@ const stageLoaderBar = document.getElementById("stage-loader-bar");
 const stageLoaderFill = document.getElementById("stage-loader-fill");
 const stageLoaderHint = document.getElementById("stage-loader-hint");
 const stageLoaderActions = document.getElementById("stage-loader-actions");
+const stageLoaderExport = document.getElementById("stage-loader-export");
 const stageLoaderProjects = document.getElementById("stage-loader-projects");
 const stageLoaderCancel = document.getElementById("stage-loader-cancel");
 
+let stageLoaderExportHandler = null;
+let stageLoaderExportBaseLabel = "";
+let stageLoaderExportFeedbackTimer = 0;
+let stageLoaderExportFeedbackLabel = "";
+let stageLoaderExportFeedbackState = "";
+let stageLoaderExportBusy = false;
 let stageLoaderCancelHandler = null;
 let stageLoaderProjectsHandler = null;
 let stageLoaderShowRaf = 0;
@@ -1261,10 +1375,92 @@ let stageLoaderHideTimer = 0;
 let tasLoadController = null;
 let tasLoadOpenLibraryAfterAbort = false;
 
+function resetStageLoaderExportFeedback() {
+  if (stageLoaderExportFeedbackTimer) {
+    clearTimeout(stageLoaderExportFeedbackTimer);
+    stageLoaderExportFeedbackTimer = 0;
+  }
+  stageLoaderExportFeedbackLabel = "";
+  stageLoaderExportFeedbackState = "";
+  stageLoaderExportBusy = false;
+  if (stageLoaderExport) {
+    stageLoaderExport.disabled = false;
+    delete stageLoaderExport.dataset.exportState;
+    stageLoaderExport.title = "";
+    if (stageLoaderExportBaseLabel) stageLoaderExport.textContent = stageLoaderExportBaseLabel;
+  }
+}
+
+function setStageLoaderExportFeedback(label, state = "", title = "", autoClearMs = 0) {
+  if (stageLoaderExportFeedbackTimer) {
+    clearTimeout(stageLoaderExportFeedbackTimer);
+    stageLoaderExportFeedbackTimer = 0;
+  }
+  stageLoaderExportFeedbackLabel = label;
+  stageLoaderExportFeedbackState = state;
+  if (stageLoaderExport) {
+    stageLoaderExport.textContent = label;
+    if (state) stageLoaderExport.dataset.exportState = state;
+    else delete stageLoaderExport.dataset.exportState;
+    if (title !== undefined) stageLoaderExport.title = title;
+  }
+  if (autoClearMs > 0) {
+    stageLoaderExportFeedbackTimer = setTimeout(() => {
+      stageLoaderExportFeedbackTimer = 0;
+      stageLoaderExportFeedbackLabel = "";
+      stageLoaderExportFeedbackState = "";
+      if (stageLoaderExport) {
+        delete stageLoaderExport.dataset.exportState;
+        stageLoaderExport.textContent = stageLoaderExportBaseLabel || (lang === "zh" ? "导出工程" : "Export");
+      }
+    }, autoClearMs);
+  }
+}
+
+async function exportProjectSnapshotFile(projectData, projectTitle) {
+  const filename = `${sanitizeExportStem(projectTitle, "Killfield TAS")}.json`;
+  const blob = new Blob([JSON.stringify(projectData)], { type: "application/json" });
+  let savedPath = "";
+  if (desktopApp?.isAvailable?.()) {
+    try {
+      const saved = await desktopApp.saveExportFile("projects", blob, filename);
+      if (saved?.ok && saved.path) savedPath = saved.path;
+    } catch { /* fallback to browser download */ }
+  }
+  if (!savedPath) downloadFile(blob, filename);
+  return { filename, savedPath };
+}
+
+stageLoaderExport?.addEventListener("click", async () => {
+  const handler = stageLoaderExportHandler;
+  if (!handler || stageLoaderExportBusy) return;
+  const zh = lang === "zh";
+  stageLoaderExportBusy = true;
+  if (stageLoaderExport) stageLoaderExport.disabled = true;
+  setStageLoaderExportFeedback(zh ? "导出中…" : "Exporting…", "", "");
+  try {
+    const res = await handler();
+    const detail = res?.savedPath || res?.filename || "";
+    const okLabel = res?.savedPath
+      ? (zh ? "已保存" : "Saved")
+      : (zh ? "已导出" : "Exported");
+    setStageLoaderExportFeedback(okLabel, "ok", detail, 2400);
+  } catch (err) {
+    console.warn("Export during load failed", err);
+    setStageLoaderExportFeedback(zh ? "导出失败" : "Failed", "err", err?.message || "", 2600);
+  } finally {
+    stageLoaderExportBusy = false;
+    if (stageLoaderExport) stageLoaderExport.disabled = false;
+  }
+});
 stageLoaderCancel?.addEventListener("click", () => { stageLoaderCancelHandler?.(); });
 stageLoaderProjects?.addEventListener("click", () => { stageLoaderProjectsHandler?.(); });
 
-function showStageLoader({ title = "", detail = "", hint = "", progress = null, cancelLabel = "", onCancel = null, projectsLabel = "", onProjects = null } = {}) {
+function showStageLoader({
+  title = "", detail = "", hint = "", progress = null,
+  exportLabel = "", onExport = null, resetExportFeedback = false,
+  cancelLabel = "", onCancel = null, projectsLabel = "", onProjects = null,
+} = {}) {
   if (!stageLoader) return;
   if (stageLoaderHideTimer) {
     clearTimeout(stageLoaderHideTimer);
@@ -1289,8 +1485,21 @@ function showStageLoader({ title = "", detail = "", hint = "", progress = null, 
       stageLoaderFill.style.transform = "";
     }
   }
+  stageLoaderExportHandler = onExport;
   stageLoaderCancelHandler = onCancel;
   stageLoaderProjectsHandler = onProjects;
+  if (resetExportFeedback || !onExport) resetStageLoaderExportFeedback();
+  if (stageLoaderExport) {
+    stageLoaderExportBaseLabel = exportLabel || (lang === "zh" ? "导出工程" : "Export");
+    stageLoaderExport.hidden = !onExport;
+    if (stageLoaderExportFeedbackLabel) {
+      stageLoaderExport.textContent = stageLoaderExportFeedbackLabel;
+      if (stageLoaderExportFeedbackState) stageLoaderExport.dataset.exportState = stageLoaderExportFeedbackState;
+    } else {
+      stageLoaderExport.textContent = stageLoaderExportBaseLabel;
+      delete stageLoaderExport.dataset.exportState;
+    }
+  }
   if (stageLoaderCancel) {
     stageLoaderCancel.hidden = !onCancel;
     stageLoaderCancel.textContent = cancelLabel || (lang === "zh" ? "取消" : "Cancel");
@@ -1299,7 +1508,7 @@ function showStageLoader({ title = "", detail = "", hint = "", progress = null, 
     stageLoaderProjects.hidden = !onProjects;
     stageLoaderProjects.textContent = projectsLabel || (lang === "zh" ? "切换工程" : "Switch project");
   }
-  if (stageLoaderActions) stageLoaderActions.hidden = !onCancel && !onProjects;
+  if (stageLoaderActions) stageLoaderActions.hidden = !onExport && !onCancel && !onProjects;
   if (wasHidden) {
     stageLoader.dataset.open = "0";
     stageLoader.hidden = false;
@@ -1315,8 +1524,10 @@ function showStageLoader({ title = "", detail = "", hint = "", progress = null, 
 
 function hideStageLoader() {
   if (!stageLoader) return;
+  stageLoaderExportHandler = null;
   stageLoaderCancelHandler = null;
   stageLoaderProjectsHandler = null;
+  resetStageLoaderExportFeedback();
   if (stageLoaderShowRaf) {
     // Hidden before the first frame ever painted: dismiss cleanly without flashing.
     cancelAnimationFrame(stageLoaderShowRaf);
@@ -2852,7 +3063,7 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
       showStageLoader({
         title: zh ? `正在载入 ${labelList}` : `Loading ${labelList}`,
         detail: formatted.detail,
-        hint: zh ? "可点下方「后台加载」先操作其他模型，进度可在模型库与顶部查看。" : "Click “Background” to keep working while this loads; progress shows in the top bar & Model Library.",
+        hint: "",
         progress: formatted.progress,
         projectsLabel: zh ? "后台加载" : "Background",
         onProjects: sendToBackground,
@@ -2863,7 +3074,7 @@ async function ensureControllersReady(ids, { signal, onProgress, showLoader = fa
     showStageLoader({
       title: zh ? `正在载入 ${labelList}` : `Loading ${labelList}`,
       detail: zh ? "正在连接本地资源…" : "Fetching model assets…",
-      hint: zh ? "可点下方「后台加载」先操作其他模型，进度可在模型库与顶部查看。" : "Click “Background” to keep working while this loads; progress shows in the top bar & Model Library.",
+      hint: "",
       progress: null,
       projectsLabel: zh ? "后台加载" : "Background",
       onProjects: sendToBackground,
@@ -3693,6 +3904,11 @@ function renderModelDialog() {
       tag.className = "model-tag model-tag-upstream";
       tag.textContent = zh ? "源仓库" : "Upstream";
       titleRow.append(tag);
+    } else if (spec.stateful === "local-bridge") {
+      const tag = document.createElement("em");
+      tag.className = "model-tag model-tag-upstream";
+      tag.textContent = zh ? "本地引擎" : "Local runtime";
+      titleRow.append(tag);
     }
     const remoteInfo = desktopApp.getRemoteModelInfo(spec.id);
     if (spec.kind !== "engine") {
@@ -3760,9 +3976,16 @@ function renderModelDialog() {
     empty.textContent = s.modelEmpty;
     list.append(empty);
   }
-  for (const entry of importedModels) {
-    const size = Number.isFinite(entry.bytes) ? ` · ${s.modelSize(entry.bytes / (1024 * 1024))}` : "";
-    const metaText = `${entry.arch}${size} · ${describeModelParameters(entry)}`;
+  const sortedImported = [...importedModels].sort((a, b) => {
+    const pa = a?.pinTop ? 1 : 0;
+    const pb = b?.pinTop ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    return (a?.pinOrder ?? 0) - (b?.pinOrder ?? 0);
+  });
+  for (const entry of sortedImported) {
+    const size = Number.isFinite(entry.bytes) && entry.bytes > 0 ? ` · ${s.modelSize(entry.bytes / (1024 * 1024))}` : "";
+    const archText = zh ? entry.arch : (entry.archEn || entry.arch);
+    const metaText = `${archText}${size} · ${describeModelParameters(entry)}`;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "model-delete-btn";
@@ -4082,6 +4305,7 @@ async function saveTasBeforeSwitch() {
 }
 
 async function createNamedTasProject(config, title) {
+  stopForegroundHydrator();
   await saveTasBeforeSwitch();
   await ensureControllersReady(config?.controllers);
   tasSession.beginTransaction('new project');
@@ -4106,6 +4330,515 @@ async function createNamedTasProject(config, title) {
   return tasSession;
 }
 
+let tasAnchorMapIndex = 0;
+let tasProjectNeedsBackfill = false;
+let tasForegroundHydrator = null; // { controller, projectId, session, activeMap: number | null }
+let tasBackgroundLoader = null;
+
+function isForegroundInteractionBusy() {
+  if (document.hidden) return false;
+  if (mode === "tas" && !paused) return true;
+  if (tasSession?.busy || tasUI?.busy || tasUI?.seeking || tasUI?._scrollSeeking || tasUI?.recording || tasUI?.recordingPending) return true;
+  if (tasUI?.frameChord || tasUI?.stepHoldPressed || tasUI?.timelineScrolling || tasUI?.middleTimelineScrolling || tasUI?.globalPreview) return true;
+  return (performance.now() - tasLastInteraction) < 1200;
+}
+
+function yieldCooperativeSlice() {
+  const delay = isForegroundInteractionBusy() ? 55 : 0;
+  return new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+function controllersAtForMap(config, mapItem, localFrame) {
+  if (!mapItem?.generators) return config.controllers;
+  return [0, 1].map((seat) => {
+    let ctrl = config.controllers[seat];
+    for (const [at, next] of mapItem.generators[seat] ?? []) {
+      if (at <= localFrame) ctrl = next;
+      else break;
+    }
+    return ctrl;
+  });
+}
+
+async function compileSingleIndependentMap(engine, replayAdapter, config, maps, mapIndex, { signal, onFrame, cachedActions = null, cachedSyncMasks = null } = {}) {
+  const mapItem = maps[mapIndex];
+  const isLastMap = mapIndex === maps.length - 1;
+  const nextCustomMap = maps[mapIndex + 1]?.customMap ?? null;
+  replayAdapter.reset(config, {
+    startMapIndex: mapIndex,
+    ...(mapItem?.customMap ? { customMap: mapItem.customMap } : {}),
+  });
+  replayAdapter.prepareNextCustomMap?.(nextCustomMap, mapSeed(config, mapIndex + 1));
+
+  const inputs = mapItem?.inputs ?? [];
+  const baseGoal = isLastMap
+    ? Math.max(inputs.length + (mapItem?.paddingFrames ?? 0), mapItem?.frame ?? 0)
+    : Math.max(inputs.length, mapItem?.endFrame ?? inputs.length);
+  const maxPadding = 3000;
+  const actions = [];
+  const syncMasks = new Map();
+  const markers = { deaths: [null, null], settlement: null, end: null };
+  let completed = false;
+  let endFrame = null;
+  let paddingFrames = 0;
+  let winner = undefined;
+  let sliceStart = performance.now();
+
+  for (let local = 0; ; local++) {
+    throwIfSeekCancelled(signal);
+    const padding = local >= inputs.length;
+    if (isLastMap) {
+      if (padding) {
+        const settling = replayAdapter.roundEnded?.() || (replayAdapter.deadSeats?.().length ?? 0) > 0;
+        if (markers.end !== null && local > markers.end) break;
+        if (!settling && local >= baseGoal) break;
+        if (local - inputs.length >= Math.max(220, mapItem?.paddingFrames ?? 0)) break;
+      }
+    } else if (padding && local - inputs.length >= maxPadding) {
+      break;
+    }
+
+    const input = padding ? [0, 0] : inputs[local];
+    const ctrls = controllersAtForMap(config, mapItem, local);
+    const rawCached = cachedActions && local < cachedActions.length ? cachedActions[local] : undefined;
+    const recordedActions = rawCached !== undefined
+      ? applySyncMask(rawCached, cachedSyncMasks?.get(local) ?? 0)
+      : undefined;
+    const flags = replayAdapter.step(input, {
+      silent: true,
+      background: true,
+      controllers: ctrls,
+      ...(recordedActions !== undefined ? { recordedActions } : {}),
+    });
+    const packed = (flags & 1) ? 0xffff : (replayAdapter.frameActions?.() ?? 0xffff);
+    actions.push(packed);
+    const sm = replayAdapter.frameSyncMask?.() ?? 0;
+    if (sm) syncMasks.set(local, (syncMasks.get(local) ?? 0) | sm);
+    if (flags & 16) {
+      for (const seat of replayAdapter.deadSeats?.() ?? []) markers.deaths[seat] ??= local + 1;
+    }
+    if (flags & 64) {
+      markers.settlement = local + 1;
+      const tail = replayAdapter.roundTail?.();
+      if (tail > 0) markers.end = local + tail;
+      const w = replayAdapter.roundWinner?.();
+      if (w !== null && w !== undefined) winner = w;
+    }
+    if (padding) paddingFrames = Math.max(paddingFrames, local - inputs.length + 1);
+    if (flags & 1) {
+      completed = true;
+      endFrame = local + 1;
+      markers.end = local;
+      paddingFrames = Math.max(0, endFrame - inputs.length);
+      break;
+    }
+    if (performance.now() - sliceStart >= 8) {
+      onFrame?.(local + 1, Math.max(baseGoal, local + 1));
+      await yieldCooperativeSlice();
+      throwIfSeekCancelled(signal);
+      sliceStart = performance.now();
+    }
+  }
+  onFrame?.(actions.length, Math.max(baseGoal, actions.length));
+  return {
+    actions: Uint16Array.from(actions),
+    syncMasks,
+    markers,
+    completed,
+    endFrame,
+    paddingFrames,
+    winner,
+  };
+}
+
+function stopForegroundHydrator() {
+  const cur = tasForegroundHydrator;
+  if (!cur) return;
+  tasForegroundHydrator = null;
+  try { cur.controller.abort(Object.assign(new Error("Foreground hydrator stopped"), { name: "AbortError" })); } catch {}
+  tasUI?.refreshMaps?.();
+}
+
+function scheduleDiskCacheBackfill(loadedProject, loadedGeneration) {
+  if (!loadedProject?.id) return;
+  const tryBackfill = (attemptsLeft = 10) => {
+    if (tasProject !== loadedProject || tasSaveGeneration !== loadedGeneration) return;
+    if (!tasSession || tasSession.busy || tasUI?.busy) {
+      if (attemptsLeft > 0) setTimeout(() => tryBackfill(attemptsLeft - 1), 150);
+      return;
+    }
+    tasProjectNeedsBackfill = false;
+    saveTasProject().catch((error) => console.warn("Background actionCache backfill failed", error));
+  };
+  setTimeout(() => tryBackfill(), 120);
+}
+
+function startForegroundHydrator() {
+  if (mode !== "tas" || !tasSession || tasSession.disposed || !compiledTasModule) return;
+  if (!tasSession.canAnchorIndependently) return;
+  const needsLiveWinner = (s, idx) => idx < s.maps.length - 1 && s.maps[idx]?.winner === undefined;
+  const needsHydration = (s, idx) => idx !== s.activeMapIndex && (!s.isMapCompiled(idx) || needsLiveWinner(s, idx));
+  const stats = tasSession.projectCompiledStats();
+  const anyNeedsWork = tasSession.maps.some((_, idx) => needsHydration(tasSession, idx));
+  if (stats.allLoaded && !anyNeedsWork) {
+    if (tasProjectNeedsBackfill) scheduleDiskCacheBackfill(tasProject, tasSaveGeneration);
+    return;
+  }
+  if (tasForegroundHydrator && tasForegroundHydrator.session === tasSession && !tasForegroundHydrator.controller.signal.aborted) {
+    return;
+  }
+  stopForegroundHydrator();
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const session = tasSession;
+  const projectRef = tasProject;
+  const projectId = tasProject?.id || "";
+  const hydrator = { controller, projectId, session, activeMap: null };
+  tasForegroundHydrator = hydrator;
+
+  (async () => {
+    let engine = null;
+    let replayAdapter = null;
+    try {
+      await yieldCooperativeSlice();
+      throwIfSeekCancelled(signal);
+      const instance = await WebAssembly.instantiate(compiledTasModule, {});
+      throwIfSeekCancelled(signal);
+      engine = instance.exports;
+      replayAdapter = createVideoReplay(engine, compiledTasModule);
+
+      while (!signal.aborted && tasForegroundHydrator === hydrator && tasSession === session && !session.disposed) {
+        if (session.busy || tasUI?.busy || mode !== "tas") {
+          await new Promise((resolve) => setTimeout(resolve, 90));
+          continue;
+        }
+        const order = buildProgressiveMapOrder(session.maps.length, session.activeMapIndex);
+        // Priority 1: maps that ALREADY have cached actions but lack live-verified winner/markers
+        // (replays at ~0.01ms/frame -> verifies all 29 maps & fixes scoreboard in ~100ms!).
+        // Priority 2: uncompiled maps expanding outward from the user's current map.
+        const nextMap = order.find((idx) => idx !== session.activeMapIndex && session.isMapCompiled(idx) && needsLiveWinner(session, idx))
+          ?? order.find((idx) => idx !== session.activeMapIndex && !session.isMapCompiled(idx));
+        if (nextMap === undefined) break;
+
+        hydrator.activeMap = nextMap;
+        tasUI?.refreshMaps?.();
+
+        const expectedKey = session.mapCacheKey(nextMap);
+        const configSnap = JSON.parse(JSON.stringify(session.config));
+        const mapsSnap = session.maps.map((m) => ({
+          inputs: m.inputs,
+          generators: m.generators,
+          customMap: m.customMap,
+          paddingFrames: m.paddingFrames,
+          endFrame: m.endFrame,
+          frame: m.frame,
+        }));
+        const targetItem = session.maps[nextMap];
+        const cachedActions = targetItem?._cachedActions?.length ? targetItem._cachedActions : null;
+        const cachedSyncMasks = cachedActions && targetItem?._syncMasks?.size ? new Map(targetItem._syncMasks) : null;
+
+        const compiled = await compileSingleIndependentMap(engine, replayAdapter, configSnap, mapsSnap, nextMap, {
+          signal,
+          cachedActions,
+          cachedSyncMasks,
+        });
+        throwIfSeekCancelled(signal);
+        if (tasForegroundHydrator !== hydrator || tasSession !== session || session.disposed) break;
+
+        while ((session.busy || session._transaction) && !signal.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        throwIfSeekCancelled(signal);
+        if (tasForegroundHydrator !== hydrator || tasSession !== session || session.disposed) break;
+
+        if (session.attachMapCacheResult(nextMap, expectedKey, compiled)) {
+          tasUI?.refreshMaps?.();
+          tasUI?.refreshGlobal?.();
+          updateScoreboard();
+          if (projectId) {
+            const partial = session.exportActionCache();
+            if (partial?.maps?.length) {
+              tasIntentCache?.saveActionCache?.(projectId, partial).catch(() => {});
+            }
+          }
+        }
+      }
+
+      if (!signal.aborted && tasForegroundHydrator === hydrator && tasSession === session && !session.disposed) {
+        const finalStats = session.projectCompiledStats();
+        const stillMissingWinner = session.maps.some((_, idx) => needsLiveWinner(session, idx));
+        if (finalStats.allLoaded && !stillMissingWinner) {
+          const built = session.exportActionCache();
+          if (projectId && built?.maps?.length) {
+            tasIntentCache?.saveActionCache?.(projectId, built).catch(() => {});
+          }
+          if (tasProjectNeedsBackfill && tasProject === projectRef) {
+            scheduleDiskCacheBackfill(projectRef, tasSaveGeneration);
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") console.warn("Foreground progressive hydrator stopped", err);
+    } finally {
+      replayAdapter?.dispose?.();
+      if (tasForegroundHydrator === hydrator) {
+        tasForegroundHydrator = null;
+        tasUI?.refreshMaps?.();
+      }
+    }
+  })();
+}
+
+async function runBackgroundProjectJob({ id, title, signal, resumeCache, setProgress, setPartialCache }) {
+  const zh = lang === "zh";
+  setProgress({ phase: "reading", ratio: 0.02, detail: zh ? "读取工程…" : "Reading…" }, { force: true });
+  const { project: rawProject, actionCache: diskActionCache, ...metadata } = await tasProjects.open(id);
+  const project = unwrapTasProjectData(rawProject);
+  throwIfSeekCancelled(signal);
+  const projectTitle = metadata.title || title || "";
+  setProgress({ title: projectTitle }, { force: true });
+
+  let knownCache = mergeActionCaches(
+    isUsableActionCache(diskActionCache) ? diskActionCache : null,
+    isUsableActionCache(resumeCache) ? resumeCache : null,
+    ACTION_CACHE_VERSION,
+  );
+  if (tasIntentCache) {
+    let timer;
+    try {
+      const idbCache = await Promise.race([
+        tasIntentCache.loadActionCache(id).catch(() => null),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 250); }),
+      ]);
+      if (isUsableActionCache(idbCache)) {
+        knownCache = mergeActionCaches(knownCache, idbCache, ACTION_CACHE_VERSION);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    throwIfSeekCancelled(signal);
+  }
+  if (knownCache) setPartialCache(knownCache);
+
+  await ensureProjectControllersReady(project, {
+    activeOnly: true,
+    signal,
+    onProgress: (info) => {
+      if (signal.aborted) return;
+      const formatted = formatModelProgress(info);
+      setProgress({
+        phase: "models",
+        ratio: Math.min(0.18, (formatted.progress ?? 0) * 0.18),
+        detail: formatted.detail,
+      });
+    },
+  });
+  throwIfSeekCancelled(signal);
+
+  const maps = project?.maps ?? [];
+  const totalMaps = maps.length || 1;
+  const totalFrames = Math.max(1, maps.reduce((sum, m) => sum + Math.max(m?.inputs?.length ?? 0, m?.endFrame ?? 0, m?.frame ?? 0), 0));
+  const engine = (await WebAssembly.instantiate(compiledTasModule, {})).exports;
+  const replayAdapter = createVideoReplay(engine, compiledTasModule);
+  let finalCache = knownCache;
+  let replay = null;
+
+  try {
+    const canIndependent = canCompileMapsIndependently(project.config, maps);
+    if (canIndependent && maps.length > 0) {
+      const keys = mapActionCacheKeys(tasIdentity, project.config, maps);
+      const cacheEntries = new Array(maps.length).fill(null);
+      let compiledFrames = 0;
+      let compiledMaps = 0;
+      const summaryMaps = new Array(maps.length).fill(null);
+      for (let i = 0; i < maps.length; i++) {
+        const existing = knownCache?.maps?.[i];
+        const expectedMin = maps[i]?.endFrame ?? maps[i]?.inputs?.length ?? 0;
+        if (existing && existing.key === keys[i] && existing.frames >= Math.max(1, expectedMin)) {
+          cacheEntries[i] = existing;
+          compiledFrames += existing.frames;
+          compiledMaps++;
+          if (existing.winner === 0 || existing.winner === 1 || existing.winner === 2 || existing.markers || existing.completed) {
+            summaryMaps[i] = {
+              ...(existing.winner === 0 || existing.winner === 1 || existing.winner === 2 ? { winner: existing.winner } : {}),
+              ...(existing.completed ? { completed: true } : {}),
+              ...(Number.isInteger(existing.endFrame) ? { endFrame: existing.endFrame } : {}),
+              ...(existing.markers ? { markers: existing.markers } : {}),
+            };
+          }
+        } else if (knownCache?.summary?.maps?.[i]) {
+          summaryMaps[i] = knownCache.summary.maps[i];
+        }
+      }
+      const makeSnapshotCache = () => {
+        const anyEntries = cacheEntries.some(Boolean);
+        const anySummary = summaryMaps.some(Boolean);
+        if (!anyEntries && !anySummary) return null;
+        return {
+          version: ACTION_CACHE_VERSION,
+          maps: cacheEntries.slice(),
+          ...(anySummary ? { summary: { maps: summaryMaps.slice() } } : {}),
+        };
+      };
+
+      const order = buildProgressiveMapOrder(maps.length, project.activeMapIndex ?? 0);
+      setProgress({
+        phase: "compiling",
+        ratio: Math.min(0.98, compiledFrames / totalFrames),
+        compiledFrames,
+        totalFrames,
+        compiledMaps,
+        totalMaps,
+      }, { force: true });
+
+      for (const idx of order) {
+        throwIfSeekCancelled(signal);
+        if (cacheEntries[idx]) continue;
+        const baseFrames = compiledFrames;
+        const compiled = await compileSingleIndependentMap(engine, replayAdapter, project.config, maps, idx, {
+          signal,
+          onFrame: (localAt) => {
+            const curFrames = Math.min(totalFrames, baseFrames + localAt);
+            setProgress({
+              phase: "compiling",
+              ratio: Math.min(0.98, curFrames / totalFrames),
+              compiledFrames: curFrames,
+              totalFrames,
+              compiledMaps,
+              totalMaps,
+            });
+          },
+        });
+        throwIfSeekCancelled(signal);
+        const meta = {
+          winner: compiled.winner,
+          completed: compiled.completed,
+          endFrame: compiled.endFrame,
+          markers: compiled.markers,
+        };
+        const entry = encodeActionCacheEntry(keys[idx], compiled.actions, compiled.syncMasks, meta);
+        if (entry) {
+          cacheEntries[idx] = entry;
+          compiledFrames = Math.min(totalFrames, baseFrames + entry.frames);
+          if (entry.winner !== undefined || entry.markers || entry.completed) {
+            summaryMaps[idx] = {
+              ...(entry.winner !== undefined ? { winner: entry.winner } : {}),
+              ...(entry.completed ? { completed: true } : {}),
+              ...(entry.endFrame !== undefined ? { endFrame: entry.endFrame } : {}),
+              ...(entry.markers ? { markers: entry.markers } : {}),
+            };
+          }
+        }
+        compiledMaps++;
+        const snap = makeSnapshotCache();
+        if (snap) {
+          finalCache = snap;
+          setPartialCache(snap);
+          tasIntentCache?.saveActionCache?.(id, snap).catch(() => {});
+        }
+        // If this project is currently open in the foreground, also hydrate that map directly!
+        if (tasProject?.id === id && tasSession && !tasSession.disposed && !tasSession.busy) {
+          if (tasSession.attachMapCacheResult(idx, keys[idx], compiled)) {
+            tasUI?.refreshMaps?.();
+            tasUI?.refreshGlobal?.();
+            updateScoreboard();
+          }
+        }
+        setProgress({
+          phase: "compiling",
+          ratio: Math.min(0.99, compiledFrames / totalFrames),
+          compiledFrames,
+          totalFrames,
+          compiledMaps,
+          totalMaps,
+        }, { force: true });
+      }
+    } else {
+      // Chained-RNG or ranked replay: compile sequentially on isolated headless TasProject.
+      replay = new TasProject(replayAdapter, project.config, tasIdentity, {
+        checkpointInterval: TAS_MAX_FRAMES + 1,
+        maxCheckpoints: 2,
+        compatibleEngines: [
+          'a47a62e504645cc1c4bb237b7bc1bf25fd15689a74161180e24bb162d199e870',
+          '0eaae55adf3fb5f1ff9a6308e3a1fa49abe8877553ad23d26ed1575d723649cb',
+          '3d55a87153bef421c2ebe0a94cccd67c6f80fe9405ea205f9e39926b12db6e47',
+          'ca41f9ffbb7fd8fe1aa38c0c2b6dbd8174d5d004e6504c70967dec508a01a1a8',
+        ],
+      });
+      const fullTarget = JSON.parse(JSON.stringify(project));
+      const lastIdx = Math.max(0, (fullTarget.maps?.length ?? 1) - 1);
+      fullTarget.activeMapIndex = lastIdx;
+      if (fullTarget.maps?.[lastIdx]) {
+        fullTarget.maps[lastIdx].frame = fullTarget.maps[lastIdx].inputs?.length ?? 0;
+      }
+      let lastYield = performance.now();
+      await replay.importProjectAsync(fullTarget, {
+        allowSalvage: true,
+        lang,
+        signal,
+        actionCache: knownCache,
+        onProgress: (at, goal) => {
+          if (signal.aborted) return;
+          const denom = Math.max(1, goal || totalFrames);
+          setProgress({
+            phase: "compiling",
+            ratio: Math.min(0.98, at / denom),
+            compiledFrames: at,
+            totalFrames: denom,
+            compiledMaps: replay.activeMapIndex,
+            totalMaps,
+          });
+          if (performance.now() - lastYield >= 600) {
+            lastYield = performance.now();
+            const snap = replay.exportActionCache();
+            if (snap) {
+              finalCache = snap;
+              setPartialCache(snap);
+            }
+          }
+        },
+      });
+      const built = replay.exportActionCache();
+      if (built) finalCache = built;
+    }
+
+    throwIfSeekCancelled(signal);
+    if (finalCache?.maps?.length) {
+      setPartialCache(finalCache);
+      tasIntentCache?.saveActionCache?.(id, finalCache).catch(() => {});
+      // Write upgraded v3 cache back to disk only when not actively edited in foreground.
+      if (tasProject?.id !== id && shouldBackfillActionCache({ diskActionCache, builtCache: finalCache, hitCount: 0 })) {
+        setProgress({ phase: "saving", ratio: 0.99 }, { force: true });
+        try {
+          await tasProjects.save({
+            id,
+            title: projectTitle || (zh ? "未命名工程" : "Untitled project"),
+            project: rawProject,
+            actionCache: finalCache,
+            source: metadata.source,
+            ...(metadata.matchMeta ? { matchMeta: metadata.matchMeta } : {}),
+          });
+        } catch (saveErr) {
+          console.warn("Background project disk cache save skipped", saveErr);
+        }
+      }
+    }
+    return finalCache;
+  } finally {
+    try { replay?.dispose?.(); } finally { replayAdapter.dispose(); }
+  }
+}
+
+function ensureBackgroundLoader() {
+  if (!tasBackgroundLoader) {
+    tasBackgroundLoader = new BackgroundProjectLoader({ runner: runBackgroundProjectJob });
+    tasBackgroundLoader.onChange((job, removedId) => {
+      tasUI?.syncBackgroundLoadRow?.(job, removedId);
+    });
+  }
+  return tasBackgroundLoader;
+}
+
 function abortTasLoad(openLibrary = false) {
   tasLoadOpenLibraryAfterAbort = openLibrary;
   if (tasLoadController) {
@@ -4115,6 +4848,18 @@ function abortTasLoad(openLibrary = false) {
 
 async function loadTasProject(id, options = {}) {
   const zh = lang === "zh";
+  stopForegroundHydrator();
+  const prevOpenId = tasProject?.id || "";
+  const prevOpenTitle = tasProject?.title || "";
+  // If switching away from an unfinished foreground project, seamlessly keep compiling it in background.
+  if (prevOpenId && prevOpenId !== id && tasSession && !tasSession.disposed && !tasSession.projectCompiledStats().allLoaded) {
+    const prevCache = tasSession.exportActionCache();
+    ensureBackgroundLoader().start(prevOpenId, { title: prevOpenTitle, resumeCache: prevCache });
+  }
+
+  // Take over any maps already compiled for `id` in the background (zero wasted work!).
+  const bgResumeCache = ensureBackgroundLoader().takePartialCache(id);
+
   const controller = new AbortController();
   const prevController = tasLoadController;
   tasLoadController = controller;
@@ -4124,18 +4869,26 @@ async function loadTasProject(id, options = {}) {
   externalSignal?.addEventListener?.("abort", forwardAbort, { once: true });
   const signal = controller.signal;
   const allowSwitch = options.allowSwitch !== false;
+  let movedToBackground = false;
+  let openedTitle = options.title || "";
+  let knownActionCache = bgResumeCache;
+
   const onCancel = () => abortTasLoad(false);
-  const onProjects = allowSwitch ? () => abortTasLoad(true) : null;
-  const titleHint = options.title || "";
+  const onProjects = allowSwitch ? () => {
+    movedToBackground = true;
+    ensureBackgroundLoader().start(id, { title: openedTitle, resumeCache: knownActionCache });
+    abortTasLoad(true);
+  } : null;
   const heading = (name) => name
     ? (zh ? `正在加载工程「${name}」` : `Loading “${name}”`)
     : (zh ? "正在加载工程…" : "Loading project…");
 
   showStageLoader({
-    title: heading(titleHint),
-    detail: zh ? "正在读取工程文件…" : "Reading project file…",
-    hint: zh ? "可随时取消，或直接切换到其他工程 / 模式。" : "You can cancel anytime or switch projects / modes.",
+    title: heading(openedTitle),
+    detail: zh ? "正在读取工程…" : "Reading project…",
+    hint: "",
     progress: null,
+    resetExportFeedback: true,
     cancelLabel: zh ? "取消加载" : "Cancel",
     onCancel,
     projectsLabel: zh ? "切换工程" : "Switch project",
@@ -4147,24 +4900,53 @@ async function loadTasProject(id, options = {}) {
     const { project: rawProject, actionCache: diskActionCache, ...metadata } = await tasProjects.open(id);
     const project = unwrapTasProjectData(rawProject);
     throwIfSeekCancelled(signal);
-    let actionCache = diskActionCache;
-    if (!actionCache?.maps?.length && tasIntentCache) {
-      // IndexedDB is an optional acceleration path. A blocked browser cache
-      // must not keep the editor busy or delay a usable disk cache.
+    const projectTitle = metadata.title || openedTitle;
+    openedTitle = projectTitle;
+    const exportLabel = zh ? "导出工程" : "Export";
+    const onExport = () => exportProjectSnapshotFile(project, projectTitle);
+    const diskCacheUsable = isUsableActionCache(diskActionCache);
+    const hasSummary = (c) => Boolean(c && c.version === ACTION_CACHE_VERSION && Array.isArray(c.summary?.maps));
+    let actionCache = mergeActionCaches(
+      (diskCacheUsable || hasSummary(diskActionCache)) ? diskActionCache : null,
+      (isUsableActionCache(bgResumeCache) || hasSummary(bgResumeCache)) ? bgResumeCache : null,
+      ACTION_CACHE_VERSION,
+    );
+    if (tasIntentCache && (!diskCacheUsable || !actionCache || !hasSummary(diskActionCache))) {
       let cacheTimer;
       try {
-        actionCache = await Promise.race([
+        const idbCache = await Promise.race([
           tasIntentCache.loadActionCache(id).catch(() => null),
           new Promise(resolve => { cacheTimer = setTimeout(() => resolve(null), 250); }),
         ]);
+        if (isUsableActionCache(idbCache) || hasSummary(idbCache)) {
+          actionCache = mergeActionCaches(actionCache, idbCache, ACTION_CACHE_VERSION);
+        }
       } finally {
         clearTimeout(cacheTimer);
       }
       throwIfSeekCancelled(signal);
     }
-    const projectTitle = metadata.title || titleHint;
-    const totalFrames = (project?.maps ?? []).reduce((sum, m) => sum + (m?.inputs?.length ?? 0), 0);
-    const hasCache = !!(actionCache?.maps?.some?.(m => m && m.frames > 0));
+    knownActionCache = actionCache;
+
+    const maps = project?.maps ?? [];
+    const activeIdx = Number.isInteger(project?.activeMapIndex) ? Math.max(0, Math.min(maps.length - 1, project.activeMapIndex)) : 0;
+    const canAnchor = canCompileMapsIndependently(project?.config, maps);
+    const activeMapTarget = maps[activeIdx]?.frame ?? 0;
+    const totalFrames = maps.reduce((sum, m) => sum + (m?.inputs?.length ?? 0), 0);
+
+    // Surface the direct export button immediately once the project JSON is in memory.
+    showStageLoader({
+      title: heading(projectTitle),
+      detail: zh ? "正在准备模型…" : "Preparing models…",
+      hint: "",
+      progress: null,
+      exportLabel,
+      onExport,
+      cancelLabel: zh ? "取消加载" : "Cancel",
+      onCancel,
+      projectsLabel: zh ? "切换工程" : "Switch project",
+      onProjects,
+    });
 
     await ensureProjectControllersReady(project, {
       activeOnly: true,
@@ -4175,10 +4957,10 @@ async function loadTasProject(id, options = {}) {
         showStageLoader({
           title: heading(projectTitle),
           detail: formatted.detail,
-          hint: zh
-            ? "重型模型仅首次载入时读取，载入完成后可随时无缝切换。"
-            : "Heavy models load once on demand and remain ready afterward.",
+          hint: "",
           progress: formatted.progress,
+          exportLabel,
+          onExport,
           cancelLabel: zh ? "取消加载" : "Cancel",
           onCancel,
           projectsLabel: zh ? "切换工程" : "Switch project",
@@ -4188,26 +4970,34 @@ async function loadTasProject(id, options = {}) {
     });
     throwIfSeekCancelled(signal);
 
-    showStageLoader({
-      title: heading(projectTitle),
-      detail: totalFrames
-        ? (zh ? `正在准备演算 ${totalFrames} 帧…` : `Preparing ${totalFrames} frames…`)
-        : (zh ? "正在初始化工程…" : "Initializing project…"),
-      hint: hasCache
-        ? (zh ? "命中帧动作缓存，正在极速重建时间轴。" : "Action cache found — rebuilding timeline rapidly.")
-        : (zh ? "首次加载未缓存工程需逐帧演算，完成后将自动写入缓存、下次秒开。" : "First load builds frame cache automatically so future loads are instant."),
-      progress: 0.04,
-      cancelLabel: zh ? "取消加载" : "Cancel",
-      onCancel,
-      projectsLabel: zh ? "切换工程" : "Switch project",
-      onProjects,
-    });
+    // When maps can compile independently, only compile activeMap[0..target] up front
+    // so the user enters TAS immediately while surrounding maps hydrate progressively!
+    const anchorAtActive = canAnchor && activeIdx > 0;
+    const initialGoal = anchorAtActive ? Math.max(1, activeMapTarget) : Math.max(1, totalFrames);
+
+    if (!anchorAtActive || activeMapTarget > 24) {
+      showStageLoader({
+        title: heading(projectTitle),
+        detail: anchorAtActive
+          ? (zh ? `正在定位地图 ${activeIdx + 1} · 0 / ${activeMapTarget} 帧` : `Opening Map ${activeIdx + 1} · 0 / ${activeMapTarget}`)
+          : (totalFrames ? (zh ? `正在加载 · 0 / ${totalFrames} 帧` : `Loading · 0 / ${totalFrames}`) : (zh ? "正在初始化…" : "Initializing…")),
+        hint: "",
+        progress: 0.04,
+        exportLabel,
+        onExport,
+        cancelLabel: zh ? "取消加载" : "Cancel",
+        onCancel,
+        projectsLabel: zh ? "切换工程" : "Switch project",
+        onProjects,
+      });
+    }
 
     cancelTasAdvisoryWorker();
     let lastLoaderPaint = 0;
     await tasSession.importProjectAsync(project, {
       ...options,
       allowSalvage: true,
+      anchorAtActive,
       lang,
       signal,
       actionCache,
@@ -4217,19 +5007,18 @@ async function loadTasProject(id, options = {}) {
         const now = performance.now();
         if (now - lastLoaderPaint < 65 && at < goal) return;
         lastLoaderPaint = now;
-        const cacheHit = (tasSession.actionCacheHitCount ?? 0) > 0;
-        const denom = Math.max(1, goal || totalFrames || at || 1);
+        const denom = Math.max(1, goal || initialGoal || at || 1);
         const ratio = Math.min(1, at / denom);
         const pct = Math.min(100, Math.round(ratio * 100));
         showStageLoader({
           title: heading(projectTitle),
-          detail: cacheHit
-            ? (zh ? `正在快速载入缓存帧 · ${at} / ${denom} 帧 (${pct}%)` : `Loading cached frames · ${at} / ${denom} (${pct}%)`)
-            : (zh ? `正在演算时间轴 · 第 ${at} / ${denom} 帧 (${pct}%)` : `Compiling timeline · frame ${at} / ${denom} (${pct}%)`),
-          hint: cacheHit
-            ? (zh ? "命中帧动作缓存，即将就绪。" : "Action cache hit — almost ready.")
-            : (zh ? "首次或引擎升级后需重新演算一遍并写入缓存，完成后下次打开秒开。" : "Building fresh frame cache once so future opens are instant."),
+          detail: anchorAtActive
+            ? (zh ? `正在定位地图 ${activeIdx + 1} · ${at} / ${denom} 帧 (${pct}%)` : `Opening Map ${activeIdx + 1} · ${at} / ${denom} (${pct}%)`)
+            : (zh ? `正在加载时间轴 · ${at} / ${denom} 帧 (${pct}%)` : `Loading timeline · ${at} / ${denom} (${pct}%)`),
+          hint: "",
           progress: ratio,
+          exportLabel,
+          onExport,
           cancelLabel: zh ? "取消加载" : "Cancel",
           onCancel,
           projectsLabel: zh ? "切换工程" : "Switch project",
@@ -4246,26 +5035,31 @@ async function loadTasProject(id, options = {}) {
     tasDraftTimer = null;
     tasSavedGeneration = tasSaveGeneration;
     rememberTasProject(id);
-    // Persist the optional browser cache without holding the loading overlay open.
+
     const builtCache = tasSession.exportActionCache();
     if (builtCache?.maps?.length) {
       tasIntentCache?.saveActionCache?.(id, builtCache).catch(() => {});
     }
-    // 若磁盘工程 JSON 尚缺 actionCache，也在加载完成后稳健回填一次（等待 busy 解除再写，不丢弃）。
-    if (!diskActionCache && builtCache?.maps?.some?.(m => m && m.frames > 0)) {
-      const loadedProject = tasProject;
-      const loadedGeneration = tasSaveGeneration;
-      const tryBackfill = (attemptsLeft = 8) => {
-        if (tasProject !== loadedProject || tasSaveGeneration !== loadedGeneration) return;
-        if (!tasSession || tasSession.busy || tasUI?.busy) {
-          if (attemptsLeft > 0) setTimeout(() => tryBackfill(attemptsLeft - 1), 120);
-          return;
-        }
-        saveTasProject().catch((error) => console.warn('Background actionCache backfill failed', error));
-      };
-      setTimeout(() => tryBackfill(), 100);
+    const stats = tasSession.projectCompiledStats();
+    const anyMissingWinner = tasSession.maps.some((m, idx) => idx < tasSession.maps.length - 1 && m?.winner === undefined);
+    tasProjectNeedsBackfill = shouldBackfillActionCache({
+      diskActionCache,
+      builtCache,
+      hitCount: tasSession.actionCacheHitCount ?? 0,
+    }) || (!diskCacheUsable && !stats.allLoaded) || (stats.allLoaded && anyMissingWinner);
+
+    if (stats.allLoaded && !anyMissingWinner) {
+      if (tasProjectNeedsBackfill) scheduleDiskCacheBackfill(tasProject, tasSaveGeneration);
+    } else if (tasSession.canAnchorIndependently) {
+      // Kick off outward progressive hydration (and fast ~3ms/map cached winner verification)!
+      startForegroundHydrator();
     }
     loadedOk = true;
+  } catch (err) {
+    if (movedToBackground && err?.name === "AbortError") {
+      err.movedToBackground = true;
+    }
+    throw err;
   } finally {
     externalSignal?.removeEventListener?.("abort", forwardAbort);
     if (tasLoadController === controller) tasLoadController = prevController;
@@ -4340,7 +5134,7 @@ async function initializeTasProject() {
             showStageLoader({
               title: zh ? `正在恢复「${label}」` : `Recovering “${label}”`,
               detail: zh ? '正在恢复刷新前的最新进度…' : 'Restoring latest unsaved edits…',
-              hint: zh ? '正在自动写回工程库。' : 'Saving back to your project library.',
+              hint: '',
               progress: 0.08,
             });
             await ensureProjectControllersReady(draftProject, { activeOnly: true, showLoader: true });
@@ -4520,7 +5314,7 @@ function startMatchRecording(manual = false) {
       seed: currentSeed, controllers,
       roles: [0, 1].map(seat => roleForSeat(seat)),
     },
-    initialCustomMap: play ? playCustomMap : null,
+    initialCustomMap: play ? playCustomMap : watchCustomMap,
     meta: play
       ? {
         mode: 'play', controllers, opponent: controllers[0],
@@ -5365,7 +6159,8 @@ function paintHistoryReplayFrame(alpha = 1) {
   if (!rep) return;
   const world = rep.adapter.read();
   const colors = [0, 1].map(seat => themedRoleColor(rep.session.roles[seat]));
-  draw(world, colors, rep.previousRenderState, alpha, null);
+  const cm = rep.session.maps[rep.session.activeMapIndex]?.customMap ?? null;
+  draw(world, colors, rep.previousRenderState, alpha, null, renderer, cm ? { customMapVisuals: cm } : null);
   const controllers = rep.session.controllersAt?.() ?? rep.session.config.controllers;
   const zh = lang === 'zh';
   // Always display Left = Red, Right = Black regardless of seat assignment.
@@ -5426,13 +6221,14 @@ async function startHistoryReplay(item) {
     const engine = (await WebAssembly.instantiate(compiledTasModule, {})).exports;
     if (seq !== historyReplayLoadSeq || mode === 'tas') return;
     const adapter = createVideoReplay(engine, compiledTasModule);
-    const replaySession = new TasProject(adapter, record.project.config, record.project.identity, {
-      checkpointInterval: 60, maxCheckpoints: 30,
-    });
     const cloneProj = structuredClone(record.project);
     cloneProj.activeMapIndex = 0;
     for (const m of cloneProj.maps) m.frame = 0;
-    await replaySession.importProjectAsync(cloneProj, { allowSalvage: true, lang });
+    const replaySession = new TasProject(adapter, cloneProj.config, cloneProj.identity, {
+      checkpointInterval: 60, maxCheckpoints: 30,
+      ...(cloneProj.maps[0]?.customMap ? { initialCustomMap: cloneProj.maps[0].customMap } : {}),
+    });
+    await replaySession.importProjectAsync(cloneProj, { allowSalvage: true, lang, forceRebuild: true });
     if (seq !== historyReplayLoadSeq || mode === 'tas') {
       replaySession.dispose();
       adapter.dispose();
@@ -5999,9 +6795,13 @@ function resetScore() {
   watchDraws = 0;
   streak.current = 0;
   matchStats.red.shutout = 0;
+  matchStats.red.maxShutout = 0;
   matchStats.red.winStreak = 0;
+  matchStats.red.maxWinStreak = 0;
   matchStats.black.shutout = 0;
+  matchStats.black.maxShutout = 0;
   matchStats.black.winStreak = 0;
+  matchStats.black.maxWinStreak = 0;
   saveStreak();
   saveMatchStats();
   updateScoreboard();
@@ -6254,9 +7054,14 @@ function seatControllerForRuntime() {
 
 function setMode(next) {
   if (tasUI?.busy) {
-    // Never trap the user during a long project/model load: cancel and switch cleanly.
+    // Never trap the user during a long project/model/map load: cancel and switch cleanly.
     if (tasLoadController && next !== "tas") {
       abortTasLoad(false);
+    } else if (next !== "tas" && tasUI.cancelActiveSeek?.()) {
+      tasUI.onSeekSettled?.(() => {
+        if (mode !== next) setMode(next);
+      });
+      return;
     } else {
       return;
     }
@@ -6277,6 +7082,7 @@ function setMode(next) {
   if (mode === "tas" && next !== "tas") {
     tasUI?.stopRecording();
     cancelTasAdvisoryWorker();
+    stopForegroundHydrator();
   }
   if (mode === "watch" && next !== "watch") {
     stopWatchEvalWorker();
@@ -6360,6 +7166,7 @@ function setMode(next) {
       tasAdapter.release(tasParked);
       tasParked = null;
       tasUI.refresh();
+      startForegroundHydrator();
     }
     if (tasSaveGeneration !== tasSavedGeneration) queueTasAutosave();
     syncPauseButton();
@@ -6412,10 +7219,17 @@ function updateScoreboard() {
   const s = t();
   const displaySeats = matchDisplaySeats();
   const showSideStats = mode !== "tas" && (matchIsFullscreen() || mode === "play");
+  let scoreOverride = null;
+  if (mode === "tas" && tasSession && (tasSession._anchorMap ?? 0) > 0) {
+    const pref = tasSession.prefixScores(tasSession.activeMapIndex);
+    scoreOverride = pref.ready
+      ? [pref.scores[0] + matchScore[0], pref.scores[1] + matchScore[1]]
+      : ["-", "-"];
+  }
   displaySeats.forEach((seat, slot) => {
     const label = seatDisplayName(seat);
     if (nameLabels[slot].textContent !== label) nameLabels[slot].textContent = label;
-    const score = String(matchScore[seat]);
+    const score = scoreOverride ? String(scoreOverride[seat]) : String(matchScore[seat]);
     if (scoreLabels[slot].textContent !== score) scoreLabels[slot].textContent = score;
     const statEl = statsLabels[slot];
     if (statEl) {
@@ -6425,13 +7239,14 @@ function updateScoreboard() {
       if (statEl.textContent !== txt) statEl.textContent = txt;
     }
   });
-  let text = frozen ? s.roundOver(currentRound) : s.round(currentRound);
+  const shownRound = (mode === "tas" && tasSession) ? (tasSession.activeMapIndex + 1) : currentRound;
+  let text = frozen ? s.roundOver(shownRound) : s.round(shownRound);
   if (mode === "play" && playCustomMap && isMapOversizedForAi(playCustomMap)) {
     text += lang === "zh"
       ? ` · ⚠ 超出 AI 范围（${playCustomMap.width}×${playCustomMap.height} > 12×10）· AI 已停用`
       : ` · ⚠ Exceeds AI limit (${playCustomMap.width}×${playCustomMap.height} > 12×10) · AI paused`;
   } else if (mode === "play" && playCustomMap && hasMapHoles(playCustomMap) &&
-      hybridSeats.some(({ controller }) => isObserverController(controller))) {
+      hybridSeats.some(({ controller }) => isObserverController(controller) && !isLocalBridgeController(controller))) {
     text += lang === "zh"
       ? " · ⚠ 含空洞地图不支持当前观测系 AI（请切换 Hybrid / Killfield / Laika）"
       : " · ⚠ Holed map unsupported by observer AI (switch to Hybrid / Killfield / Laika)";
@@ -6440,7 +7255,7 @@ function updateScoreboard() {
       ? ` · ⚠ 超出神经网络范围（${watchCustomMap.width}×${watchCustomMap.height} > 12×10）· 仅引擎 AI 可运行`
       : ` · ⚠ Exceeds neural AI limit (${watchCustomMap.width}×${watchCustomMap.height} > 12×10)`;
   } else if (mode === "watch" && watchCustomMap && hasMapHoles(watchCustomMap) &&
-      hybridSeats.some(({ controller }) => isObserverController(controller))) {
+      hybridSeats.some(({ controller }) => isObserverController(controller) && !isLocalBridgeController(controller))) {
     text += lang === "zh"
       ? " · ⚠ 含空洞地图不支持观测系 AI"
       : " · ⚠ Holed map unsupported by observer AI";
@@ -6489,7 +7304,7 @@ function syncPlayAiCompatStrip() {
   const zh = lang === "zh";
   const oversized = mode === "play" && playCustomMap && isMapOversizedForAi(playCustomMap) && hybridSeats.length > 0;
   const holedBlocked = mode === "play" && playCustomMap && !oversized && hasMapHoles(playCustomMap) &&
-    hybridSeats.some(({ controller }) => isObserverController(controller));
+    hybridSeats.some(({ controller }) => isObserverController(controller) && !isLocalBridgeController(controller));
   const warnKey = oversized ? `over:${playCustomMap.id ?? ""}:${playOpponentSelect?.value}`
     : (holedBlocked ? `hole:${playCustomMap.id ?? ""}:${playOpponentSelect?.value}` : "");
   if (!warnKey || playAiWarnDismissedKey === warnKey) {
@@ -6529,13 +7344,22 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
   const opponentPaused = mode === "play" && killfieldDelayFrames > 0;
   const liveCustomMap = mode === "play"
     ? (typeof playCustomMap !== "undefined" ? playCustomMap : null)
-    : (mode === "watch" ? (typeof watchCustomMap !== "undefined" ? watchCustomMap : null) : null);
-  const liveMapOversized = !!(liveCustomMap && typeof isMapOversizedForAi === "function" && isMapOversizedForAi(liveCustomMap));
+    : (mode === "watch"
+      ? (typeof watchCustomMap !== "undefined" ? watchCustomMap : null)
+      : (mode === "tas" ? (tasSession?.maps?.[tasSession.activeMapIndex]?.customMap ?? null) : null));
+  const liveBuf = renderBuffer();
+  const liveMapOversized = (liveBuf[0] > 12 || liveBuf[1] > 10)
+    || !!(liveCustomMap && typeof isMapOversizedForAi === "function" && isMapOversizedForAi(liveCustomMap));
   const liveMapHoled = !!(liveCustomMap && typeof hasMapHoles === "function" && hasMapHoles(liveCustomMap));
   const actions = [null, null];
   for (const { seat, controller } of hybridSeats) {
-    const blockedByCustomMap = liveMapOversized || (liveMapHoled && ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller)));
+    const isHoledBlocked = liveMapHoled && !isLocalBridgeController(controller)
+      && ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller));
+    const blockedByCustomMap = liveMapOversized || isHoledBlocked;
     if (opponentPaused || blockedByCustomMap) {
+      if (opponentPaused && !blockedByCustomMap && isObserverController(controller)) {
+        statefulRuntime.observeOnly(seat, controller, 0);
+      }
       wasm.kf_set_hybrid_action(handle, seat, HYBRID_NEUTRAL_ACTION);
       if (isStatefulController(controller) && !blockedByCustomMap) statefulRuntime.applied(seat, HYBRID_NEUTRAL_ACTION);
       actions[seat] = HYBRID_NEUTRAL_ACTION;
@@ -6548,10 +7372,25 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
     if (mode === "tas" && typeof r21MaskToAction === "function") {
       const overridden = !!(inputs?.[seat] & TAS_OVERRIDE_BIT);
       if ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller)) {
-        const mask = overridden
-          ? (inputs[seat] & 31)
-          : (recordedActions != null ? ((recordedActions >>> (8 * seat)) & 255) : 255);
-        const syncTransition = (!overridden && recordedActions != null)
+        if (overridden) {
+          const action = r21MaskToAction(inputs[seat] & 31);
+          statefulRuntime?.observeOnly(seat, controller, 0);
+          wasm.kf_set_hybrid_action(handle, seat, action);
+          statefulRuntime?.applied(seat, action);
+          actions[seat] = action;
+          continue;
+        }
+        const seatAliveAndOpen = tasAdapter._seatCanAct(seat);
+        if (!seatAliveAndOpen) {
+          // Dead tank or frozen settlement frame: never trigger live neural net or WASM syncInstance().
+          statefulRuntime?.observeOnly(seat, controller, 2);
+          wasm.kf_set_hybrid_action(handle, seat, HYBRID_NEUTRAL_ACTION);
+          statefulRuntime?.applied(seat, HYBRID_NEUTRAL_ACTION);
+          actions[seat] = HYBRID_NEUTRAL_ACTION;
+          continue;
+        }
+        const mask = recordedActions != null ? ((recordedActions >>> (8 * seat)) & 255) : 255;
+        const syncTransition = recordedActions != null
           ? ((recordedActions & (1 << (16 + seat))) ? 1 : ((recordedActions & (1 << (18 + seat))) ? 2 : 0))
           : 0;
         if (mask !== 255 && statefulRuntime?.observeOnly(seat, controller, syncTransition)) {
@@ -6561,13 +7400,33 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
           actions[seat] = action;
           continue;
         }
-      } else if (!overridden && recordedActions != null && !isStatefulController(controller) &&
+      } else if (overridden && !(seat === 0 && controller === "hybrid" && ranked)) {
+        // Play/Watch recordings and manual TAS overrides store the exact executed mask
+        // in inputs[seat]; Rust kf_tas_override_step applies it authoritatively, so skip
+        // neural-net / rollout inference while keeping Rust hybrid_history bit-exact.
+        const action = r21MaskToAction(inputs[seat] & 31);
+        if (controller === "fable") {
+          fableRuntime.brains[seat] = null;
+        } else if (controller === "prism2") {
+          const { buf, mask } = tasAdapter._readHybridObs(seat);
+          statefulRuntime?.observeOnly(seat, controller, 0, buf, mask);
+          statefulRuntime?.applied(seat, action);
+        }
+        wasm.kf_set_hybrid_action(handle, seat, action);
+        actions[seat] = action;
+        continue;
+      } else if (!overridden && !isStatefulController(controller) &&
           controller !== "fable" && !(seat === 0 && controller === "hybrid" && ranked)) {
-        const recMask = (recordedActions >>> (8 * seat)) & 255;
+        const recMask = recordedActions != null ? ((recordedActions >>> (8 * seat)) & 255) : 255;
         if (recMask !== 255) {
           const action = r21MaskToAction(recMask);
           wasm.kf_set_hybrid_action(handle, seat, action);
           actions[seat] = action;
+          continue;
+        }
+        if (!tasAdapter._seatCanAct(seat)) {
+          wasm.kf_set_hybrid_action(handle, seat, HYBRID_NEUTRAL_ACTION);
+          actions[seat] = HYBRID_NEUTRAL_ACTION;
           continue;
         }
       }
@@ -6591,6 +7450,11 @@ function driveHybridSeats(inputs, ranked, recordedActions = null) {
 }
 
 function policyAction(engine, game, seat, controller, opponent, runtime, stateful, policyId = controller) {
+  // Observer AIs (T1.0 / T0.8r2 / T0.5 / R2.1 / imported HTML bots) and Infinity
+  // search bots read the public render buffer directly and ignore kf_hybrid_observation.
+  if ((typeof isObserverController === "function" && isObserverController(controller)) || isInfinityController(controller)) {
+    return stateful.act(seat, controller, null, null, null);
+  }
   const ptr = engine.kf_hybrid_observation(game, seat);
   const len = engine.kf_hybrid_observation_len();
   const buf = new Float32Array(engine.memory.buffer, ptr, len);
@@ -6679,8 +7543,10 @@ function tick({ tasInputs = null, silent = false, nextRoundSeed = null, recorded
   if (typeof matchRecorder !== 'undefined' && matchRecorder?.active && !tasInputs
       && typeof wasm.kf_tas_actions === "function") {
     const packed = wasm.kf_tas_actions(handle);
-    const nextRecCustom = (flags & 1) && mode === "play"
-      ? (playCustomMapNext !== undefined ? playCustomMapNext : null)
+    const nextRecCustom = (flags & 1)
+      ? (mode === "play"
+        ? (playCustomMapNext !== undefined ? playCustomMapNext : null)
+        : (mode === "watch" ? (watchCustomMapNext !== undefined ? watchCustomMapNext : null) : null))
       : null;
     matchRecorder.append({
       aiMasks: [packed & 255, (packed >> 8) & 255],
@@ -6789,7 +7655,7 @@ let tasWarmAfter = 0;
 
 function canWarmTasCache() {
   return mode === "tas" && paused && !document.hidden && tasSession && !tasSession.busy &&
-    !tasUI.busy && !tasUI.recording && !tasUI.recordingPending && !tasUI.frameChord && !tasUI.stepHoldPressed && !tasUI.middleTimelineScrolling && !tasUI.timelineScrolling && !tasUI.timelineDrawerAnimating &&
+    !tasUI.busy && !tasUI._scrollSeeking && !tasUI.recording && !tasUI.recordingPending && !tasUI.frameChord && !tasUI.stepHoldPressed && !tasUI.middleTimelineScrolling && !tasUI.timelineScrolling && !tasUI.timelineDrawerAnimating &&
     !tasUI.globalPreview && !tasUI.dialogOpen && !document.getElementById("tas-library")?.open;
 }
 
@@ -6815,9 +7681,22 @@ function scheduleTasWarmCache() {
       tasWarmDone = result.done;
       if (result.timelineChanged) tasUI.refreshGlobal();
       else if (result.worked || result.done) tasUI.refreshGlobalCache();
-      if (result.worked) {
+      if (result.worked || result.done) {
+        tasUI.refreshMaps?.();
         tasUI.refreshGeneratedRows();
-        if (tasSession?.hasIntentWork(false)) scheduleTasIntents();
+        if (result.worked && tasSession?.hasIntentWork(false)) scheduleTasIntents();
+      }
+      if (result.done && tasSession) {
+        const stats = tasSession.projectCompiledStats();
+        if (stats.allLoaded) {
+          const built = tasSession.exportActionCache();
+          if (tasProject?.id && built?.maps?.length) {
+            tasIntentCache?.saveActionCache?.(tasProject.id, built).catch(() => {});
+          }
+          if (tasProjectNeedsBackfill) scheduleDiskCacheBackfill(tasProject, tasSaveGeneration);
+        } else if (tasSession.canAnchorIndependently) {
+          startForegroundHydrator();
+        }
       }
     } catch (error) {
       tasWarmDone = true;
@@ -6855,7 +7734,7 @@ const tasIntentHydrating = new Set();
 let tasAdvisoryRefreshRaf = 0;
 
 function isWorkerAdvisorySource(source) {
-  return !!source && isObserverController(source);
+  return !!source && isObserverController(source) && !!observerAssetUrls(source);
 }
 
 function tasWorkerAvailable() {
@@ -6878,7 +7757,7 @@ function tasWorkerSkipSources() {
   }
   const set = new Set();
   for (const c of AI_CONTROLLERS) {
-    if (isObserverController(c.id)) set.add(c.id);
+    if (isObserverController(c.id) && observerAssetUrls(c.id)) set.add(c.id);
   }
   return set;
 }
@@ -6977,7 +7856,7 @@ function ensureAdvisoryWorker() {
   if (!tasWorkerAvailable()) return null;
   if (tasAdvisoryWorker) return tasAdvisoryWorker;
   try {
-    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261225a", { type: "module" });
+    const worker = new Worker("./src/advisory-worker.js?v=tas-release-20261229b", { type: "module" });
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
@@ -7438,7 +8317,6 @@ function resetTasClock() {
   previousRenderState = null;
   tasPaintDirty = true;
   tasWarmDone = false;
-  renderer.mazePath = null;
   accumulator = 0;
   last = performance.now();
 }
@@ -7455,10 +8333,10 @@ function paintTasNow() {
   }
 }
 
-function newTasGame(engine, config) {
+function newTasGame(engine, config, startMapIndex = 0) {
   const controllers = config.controllers;
   const mask = controllers.reduce((bits, controller, seat) => bits | (controller === "laika" ? 1 << seat : 0), 0);
-  const game = engine.kf_new(mapSeed(config, 0), mask);
+  const game = engine.kf_new(mapSeed(config, startMapIndex), mask);
   const policySeats = [];
   controllers.forEach((controller, seat) => {
     if (isPolicyController(controller)) policySeats.push({ seat, controller });
@@ -7669,22 +8547,25 @@ const tasAdapter = {
   releaseStatefulSeat(saved) {
     statefulRuntime.releaseSeat(saved);
   },
+  supportsAnchoredMap: true,
   reset(config, opts = {}) {
     wasm = tasWasm;
     handleEngine = tasWasm;
     v7Seats = [];
-    matchSeed = mapSeed(config, 0);
+    const startMapIndex = Number.isInteger(opts?.startMapIndex) && opts.startMapIndex > 0 ? opts.startMapIndex : 0;
+    tasAnchorMapIndex = startMapIndex;
+    matchSeed = mapSeed(config, startMapIndex);
     if (handle !== null) wasm.kf_free(handle);
     seatController = config.controllers.slice();
     tasMapConfig = config;
     this._preparedNextCustom = undefined;
     this._preparedNextSeed = undefined;
-    const { game, policySeats, ranked } = newTasGame(wasm, config);
+    const { game, policySeats, ranked } = newTasGame(wasm, config, startMapIndex);
     handle = game;
+    renderer.mazePath = null;
     const initialCustom = opts?.customMap ?? null;
     if (initialCustom) {
-      pushCustomMapToHandle(wasm, handle, initialCustom, { applyNow: true, seed: mapSeed(config, 0), roles: config.roles });
-      renderer.mazePath = null;
+      pushCustomMapToHandle(wasm, handle, initialCustom, { applyNow: true, seed: mapSeed(config, startMapIndex), roles: config.roles });
     } else {
       wasm?.kf_tas_clear_custom_maze?.(handle);
     }
@@ -7713,7 +8594,8 @@ const tasAdapter = {
     this._preparedNextCustom = mapVal;
     this._preparedNextSeed = seedVal;
     if (mapVal) {
-      pushCustomMapToHandle(wasm, handle, mapVal, { applyNow: false, seed: seedVal ?? 1, roles: tasMapConfig?.roles });
+      const derivedSeed = seedVal ?? ((((tasMapConfig?.seed || 1) + currentRound) >>> 0));
+      pushCustomMapToHandle(wasm, handle, mapVal, { applyNow: false, seed: derivedSeed, roles: tasMapConfig?.roles });
     } else {
       wasm.kf_tas_clear_custom_maze?.(handle);
     }
@@ -7721,11 +8603,12 @@ const tasAdapter = {
   capture() {
     const engine = wasm.kf_snapshot(handle);
     if (!engine) throw new Error("TAS snapshot allocation failed");
+    const hasQueues = hybridQueues && Object.keys(hybridQueues).length > 0;
     return { engine, js: {
-      currentRound, frozen, roundFrames, killfieldDelayFrames, matchSeed,
+      currentRound, frozen, roundFrames, killfieldDelayFrames, matchSeed, tasAnchorMapIndex,
       matchScore: matchScore.slice(), streak: { ...streak },
       seatController: seatController.slice(), hybridSeats: hybridSeats.map((entry) => ({ ...entry })),
-      hybridQueues: structuredClone(hybridQueues),
+      hybridQueues: hasQueues ? structuredClone(hybridQueues) : null,
       tasMapConfig,
       fable: fableRuntime.capture(),
       stateful: statefulRuntime.capture(),
@@ -7738,11 +8621,12 @@ const tasAdapter = {
     this._preparedNextSeed = undefined;
     const state = snapshot.js;
     ({ currentRound, frozen, roundFrames, killfieldDelayFrames, matchSeed } = state);
+    tasAnchorMapIndex = state.tasAnchorMapIndex ?? 0;
     matchScore = state.matchScore.slice();
     streak = { ...state.streak };
     seatController = state.seatController.slice();
     hybridSeats = state.hybridSeats.map((entry) => ({ ...entry }));
-    hybridQueues = structuredClone(state.hybridQueues);
+    hybridQueues = state.hybridQueues ? structuredClone(state.hybridQueues) : {};
     tasMapConfig = state.tasMapConfig;
     fableRuntime.restore(state.fable);
     statefulRuntime.restore(state.stateful);
@@ -7751,6 +8635,11 @@ const tasAdapter = {
       resetTasClock();
       syncTeamColors();
     }
+  },
+  roundWinner() {
+    if (handle === null || !wasm) return null;
+    const w = renderBuffer()[15];
+    return (w === 0 || w === 1 || w === 2) ? w : null;
   },
   syncPresentation() {
     resetTasClock();
@@ -7771,7 +8660,7 @@ const tasAdapter = {
       tasRankedOpponent = generators.ranked;
     }
     if (primeLaika) wasm.kf_tas_plan_laika_now(handle, intentSeat);
-    const nextRoundSeed = tasMapConfig.mapSeeds ? mapSeed(tasMapConfig, currentRound) : null;
+    const nextRoundSeed = tasMapConfig.mapSeeds ? mapSeed(tasMapConfig, tasAnchorMapIndex + currentRound) : null;
     const flags = tick({ tasInputs: inputs, silent: options.silent, nextRoundSeed, recordedActions: options.recordedActions ?? null });
     if (flags & 1) {
       this._preparedNextCustom = undefined;
@@ -7787,7 +8676,7 @@ const tasAdapter = {
 
 function createVideoReplay(engine, module) {
   const runtime = new FableControllers(module);
-  let game = null, config, controllers, policySeats, ranked, round, lastFlags = 0, lastInput, lastAction;
+  let game = null, config, controllers, policySeats, ranked, round, anchorMap = 0, lastFlags = 0, lastInput, lastAction;
   let preparedCustom = undefined, preparedSeed = undefined;
   const read = () => renderBuffer(engine, game);
   const stateful = new StatefulControllers(controller => policyForController(policies, controller), read, () => ({ seed: config?.seed ?? 0 }));
@@ -7818,6 +8707,7 @@ function createVideoReplay(engine, module) {
   };
   return {
     read, dispose,
+    supportsAnchoredMap: true,
     get lastFlags() { return lastFlags; },
     get lastInput() { return lastInput; },
     get lastAction() { return lastAction; },
@@ -7825,11 +8715,12 @@ function createVideoReplay(engine, module) {
       dispose();
       config = nextConfig;
       controllers = config.controllers;
+      anchorMap = Number.isInteger(opts?.startMapIndex) && opts.startMapIndex > 0 ? opts.startMapIndex : 0;
       preparedCustom = undefined;
       preparedSeed = undefined;
-      ({ game, policySeats, ranked } = newTasGame(engine, config));
+      ({ game, policySeats, ranked } = newTasGame(engine, config, anchorMap));
       if (opts?.customMap) {
-        pushCustomMapToHandle(engine, game, opts.customMap, { applyNow: true, seed: mapSeed(config, 0), roles: config.roles });
+        pushCustomMapToHandle(engine, game, opts.customMap, { applyNow: true, seed: mapSeed(config, anchorMap), roles: config.roles });
       } else {
         engine?.kf_tas_clear_custom_maze?.(game);
       }
@@ -7846,7 +8737,8 @@ function createVideoReplay(engine, module) {
       preparedCustom = mapVal;
       preparedSeed = seedVal;
       if (mapVal) {
-        pushCustomMapToHandle(engine, game, mapVal, { applyNow: false, seed: seedVal ?? 1, roles: config?.roles });
+        const derivedSeed = seedVal ?? ((((config?.seed || 1) + round) >>> 0));
+        pushCustomMapToHandle(engine, game, mapVal, { applyNow: false, seed: derivedSeed, roles: config?.roles });
       } else {
         engine.kf_tas_clear_custom_maze?.(game);
       }
@@ -7861,12 +8753,36 @@ function createVideoReplay(engine, module) {
       }
       const { overrides, sound } = applyTasInput(engine, game, config, inputs, ranked, controllers);
       const observerSeats = [];
+      const curBuf = read();
+      const mapOversized = curBuf[0] > 12 || curBuf[1] > 10;
       for (const { seat, controller } of policySeats) {
+        if (mapOversized) {
+          if (seat === 0) lastAction = HYBRID_NEUTRAL_ACTION;
+          engine.kf_set_hybrid_action(game, seat, HYBRID_NEUTRAL_ACTION);
+          continue;
+        }
         const overridden = !!(inputs[seat] & TAS_OVERRIDE_BIT);
         const rec = options.recordedActions;
-        if (isObserverController(controller)) {
-          const mask = overridden ? (inputs[seat] & 31) : (rec != null ? ((rec >>> (8 * seat)) & 255) : 255);
-          const syncTransition = (!overridden && rec != null)
+        if (isObserverController(controller) || isInfinityController(controller)) {
+          if (overridden) {
+            const action = r21MaskToAction(inputs[seat] & 31);
+            stateful.observeOnly(seat, controller, 0);
+            if (seat === 0) lastAction = action;
+            engine.kf_set_hybrid_action(game, seat, action);
+            stateful.applied(seat, action);
+            if (isObserverController(controller)) observerSeats.push(seat);
+            continue;
+          }
+          if (!seatCanAct(seat)) {
+            stateful.observeOnly(seat, controller, 2);
+            if (seat === 0) lastAction = HYBRID_NEUTRAL_ACTION;
+            engine.kf_set_hybrid_action(game, seat, HYBRID_NEUTRAL_ACTION);
+            stateful.applied(seat, HYBRID_NEUTRAL_ACTION);
+            if (isObserverController(controller)) observerSeats.push(seat);
+            continue;
+          }
+          const mask = rec != null ? ((rec >>> (8 * seat)) & 255) : 255;
+          const syncTransition = rec != null
             ? ((rec & (1 << (16 + seat))) ? 1 : ((rec & (1 << (18 + seat))) ? 2 : 0))
             : 0;
           if (mask !== 255 && stateful.observeOnly(seat, controller, syncTransition)) {
@@ -7874,16 +8790,33 @@ function createVideoReplay(engine, module) {
             if (seat === 0) lastAction = action;
             engine.kf_set_hybrid_action(game, seat, action);
             stateful.applied(seat, action);
-            observerSeats.push(seat);
+            if (isObserverController(controller)) observerSeats.push(seat);
             continue;
           }
-        } else if (!overridden && rec != null && !isStatefulController(controller) &&
+        } else if (overridden && !(seat === 0 && controller === "hybrid" && ranked)) {
+          const action = r21MaskToAction(inputs[seat] & 31);
+          if (controller === "fable") {
+            runtime.brains[seat] = null;
+          } else if (controller === "prism2") {
+            const { buf, mask } = readObs(seat);
+            stateful.observeOnly(seat, controller, 0, buf, mask);
+            stateful.applied(seat, action);
+          }
+          if (seat === 0) lastAction = action;
+          engine.kf_set_hybrid_action(game, seat, action);
+          continue;
+        } else if (!overridden && !isStatefulController(controller) &&
             controller !== "fable" && !(seat === 0 && controller === "hybrid" && ranked)) {
-          const recMask = (rec >>> (8 * seat)) & 255;
+          const recMask = rec != null ? ((rec >>> (8 * seat)) & 255) : 255;
           if (recMask !== 255) {
             const action = r21MaskToAction(recMask);
             if (seat === 0) lastAction = action;
             engine.kf_set_hybrid_action(game, seat, action);
+            continue;
+          }
+          if (!seatCanAct(seat)) {
+            if (seat === 0) lastAction = HYBRID_NEUTRAL_ACTION;
+            engine.kf_set_hybrid_action(game, seat, HYBRID_NEUTRAL_ACTION);
             continue;
           }
         }
@@ -7893,7 +8826,7 @@ function createVideoReplay(engine, module) {
         engine.kf_set_hybrid_action(game, seat, action);
         if (isObserverController(controller)) observerSeats.push(seat);
       }
-      const nextSeed = config.mapSeeds ? mapSeed(config, round) : null;
+      const nextSeed = config.mapSeeds ? mapSeed(config, anchorMap + round) : null;
       lastFlags = advanceGame(engine, game, overrides, nextSeed) | sound;
       if (observerSeats.length && typeof engine.kf_tas_actions === "function") {
         const packed = engine.kf_tas_actions(game);
@@ -7914,6 +8847,10 @@ function createVideoReplay(engine, module) {
     },
     roundEnded: () => read()[14] > 0.5,
     roundTail: () => engine.kf_tas_round_tail(game),
+    roundWinner: () => {
+      const w = read()[15];
+      return (w === 0 || w === 1 || w === 2) ? w : null;
+    },
     deadSeats: () => deadTasSeats(read()),
     frameActions: () => engine.kf_tas_actions(game),
     frameSyncMask: () => stateful.lastSyncMask(),
@@ -7941,13 +8878,14 @@ function createVideoReplay(engine, module) {
     capture() {
       const snapshot = engine.kf_snapshot(game);
       if (!snapshot) throw new Error("TAS snapshot allocation failed");
-      return { snapshot, controllers, policySeats, fable: runtime.capture(), stateful: stateful.capture(), ranked: ranked?.capture() };
+      return { snapshot, anchorMap, controllers, policySeats, fable: runtime.capture(), stateful: stateful.capture(), ranked: ranked?.capture() };
     },
     restore(saved) {
       const { snapshot, fable } = saved;
       if (engine.kf_restore(game, snapshot) !== 1) throw new Error("TAS restore failed");
       preparedCustom = undefined;
       preparedSeed = undefined;
+      anchorMap = saved.anchorMap ?? 0;
       round = read()[9];
       ({ controllers, policySeats } = saved);
       runtime.restore(fable);
@@ -8149,10 +9087,12 @@ async function exportTasVideo(module, {
     adapter = createVideoReplay(engine, module);
     replay = new TasProject(adapter, project.config, project.identity, {
       checkpointInterval: TAS_MAX_FRAMES + 1, maxCheckpoints: 2,
+      ...(project.maps[0]?.customMap ? { initialCustomMap: project.maps[0].customMap } : {}),
     });
     await replay.importProjectAsync(project, {
       signal,
       allowSalvage: true,
+      forceRebuild: true,
       lang,
       ...(explicitProject
         ? (explicitActionCache ? { actionCache: explicitActionCache } : {})
@@ -8635,7 +9575,7 @@ function syncStageButtonTooltips() {
   };
   setTip(retryMapButton, zh ? "重试本图" : "Retry map", zh ? "保持当前迷宫种子或自制图不变，立即重开本局" : "Restart the exact same maze seed or custom map immediately", "Shift+R");
   setTip(rerollButton, zh ? "换一张迷宫" : "New maze", zh ? "立即重新生成下一局地图（按当前地图选择规则）" : "Start a fresh maze following the active map mode", "R");
-  setTip(resetScoreButton, zh ? "清零比分" : "Reset score", zh ? "清空当前双方比分、零封与连胜计数并开启新对局" : "Reset scores and current shutout/win streaks", "C");
+  setTip(resetScoreButton, zh ? "清零比分" : "Reset score", zh ? "清空当前双方比分、零封与连胜计数（含最大记录）并开启新对局" : "Reset scores, shutout/win streaks, and max records", "C");
   setTip(touchVisibilityButton, zh ? "触控按键" : "Touch controls", zh ? "显示或隐藏屏幕上的触控摇杆与开火键（适合手机或平板操作）" : "Show or hide on-screen joystick & fire button for touch devices");
   setTip(fullscreenButton,
     (fullscreenElement() === stage || stage.classList.contains("pseudo-fullscreen"))
@@ -9020,6 +9960,7 @@ async function boot() {
   await loadImportedPolicies(policies, HybridPolicy, imported).catch((error) => {
     console.warn("导入模型加载失败", error);
   });
+  syncControllerLanguage(lang);
   const extraAutoIds = autoLoadModels.filter((id) => {
     const spec = controllerSpec(id);
     return spec && spec.kind === "policy" && spec.imported && !policies.has(id);
@@ -9093,6 +10034,8 @@ async function boot() {
     // process instead of hitting OOM after consecutive refreshes.
     if (!event?.persisted) {
       abortTasLoad(false);
+      stopForegroundHydrator();
+      tasBackgroundLoader?.cancelAll?.();
       cancelTasAdvisoryWorker();
       if (tasAdvisoryWorker) {
         try { tasAdvisoryWorker.terminate(); } catch {}
@@ -9256,6 +10199,24 @@ async function boot() {
       tasLoadOpenLibraryAfterAbort = false;
       return open;
     },
+    canSwitchProjectDuringLoad: () => Boolean(tasLoadController && stageLoaderProjectsHandler),
+    switchProjectDuringLoad: () => {
+      if (!tasLoadController || !stageLoaderProjectsHandler) return false;
+      stageLoaderProjectsHandler();
+      return true;
+    },
+    startBackgroundLoad: (id, opts) => ensureBackgroundLoader().start(id, opts),
+    cancelBackgroundLoad: (id) => ensureBackgroundLoader().cancel(id),
+    getBackgroundLoad: (id) => tasBackgroundLoader?.get(id) ?? null,
+    listBackgroundLoads: () => tasBackgroundLoader?.list() ?? [],
+    hydratingMapIndex: () => tasForegroundHydrator?.activeMap ?? null,
+    onMapSelected: () => {
+      // Re-center progressive hydration around newly selected map if any maps remain unloaded.
+      if (tasSession && !tasSession.disposed && !tasSession.projectCompiledStats().allLoaded) {
+        tasWarmDone = false;
+        if (tasSession.canAnchorIndependently) startForegroundHydrator();
+      }
+    },
     adoptProject(title) {
       clearTimeout(tasDraftTimer);
       tasDraftTimer = null;
@@ -9276,6 +10237,8 @@ async function boot() {
     },
     async deleteProject(id) {
       const deletingActive = id === tasProject.id;
+      tasBackgroundLoader?.cancel?.(id);
+      if (deletingActive) stopForegroundHydrator();
       const result = await tasProjects.delete(id);
       if (deletingActive) {
         clearTimeout(tasDraftTimer);
@@ -9338,6 +10301,13 @@ async function boot() {
     },
     getMapGenMode: () => mapLibrary.genMode,
     setMapGenMode: (next) => mapLibrary.setGenMode(next),
+    getMapGenSource: () => mapLibrary.getGenSource(),
+    getMapGenOrder: () => mapLibrary.genOrder,
+    setMapGenPlaylist: (opts) => {
+      tasPoolSeqIndex = 0;
+      mapLibrary.setGenPlaylist(opts);
+    },
+    getMapGenOptions: (isZh) => buildGameMapPickerOptions({ zh: isZh, includeFixedSeed: false, forTas: true }),
     getCustomMaps: () => mapLibrary.list({ includeArchived: false }),
     openMapsWorkspace: () => setMode("maps"),
     applyCustomMapById: (id) => {
@@ -9367,12 +10337,35 @@ async function boot() {
       onApplyToPlay: (savedMap) => {
         if (savedMap) applyCustomMapToPlay(savedMap);
       },
+      onGroupRenamed: (oldName, nextName) => {
+        if (playMapSelection === `group:${oldName}`) {
+          playMapSelection = `group:${nextName}`;
+          try { localStorage.setItem(PLAY_MAP_STORAGE_KEY, playMapSelection); } catch { /* optional */ }
+        }
+        if (watchMapSelection === `group:${oldName}`) {
+          watchMapSelection = `group:${nextName}`;
+          try { localStorage.setItem(WATCH_MAP_STORAGE_KEY, watchMapSelection); } catch { /* optional */ }
+        }
+        syncPlayMapControl();
+        syncWatchMapControl();
+        tasUI?.syncMapGenPicker?.();
+      },
+      onGroupRemoved: (name) => {
+        const fallback = mapLibrary.list({ includeArchived: false }).length ? "group:__all__" : "seed";
+        if (playMapSelection === `group:${name}`) {
+          playMapSelection = fallback;
+          try { localStorage.setItem(PLAY_MAP_STORAGE_KEY, playMapSelection); } catch { /* optional */ }
+        }
+        if (watchMapSelection === `group:${name}`) {
+          watchMapSelection = fallback;
+          try { localStorage.setItem(WATCH_MAP_STORAGE_KEY, watchMapSelection); } catch { /* optional */ }
+        }
+        syncPlayMapControl();
+        syncWatchMapControl();
+        tasUI?.syncMapGenPicker?.();
+      },
     });
   }
-  mapLibrary.subscribe(() => {
-    const sel = document.getElementById("tas-map-gen-mode");
-    if (sel && sel.value !== mapLibrary.genMode) sel.value = mapLibrary.genMode;
-  });
 
   bindTasChrome();
   bindMatchFullscreenChrome();
@@ -9428,10 +10421,19 @@ async function boot() {
       return;
     }
     watchMapSelection = val;
+    watchPoolSeqIndex = 0;
     try { localStorage.setItem(WATCH_MAP_STORAGE_KEY, watchMapSelection); } catch { /* optional */ }
     syncWatchMapControl();
     if (mode === "watch") newGame();
     document.activeElement?.blur?.();
+  });
+  watchMapOrderButton?.addEventListener("click", () => {
+    watchMapOrder = watchMapOrder === "rand" ? "seq" : "rand";
+    watchPoolSeqIndex = 0;
+    try { localStorage.setItem(WATCH_MAP_ORDER_STORAGE_KEY, watchMapOrder); } catch { /* optional */ }
+    syncWatchMapControl();
+    if (mode === "watch") newGame();
+    watchMapOrderButton.blur?.();
   });
   watchFixedSeedInput?.addEventListener("change", () => {
     const raw = watchFixedSeedInput.value.trim();
@@ -9552,9 +10554,19 @@ async function boot() {
       return;
     }
     playMapSelection = val;
+    playPoolSeqIndex = 0;
     try { localStorage.setItem(PLAY_MAP_STORAGE_KEY, playMapSelection); } catch { /* optional */ }
+    syncPlayMapControl();
     if (mode === "play") newGame();
     document.activeElement?.blur?.();
+  });
+  playMapOrderButton?.addEventListener("click", () => {
+    playMapOrder = playMapOrder === "rand" ? "seq" : "rand";
+    playPoolSeqIndex = 0;
+    try { localStorage.setItem(PLAY_MAP_ORDER_STORAGE_KEY, playMapOrder); } catch { /* optional */ }
+    syncPlayMapControl();
+    if (mode === "play") newGame();
+    playMapOrderButton.blur?.();
   });
   fsStatsToggle?.addEventListener("click", (ev) => {
     ev.stopPropagation();

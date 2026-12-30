@@ -3,7 +3,8 @@ import test from 'node:test';
 import {
   createBlankMap, sanitizeMapEntry, canonicalMapHash, analyseCustomMap,
   fromEngineRenderBuffer, resizeCustomMap, groupIdenticalMaps,
-  computePoolProbabilities, pickNextMapFromPool, pickCustomSpawnPair, MapLibrary,
+  computePoolProbabilities, pickNextMapFromPool, pickCustomSpawnPair,
+  hasMapHoles, completeMapToRectangle, MapLibrary,
 } from '../src/map-library.js';
 
 function memoryStorage() {
@@ -155,4 +156,92 @@ test('unlimited spawns are preserved and enclosed/disconnected spawn analysis is
   assert.notEqual(`${s0.x},${s0.y}`, `${s1.x},${s1.y}`);
   assert.equal(s0.role, 'red');
   assert.equal(s1.role, 'black');
+});
+
+test('completeMapToRectangle fills corner & interior holes while preserving all original exterior walls', () => {
+  // 4x3 L-shape missing top-left 2x1 cutout (0,0) & (1,0), plus painted exterior wall h:0:0
+  const m = createBlankMap({ width: 4, height: 3, name: 'LShape' });
+  m.cells[0 * 3 + 0] = [0, 0, 0];
+  m.cells[1 * 3 + 0] = [0, 0, 0];
+  // Existing interior wall between (2,1) and (2,2)
+  m.cells[2 * 3 + 1][1] = 1;
+  m.colours.wallSegments['h:0:0'] = '#ff5500';
+  assert.equal(hasMapHoles(m), true);
+
+  const { map: rect, addedTiles } = completeMapToRectangle(m);
+  assert.equal(addedTiles.length, 2);
+  assert.equal(hasMapHoles(rect), false);
+  // Original exterior walls separating cutout from playable area MUST become explicit interior walls:
+  // bottom of (0,0) & (1,0) separating from (0,1) & (1,1)
+  assert.equal(rect.cells[0 * 3 + 0][1], 1);
+  assert.equal(rect.cells[1 * 3 + 0][1], 1);
+  // left of (2,0) separating (1,0) from (2,0)
+  assert.equal(rect.cells[2 * 3 + 0][2], 1);
+  // Original interior wall and painted exterior wall color remain intact
+  assert.equal(rect.cells[2 * 3 + 1][1], 1);
+  assert.equal(rect.colours.wallSegments['h:0:0'], '#ff5500');
+  // No spurious wall between the two filled void tiles (0,0) and (1,0)
+  assert.equal(rect.cells[1 * 3 + 0][2], 0);
+
+  // Even without explicit spawns, pickCustomSpawnPair must NOT leave spawns trapped in sealed (0,0)-(1,0)!
+  const [p0, p1] = pickCustomSpawnPair(rect, ['red', 'black'], () => 0.1);
+  assert.ok(p0 && p1);
+  assert.notEqual(`${p0.x},${p0.y}`, '0,0');
+  assert.notEqual(`${p0.x},${p0.y}`, '1,0');
+  assert.notEqual(`${p1.x},${p1.y}`, '0,0');
+  assert.notEqual(`${p1.x},${p1.y}`, '1,0');
+
+  // Interior 1-tile hole at (1,1) in a 3x3 courtyard preserves all 4 enclosing walls
+  const ring = createBlankMap({ width: 3, height: 3, name: 'Courtyard' });
+  ring.cells[1 * 3 + 1] = [0, 0, 0];
+  const { map: filledRing, addedTiles: ringAdded } = completeMapToRectangle(ring);
+  assert.equal(ringAdded.length, 1);
+  assert.equal(hasMapHoles(filledRing), false);
+  assert.equal(filledRing.cells[1 * 3 + 0][1], 1); // top wall of (1,1)
+  assert.equal(filledRing.cells[1 * 3 + 1][1], 1); // bottom wall of (1,1)
+  assert.equal(filledRing.cells[1 * 3 + 1][2], 1); // left wall of (1,1)
+  assert.equal(filledRing.cells[2 * 3 + 1][2], 1); // right wall of (1,1)
+
+  // Already-rectangular map is a no-op
+  const noop = completeMapToRectangle(filledRing);
+  assert.equal(noop.addedTiles.length, 0);
+});
+
+test('group folder CRUD, group-scoped pool picking, and playlist selection work end-to-end', () => {
+  const lib = new MapLibrary(memoryStorage());
+  lib.createGroupFolder('单挑图池');
+  lib.createGroupFolder('测试图');
+  assert.deepEqual(lib.groups(), ['单挑图池', '测试图']);
+
+  const m1 = lib.saveMap(createBlankMap({ width: 5, height: 4, name: 'A1', group: '单挑图池' }));
+  const m2 = lib.saveMap(createBlankMap({ width: 6, height: 4, name: 'A2', group: '单挑图池' }));
+  const m3 = lib.saveMap(createBlankMap({ width: 4, height: 4, name: 'B1', group: '' }));
+
+  assert.equal(lib.list({ group: '单挑图池' }).length, 2);
+  assert.equal(lib.list({ group: '__ungrouped__' }).length, 1);
+
+  // Group-scoped pool picking only draws from the selected group
+  const draw0 = pickNextMapFromPool({ mode: 'list-seq', index: 0, maps: lib.maps, group: '单挑图池' });
+  const draw1 = pickNextMapFromPool({ mode: 'list-seq', index: 1, maps: lib.maps, group: '单挑图池' });
+  assert.equal(draw0.kind, 'custom');
+  assert.equal(draw1.kind, 'custom');
+  assert.equal(draw0.map.group, '单挑图池');
+  assert.equal(draw1.map.group, '单挑图池');
+  assert.notEqual(draw0.map.id, draw1.map.id);
+
+  // Rename group propagates to maps and genGroup
+  lib.setGenPlaylist({ source: 'group:单挑图池', order: 'rand' });
+  assert.equal(lib.getGenSource(), 'group:单挑图池');
+  assert.equal(lib.genMode, 'list-rand');
+  lib.renameGroupFolder('单挑图池', '竞技图池');
+  assert.equal(lib.getById(m1.id).group, '竞技图池');
+  assert.equal(lib.getById(m2.id).group, '竞技图池');
+  assert.equal(lib.getGenSource(), 'group:竞技图池');
+
+  // Remove group moves maps back to ungrouped WITHOUT deleting them
+  lib.removeGroupFolder('竞技图池');
+  assert.equal(lib.getById(m1.id).group, '');
+  assert.equal(lib.getById(m2.id).group, '');
+  assert.equal(lib.list({ group: '__ungrouped__' }).length, 3);
+  assert.equal(lib.getById(m3.id).name, 'B1');
 });

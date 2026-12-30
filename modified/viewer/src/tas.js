@@ -2,7 +2,7 @@
  * Engine snapshots remain opaque and owned by the adapter. Project files
  * contain inputs, never Rust pointers or a raw WebAssembly memory image.
  */
-import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261228c';
+import { TAS_CONTROLLER_IDS, LEGACY_TAS_CONTROLLER_IDS, isPolicyController, normalizeControllerId } from './controllers.js?v=tas-release-20261229f';
 import { RANKED_REPLAY_MAX_FRAMES, rankedReplaySettings, validateReplayDetails } from './tas-ranked-replay.js?v=tas-release-20261227a';
 export const TAS_FORMAT = "killfield-tas";
 export const TAS_VERSION = 1;
@@ -161,13 +161,17 @@ export class TasSession {
     this.inputs = [];
     this.checkpoints = new Map();
     this._rewindCache = new Map();
-    this._rewindBudget = 16;
+    this._rewindBudget = this.maxCheckpoints >= 8 ? Math.max(16, Math.min(25, this.checkpointInterval)) : 16;
+    this._cacheForwardRewind = this.maxCheckpoints >= 8;
     this.warmCheckpointFrame = null;
     this.pinnedMapStart = null;
     this.slots = new Map();
     this.busy = false;
     this.disposed = false;
-    adapter.reset(this.config, options.initialCustomMap ? { customMap: options.initialCustomMap } : undefined);
+    const resetOpts = {};
+    if (options.initialCustomMap) resetOpts.customMap = options.initialCustomMap;
+    if (Number.isInteger(options.startMapIndex) && options.startMapIndex > 0) resetOpts.startMapIndex = options.startMapIndex;
+    adapter.reset(this.config, (resetOpts.customMap || resetOpts.startMapIndex) ? resetOpts : undefined);
     this.checkpoints.set(0, { snapshot: adapter.capture(), bookmark: false });
   }
 
@@ -334,8 +338,13 @@ export class TasSession {
     this._rewindCache.set(frame, this.adapter.capture());
     while (this._rewindCache.size > this._rewindBudget) {
       let evict = -1;
+      let maxDist = -1;
       for (const k of this._rewindCache.keys()) {
-        if (evict === -1 || k > evict) evict = k;
+        const dist = Math.abs(k - this.frame);
+        if (dist > maxDist || (dist === maxDist && k > evict)) {
+          maxDist = dist;
+          evict = k;
+        }
       }
       if (evict < 0) break;
       this._releaseSnapshot(this._rewindCache.get(evict));
@@ -355,7 +364,14 @@ export class TasSession {
     if (this.pinnedMapStart !== null && this.pinnedMapStart > after) this.pinnedMapStart = null;
   }
 
-  _runFrame(input, silent, background = false, recordedActions = undefined) {
+  _runFrame(input, silent, background = false, recordedActions = undefined, cachePreStep = false) {
+    // Keep a rolling window of pre-step snapshots during interactive forward replay
+    // so reversing direction (scroll down then up) hits O(1) snapshot restore instead
+    // of replaying up to 24 frames from the previous checkpoint.
+    if (cachePreStep && this._cacheForwardRewind && !background && this.frame > 0 &&
+        !this.checkpoints.has(this.frame) && !this._rewindCache.has(this.frame)) {
+      this._cacheRewindFrame(this.frame);
+    }
     const controllers = this.frameControllers?.(this.frame);
     if (controllers) this.beforeRunFrame?.(this.frame, controllers, { background });
     const options = recordedActions === undefined
@@ -386,7 +402,7 @@ export class TasSession {
     const hint = recordedActions !== undefined
       ? recordedActions
       : (replaying ? this.recordedActionsAt?.(this.frame) : undefined);
-    return this._runFrame(input, silent, background, hint);
+    return this._runFrame(input, silent, background, hint, replaying);
   }
 
   _seekStart(target) {
@@ -432,13 +448,9 @@ export class TasSession {
     if (direct) {
       this.adapter.restore(direct, { background: preservePresentation });
       this.frame = target;
-      if (this._rewindCache.has(target)) {
-        this._releaseSnapshot(this._rewindCache.get(target));
-        this._rewindCache.delete(target);
-      }
       return true;
     }
-    // Refill the 16-frame rolling rewind window along the single checkpoint replay pass.
+    // Refill the rolling rewind window along the single checkpoint replay pass.
     this._clearRewindCache();
     for (const _ of this._seekFrames(target, { cacheRewind: true, background: preservePresentation })) { /* synchronous refill */ }
     return true;

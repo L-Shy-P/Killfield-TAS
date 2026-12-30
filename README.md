@@ -1,6 +1,6 @@
 # Killfield TAS
 
-[![Version](https://img.shields.io/badge/release-v0.2.5-0ea5e9?style=flat-square)](https://github.com/L-Shy-P/Killfield-TAS/releases/latest)
+[![Version](https://img.shields.io/badge/release-v0.2.6-0ea5e9?style=flat-square)](https://github.com/L-Shy-P/Killfield-TAS/releases/latest)
 [![Top AIs](https://img.shields.io/badge/Built--in%20AI-25%20%28T1.0%20%7C%20Infinity%29-22c55e?style=flat-square)](#2-25-款顶级-ai-集结神经网络--搜索算法)
 [![Online Demo](https://img.shields.io/badge/Try%20Online-HF%20Space-f59e0b?style=flat-square)](https://huggingface.co/spaces/L-Shy-P/Killfield-TAS)
 [![License: MIT](https://img.shields.io/badge/license-MIT-6366f1?style=flat-square)](LICENSE)

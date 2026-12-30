@@ -3,9 +3,10 @@ import { FABLE_IMPLEMENTATION } from './fable.js?v=fable-20261118';
 import { HybridPolicy as PrismHybridPolicy } from './prism-hybrid.js?v=t05-perf-20261128';
 import { loadPrism2 } from './prism2.js?v=tas-release-20261225a';
 import { loadV4, getV4WasmBytes, unloadV4 } from './v4bot.js?v=ux9-perf-20261203';
-import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261225a';
+import { loadR21, loadT05, loadT08r2, loadT10, unloadSharedObserver, createObserverPolicy, readResponseBytes } from './r21.js?v=tas-release-20261229b';
 import { loadV7, unloadV7 } from './v7.js?v=tas-release-20261208a';
 import { loadInfinity, loadInfinityGuide, loadInfinityG2, unloadInfinity, unloadInfinityGuide, unloadInfinityG2 } from './infinity.js?v=tas-release-20261228c';
+import { loadLocalBridge, unloadLocalBridge } from './local-bridge.js?v=tas-release-20261229f';
 import { HybridPolicy } from './hybrid.js?v=tas-release-20261225a';
 import { readBrowserModel } from './portable-ai.js?v=tas-perf-resume-20261202';
 
@@ -78,8 +79,9 @@ refreshRegistry();
 
 export const isPolicyController = (id) => POLICY_CONTROLLERS.some((controller) => controller.id === id);
 export const isStatefulController = (id) => POLICY_CONTROLLERS.some((controller) => controller.id === id && !!controller.stateful);
+export const isLocalBridgeController = (id) => POLICY_CONTROLLERS.some((controller) => controller.id === id && controller.stateful === 'local-bridge');
 export const isObserverController = (id) => POLICY_CONTROLLERS.some((controller) => controller.id === id &&
-  (controller.stateful === 'r21' || controller.stateful === 't05' || controller.stateful === 't08r2' || controller.stateful === 't10' || controller.stateful === 'observer'));
+  (controller.stateful === 'r21' || controller.stateful === 't05' || controller.stateful === 't08r2' || controller.stateful === 't10' || controller.stateful === 'observer' || controller.stateful === 'local-bridge'));
 export const hasEvalHeadController = (id) => POLICY_CONTROLLERS.some((controller) => controller.id === id && !!controller.hasEval);
 export const isV7Controller = (id) => AI_CONTROLLERS.some((controller) => controller.id === id && controller.kind === 'v7');
 export const isTasController = (id) => TAS_CONTROLLER_IDS.includes(id);
@@ -135,10 +137,20 @@ export function registerAiController(spec) {
   if (!spec || typeof spec.id !== 'string' || !spec.id || typeof spec.name !== 'string') return false;
   if (AI_CONTROLLERS.some((controller) => controller.id === spec.id)) return false;
   const copy = { ...spec };
-  if (copy.imported) {
+  if (copy.pinTop) {
+    const order = Number.isFinite(copy.pinOrder) ? copy.pinOrder : 0;
+    let insertAt = AI_CONTROLLERS.findIndex((existing) => {
+      if (!existing.pinTop) return true;
+      const exOrder = Number.isFinite(existing.pinOrder) ? existing.pinOrder : 0;
+      return order < exOrder;
+    });
+    if (insertAt < 0) insertAt = AI_CONTROLLERS.length;
+    AI_CONTROLLERS.splice(insertAt, 0, copy);
+  } else if (copy.imported) {
     const params = effectiveParamCount(copy);
     const tier = magnitudeTier(params);
     let insertAt = AI_CONTROLLERS.findIndex((existing) => {
+      if (existing.pinTop) return false;
       if (isAlgorithmicController(existing)) return true;
       const exParams = effectiveParamCount(existing);
       const exTier = magnitudeTier(exParams);
@@ -315,6 +327,15 @@ export async function ensurePolicyLoaded(policies, id, { onProgress, signal } = 
         const { PolicyClass, FablePolicyClass } = loaderClasses.get(policies) ?? { PolicyClass: HybridPolicy, FablePolicyClass: FablePolicy };
         const Policy = id === 'fable' ? FablePolicyClass : PolicyClass;
         policies.set(id, await Policy.load(spec.manifest, spec.weights));
+      } else if (spec.stateful === 'local-bridge') {
+        const policy = await loadLocalBridge(spec, { onProgress: emit, signal });
+        Object.assign(spec, {
+          hasLogits: !!policy.hasLogits,
+          hasEval: !!policy.hasEval,
+          device: policy.device,
+          slots: policy.slots,
+        });
+        policies.set(spec.id, policy);
       } else if (spec.stateful === 'observer' && spec.assets?.wasmUrl && spec.assets?.weightsUrl) {
         const [wasmBytes, weights] = await Promise.all([
           fetchBinaryWithProgress(spec.assets.wasmUrl, { signal }),
@@ -455,6 +476,10 @@ export function unloadPolicy(policies, id) {
     unloadInfinityG2();
     return [id];
   }
+  if (spec.stateful === 'local-bridge') {
+    unloadLocalBridge(spec.id);
+    return [spec.id];
+  }
   if (isObserverController(id)) {
     unloadSharedObserver(id, existing?.module ?? null);
   }
@@ -483,21 +508,40 @@ export async function loadImportedPolicies(policies, HybridPolicyClass, entries)
   }
   const registered = [];
   for (const entry of entries) {
+    const localBridge = entry.kind === 'local-bridge';
     const observer = entry.kind === 'observer';
     const disk = observer && entry.storage === 'disk' && entry.assets?.wasmUrl && entry.assets?.weightsUrl;
     const spec = {
-      id: entry.id, name: entry.name, kind: 'policy', imported: true,
-      stateful: observer ? 'observer' : undefined,
-      hasLogits: !!entry.hasLogits, hasEval: !!entry.hasEval,
-      arch: entry.arch, fingerprint: entry.fingerprint,
+      id: entry.id,
+      name: entry.name,
+      nameZh: entry.nameZh ?? entry.name,
+      nameEn: entry.nameEn ?? entry.name,
+      kind: 'policy',
+      imported: true,
+      stateful: localBridge ? 'local-bridge' : (observer ? 'observer' : undefined),
+      hasLogits: !!entry.hasLogits,
+      hasEval: !!entry.hasEval,
+      tas: entry.tas !== false,
+      arch: entry.arch,
+      archEn: entry.archEn ?? entry.arch,
+      fingerprint: entry.fingerprint,
       parameterCount: entry.parameterCount,
       parameterEstimate: entry.parameterEstimate,
       bytes: entry.bytes,
       assetSizes: entry.assetSizes,
       kfrVersion: entry.kfrVersion,
       kfrDtype: entry.kfrDtype,
+      pinTop: !!entry.pinTop,
+      pinOrder: Number.isFinite(entry.pinOrder) ? entry.pinOrder : 0,
     };
-    if (disk) {
+    if (localBridge) {
+      Object.assign(spec, {
+        storage: 'local-bridge',
+        bridgeUrl: entry.bridgeUrl || `/api/models/bridge/${encodeURIComponent(entry.id)}`,
+        device: entry.device ?? null,
+        slots: entry.slots ?? null,
+      });
+    } else if (disk) {
       Object.assign(spec, { storage: 'disk', assets: entry.assets, search: entry.search ?? null, matrix: !!entry.matrix });
     } else {
       const { weights, wasmBytes, manifest, ...metadata } = entry;
@@ -535,6 +579,9 @@ export async function policyFingerprints(policies, sha256, { includeLazyBuiltins
       v4HashPromise ??= sha256(policy.wasmBytes);
       const h = await v4HashPromise;
       return [spec.id, `neon-live-v1/${spec.neonKind}/${h}`];
+    }
+    if (spec.stateful === 'local-bridge') {
+      return [spec.id, spec.fingerprint || `local-bridge-v1/${spec.id}`];
     }
     if (spec.stateful === 'r21' || spec.stateful === 't05' || spec.stateful === 't08r2' || spec.stateful === 't10' || spec.stateful === 'observer') {
       const [wasmHash, weightsHash] = await Promise.all([

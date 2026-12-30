@@ -693,6 +693,16 @@ class AppManager:
                 shutil.rmtree(self.overlay_dir, ignore_errors=True)
 
     @property
+    def is_dev_workspace(self) -> bool:
+        """True when running directly from a local git source checkout (launch.py)
+        rather than an installed or packaged portable release."""
+        return (
+            self.portable
+            and not (self.app_dir / "install-hashes.json").is_file()
+            and (self.app_dir / ".git").exists()
+        )
+
+    @property
     def active_version(self) -> str:
         meta = self._read_overlay_meta()
         if meta and meta.get("version"):
@@ -1155,12 +1165,16 @@ class AppManager:
         elif remote_sem > local_sem and len(changed_files) > 0:
             has_update = True
             update_kind = "upgrade"
-        elif remote_sem == local_sem and len(changed_files) > 0:
-            has_update = True
-            update_kind = "content-diff"
         elif manifest_override and len(changed_files) > 0:
             has_update = True
             update_kind = "content-diff"
+        elif remote_sem == local_sem and len(changed_files) > 0:
+            if self.is_dev_workspace:
+                has_update = False
+                update_kind = "dev-local"
+            else:
+                has_update = True
+                update_kind = "content-diff"
         elif remote_sem < local_sem:
             has_update = False
             update_kind = "ahead"
@@ -1218,6 +1232,7 @@ class AppManager:
             "shellUpdateRequired": shell_required,
             "hasUpdate": has_update,
             "updateKind": update_kind,
+            "isDevWorkspace": self.is_dev_workspace,
             "contentMatch": content_match,
             "localContentHash": local_content_hash,
             "remoteContentHash": remote_content_hash,
@@ -1362,6 +1377,7 @@ class AppManager:
         return {
             "desktop": self.desktop,
             "portable": self.portable,
+            "isDevWorkspace": self.is_dev_workspace,
             "version": self.active_version,
             "baseVersion": self.base_version,
             "shellVersion": self.shell_version,

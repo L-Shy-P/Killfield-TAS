@@ -26,7 +26,13 @@ MAX_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB streaming ceiling for s
 PROJECTS_API = "/api/tas/projects"
 ASSIST_SOURCES_API = "/api/tas/assist-sources"
 MODELS_API = "/api/models"
+BRIDGE_API = "/api/models/bridge"
 ALLOWED_MODEL_ASSETS = frozenset({"kfbot.wasm", "kfnet.bin", "manifest.json", "weights.bin"})
+
+try:
+    from local_bot_bridge import LocalBotBridge as _LocalBotBridge
+except ImportError:
+    _LocalBotBridge = None
 
 
 def _project_stem(title: str) -> str:
@@ -1493,12 +1499,14 @@ class ModelStore:
             tmp_upload.unlink(missing_ok=True)
 
 
-def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None, models: ModelStore | None = None):
+def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None, models: ModelStore | None = None, bridge=None):
     projects = projects if projects is not None else ProjectStore(store.directory.parent / "tas-projects")
     models = models if models is not None else ModelStore(
         store.directory.parent / "models",
         assets_dir=store.directory.parent.parent / "modified" / "viewer" / "assets",
     )
+    if bridge is None and _LocalBotBridge is not None:
+        bridge = _LocalBotBridge(models.directory)
 
     # Preferences are separate from tapes and unrelated browser settings.
     # Per-seat atomic files also allow separate ports to update different seats.
@@ -1618,7 +1626,20 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                     return
                 try:
                     if path == MODELS_API:
-                        self._json(200, {"models": models.list(), "location": str(models.directory), "mode": "disk"})
+                        listed = list(models.list())
+                        if bridge is not None:
+                            listed.extend(bridge.list_models())
+                        self._json(200, {"models": listed, "location": str(models.directory), "mode": "disk"})
+                        return
+                    if path.startswith(f"{BRIDGE_API}/"):
+                        if bridge is None:
+                            self._json(404, {"error": "Local bridge unavailable"})
+                            return
+                        bparts = path.removeprefix(f"{BRIDGE_API}/").split("/")
+                        if len(bparts) == 2 and bparts[1] == "status":
+                            self._json(200, bridge.status(bparts[0]))
+                            return
+                        self._json(404, {"error": "Bridge endpoint not found"})
                         return
                     parts = path.removeprefix(f"{MODELS_API}/").split("/")
                     if len(parts) == 2:
@@ -1710,6 +1731,47 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                     self._json(200, {"seat": seat, "source": source})
                 except (UnicodeError, ValueError) as error:
                     self._json(400, {"error": str(error)})
+                except OSError as error:
+                    self._json(500, {"error": str(error)})
+                return
+            if path.startswith(f"{BRIDGE_API}/"):
+                if not self._allow_local():
+                    return
+                if bridge is None:
+                    self._json(404, {"error": "Local bridge unavailable"})
+                    return
+                try:
+                    bparts = path.removeprefix(f"{BRIDGE_API}/").split("/")
+                    if len(bparts) != 2:
+                        self._json(404, {"error": "Bridge endpoint not found"})
+                        return
+                    model_id, action = bparts[0], bparts[1]
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if action == "load":
+                        if length > 0:
+                            self.rfile.read(min(length, 8192))
+                        self._json(200, bridge.load(model_id))
+                        return
+                    if action == "unload":
+                        if length > 0:
+                            self.rfile.read(min(length, 8192))
+                        self._json(200, bridge.unload(model_id))
+                        return
+                    if action == "step":
+                        if not 24 <= length <= 64 * 1024 * 1024:
+                            raise ValueError("Invalid bridge step Content-Length")
+                        payload = self.rfile.read(length)
+                        if len(payload) != length:
+                            raise ValueError("Truncated bridge step payload")
+                        self._json(200, bridge.step(model_id, payload))
+                        return
+                    self._json(404, {"error": "Unknown bridge action"})
+                except FileNotFoundError:
+                    self._json(404, {"error": "Model not found"})
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except RuntimeError as error:
+                    self._json(500, {"error": str(error)})
                 except OSError as error:
                     self._json(500, {"error": str(error)})
                 return
@@ -1902,7 +1964,11 @@ def draft_handler(base, store: DraftStore, projects: ProjectStore | None = None,
                 if not self._allow_local():
                     return
                 try:
-                    self._json(200, models.delete(path.removeprefix(f"{MODELS_API}/")))
+                    model_id = path.removeprefix(f"{MODELS_API}/")
+                    if bridge is not None and bridge.has_model(model_id):
+                        self._json(200, bridge.delete_model(model_id))
+                    else:
+                        self._json(200, models.delete(model_id))
                 except FileNotFoundError:
                     self._json(404, {"error": "Model not found"})
                 except ValueError as error:

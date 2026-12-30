@@ -30,6 +30,38 @@ export function hasMapHoles(map) {
   return false;
 }
 
+/** Complete a holed / non-rectangular custom map into a full solid rectangle
+ *  while preserving EVERY original exterior wall so the playable arena and all
+ *  original walls stay completely unchanged (allowing neural observer AIs to run). */
+export function completeMapToRectangle(map) {
+  if (!map || !Array.isArray(map.cells) || !map.width || !map.height) {
+    return { map: map ? cloneMapData(map) : null, addedTiles: [] };
+  }
+  const out = cloneMapData(map);
+  const w = out.width;
+  const h = out.height;
+  const origGround = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) origGround[i] = out.cells[i]?.[0] ? 1 : 0;
+  const wasOrig = (gx, gy) => gx >= 0 && gx < w && gy >= 0 && gy < h && origGround[gx * h + gy] === 1;
+
+  const addedTiles = [];
+  for (let gx = 0; gx < w; gx++) {
+    for (let gy = 0; gy < h; gy++) {
+      const idx = gx * h + gy;
+      if (origGround[idx]) continue;
+      out.cells[idx] = [1, 0, 0];
+      addedTiles.push([gx, gy]);
+      // Convert every former exterior perimeter wall bordering this hole into an explicit interior wall.
+      if (wasOrig(gx, gy - 1)) out.cells[gx * h + (gy - 1)][1] = 1;
+      if (wasOrig(gx, gy + 1)) out.cells[gx * h + gy][1] = 1;
+      if (wasOrig(gx - 1, gy)) out.cells[gx * h + gy][2] = 1;
+      if (wasOrig(gx + 1, gy)) out.cells[(gx + 1) * h + gy][2] = 1;
+    }
+  }
+  if (addedTiles.length) out.updatedAt = Date.now();
+  return { map: out, addedTiles };
+}
+
 export const DEFAULT_RANDOM_CONFIG = Object.freeze({
   enabled: false,
   includeInPool: true,
@@ -340,7 +372,69 @@ export function pickCustomSpawnPair(map, seatRoles = ['red', 'black'], rng = Mat
     const idx = sp.x * map.height + sp.y;
     return sp.x >= 0 && sp.x < map.width && sp.y >= 0 && sp.y < map.height && !!map.cells[idx]?.[0];
   });
-  if (!candidates.length) return [null, null];
+  if (!candidates.length) {
+    // If the map has disconnected sealed pockets (e.g. after Complete-to-Rectangle) and the
+    // engine's default fallback cell (first solid cell in column-major order) is NOT in the
+    // largest connected component, pick two distinct cells from the largest playable area so
+    // tanks never spawn trapped inside sealed padding corners.
+    const w = map?.width ?? 0;
+    const h = map?.height ?? 0;
+    const cells = map?.cells;
+    if (w > 0 && h > 0 && Array.isArray(cells) && cells.length === w * h) {
+      const hasG = (gx, gy) => gx >= 0 && gx < w && gy >= 0 && gy < h && !!cells[gx * h + gy]?.[0];
+      const areaId = new Int32Array(w * h).fill(-1);
+      const areas = [];
+      let firstSolidIdx = -1;
+      for (let gx = 0; gx < w; gx++) {
+        for (let gy = 0; gy < h; gy++) {
+          const idx = gx * h + gy;
+          if (!hasG(gx, gy)) continue;
+          if (firstSolidIdx === -1) firstSolidIdx = idx;
+          if (areaId[idx] !== -1) continue;
+          const id = areas.length;
+          const members = [];
+          const stack = [[gx, gy]];
+          areaId[idx] = id;
+          while (stack.length) {
+            const [cx, cy] = stack.pop();
+            members.push([cx, cy]);
+            const cur = cells[cx * h + cy];
+            if (cx > 0 && hasG(cx - 1, cy) && !cur[2] && areaId[(cx - 1) * h + cy] === -1) {
+              areaId[(cx - 1) * h + cy] = id; stack.push([cx - 1, cy]);
+            }
+            if (cx + 1 < w && hasG(cx + 1, cy) && !cells[(cx + 1) * h + cy][2] && areaId[(cx + 1) * h + cy] === -1) {
+              areaId[(cx + 1) * h + cy] = id; stack.push([cx + 1, cy]);
+            }
+            if (cy > 0 && hasG(cx, cy - 1) && !cells[cx * h + (cy - 1)][1] && areaId[cx * h + (cy - 1)] === -1) {
+              areaId[cx * h + (cy - 1)] = id; stack.push([cx, cy - 1]);
+            }
+            if (cy + 1 < h && hasG(cx, cy + 1) && !cur[1] && areaId[cx * h + (cy + 1)] === -1) {
+              areaId[cx * h + (cy + 1)] = id; stack.push([cx, cy + 1]);
+            }
+          }
+          areas.push({ id, members });
+        }
+      }
+      if (areas.length > 1 && firstSolidIdx >= 0) {
+        let best = areas[0];
+        for (const a of areas) {
+          if (a.members.length > best.members.length) best = a;
+        }
+        if (areaId[firstSolidIdx] !== best.id && best.members.length >= 2) {
+          const i0 = Math.floor(rng() * best.members.length) % best.members.length;
+          let i1 = Math.floor(rng() * (best.members.length - 1)) % (best.members.length - 1);
+          if (i1 >= i0) i1 += 1;
+          const [x0, y0] = best.members[i0];
+          const [x1, y1] = best.members[i1];
+          return [
+            { x: x0, y: y0, role: 'auto', baseAngle: 0, angleSpread: 360 },
+            { x: x1, y: y1, role: 'auto', baseAngle: 0, angleSpread: 360 },
+          ];
+        }
+      }
+    }
+    return [null, null];
+  }
   const shuffle = (arr) => {
     const out = arr.slice();
     for (let i = out.length - 1; i > 0; i--) {
@@ -541,15 +635,26 @@ export function sanitizeRandomConfig(raw) {
   return base;
 }
 
+export function filterMapsByGroup(maps, group = '', { includeArchived = false } = {}) {
+  return (maps ?? []).filter((m) => {
+    if (!includeArchived && m.archived) return false;
+    if (!group || group === '__all__') return true;
+    if (group === '__ungrouped__') return !m.group;
+    return m.group === group;
+  });
+}
+
 /** Merge identical maps (same canonical geometry + colours) into grouped rows with `count` (`×N`). */
-export function groupIdenticalMaps(maps, { includeArchived = false } = {}) {
+export function groupIdenticalMaps(maps, { includeArchived = false, separateGroups = false } = {}) {
   const groups = new Map();
   for (const map of maps) {
     if (!includeArchived && map.archived) continue;
     const hash = canonicalMapHash(map);
-    if (!groups.has(hash)) {
-      groups.set(hash, {
+    const key = separateGroups ? `${map.group || ''}\0${hash}` : hash;
+    if (!groups.has(key)) {
+      groups.set(key, {
         hash,
+        key,
         representative: map,
         ids: [map.id],
         count: 1,
@@ -557,7 +662,7 @@ export function groupIdenticalMaps(maps, { includeArchived = false } = {}) {
         entries: [map],
       });
     } else {
-      const g = groups.get(hash);
+      const g = groups.get(key);
       g.ids.push(map.id);
       g.count += 1;
       g.totalWeight += Number(map.weight) || 1;
@@ -568,8 +673,9 @@ export function groupIdenticalMaps(maps, { includeArchived = false } = {}) {
 }
 
 /** Compute normalized selection probabilities (%) for every active pool item (including optional random entry). */
-export function computePoolProbabilities(maps, randomConfig = null) {
-  const grouped = groupIdenticalMaps(maps, { includeArchived: false });
+export function computePoolProbabilities(maps, randomConfig = null, { group = '' } = {}) {
+  const scoped = filterMapsByGroup(maps, group, { includeArchived: false });
+  const grouped = groupIdenticalMaps(scoped, { includeArchived: false });
   const items = grouped.map((g) => ({
     kind: 'custom',
     hash: g.hash,
@@ -577,7 +683,8 @@ export function computePoolProbabilities(maps, randomConfig = null) {
     weight: Math.max(0, g.totalWeight),
     count: g.count,
   }));
-  if (randomConfig?.includeInPool && (randomConfig.weight ?? 0) > 0) {
+  const includeRandom = (!group || group === '__all__') && randomConfig?.includeInPool && (randomConfig.weight ?? 0) > 0;
+  if (includeRandom) {
     items.push({ kind: 'random', hash: '__random__', id: '__random__', weight: Number(randomConfig.weight), count: 1 });
   }
   const sum = items.reduce((acc, item) => acc + item.weight, 0);
@@ -588,12 +695,14 @@ export function computePoolProbabilities(maps, randomConfig = null) {
   return probs;
 }
 
-/** Draw the next map spec according to TAS map generation mode (`seed` | `list-seq` | `list-rand`). */
-export function pickNextMapFromPool({ mode = 'seed', index = 0, maps = [], randomConfig = null, rng = Math.random } = {}) {
+/** Draw the next map spec according to map generation mode (`seed` | `list-seq` | `list-rand`) and optional group filter. */
+export function pickNextMapFromPool({ mode = 'seed', index = 0, maps = [], randomConfig = null, group = '', rng = Math.random } = {}) {
   if (mode === 'seed') return { kind: 'seed' };
-  const grouped = groupIdenticalMaps(maps, { includeArchived: false });
+  const scoped = filterMapsByGroup(maps, group, { includeArchived: false });
+  const grouped = groupIdenticalMaps(scoped, { includeArchived: false });
   const pool = grouped.map((g) => ({ kind: 'custom', map: g.representative, weight: Math.max(0.01, g.totalWeight) }));
-  if (randomConfig?.includeInPool && (randomConfig.weight ?? 0) > 0) {
+  const includeRandom = (!group || group === '__all__') && randomConfig?.includeInPool && (randomConfig.weight ?? 0) > 0;
+  if (includeRandom) {
     pool.push({ kind: 'random', randomConfig, weight: Number(randomConfig.weight) });
   }
   if (!pool.length) return { kind: 'seed' };
@@ -615,8 +724,11 @@ export class MapLibrary {
   constructor(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
     this.storage = storage;
     this.maps = [];
+    this.groupNames = [];
     this.randomConfig = sanitizeRandomConfig(null);
     this.genMode = 'seed';
+    this.genGroup = '';
+    this.genOrder = 'seq';
     this.listeners = new Set();
     this.load();
   }
@@ -638,8 +750,17 @@ export class MapLibrary {
       if (Array.isArray(parsed?.maps)) {
         this.maps = parsed.maps.map((m) => sanitizeMapEntry(m)).filter(Boolean);
       }
+      if (Array.isArray(parsed?.groupNames)) {
+        this.groupNames = [...new Set(parsed.groupNames.map((g) => String(g ?? '').trim().slice(0, 40)).filter(Boolean))];
+      }
       if (parsed?.randomConfig) this.randomConfig = sanitizeRandomConfig(parsed.randomConfig);
       if (MAP_GEN_MODES.includes(parsed?.genMode)) this.genMode = parsed.genMode;
+      if (typeof parsed?.genGroup === 'string') this.genGroup = parsed.genGroup.trim().slice(0, 40);
+      if (parsed?.genOrder === 'seq' || parsed?.genOrder === 'rand') {
+        this.genOrder = parsed.genOrder;
+      } else {
+        this.genOrder = this.genMode === 'list-rand' ? 'rand' : 'seq';
+      }
     } catch { /* ignore corrupt storage */ }
   }
 
@@ -648,6 +769,9 @@ export class MapLibrary {
       this.storage?.setItem(MAP_LIBRARY_STORAGE_KEY, JSON.stringify({
         version: MAP_LIBRARY_VERSION,
         genMode: this.genMode,
+        genGroup: this.genGroup,
+        genOrder: this.genOrder,
+        groupNames: this.groupNames,
         randomConfig: this.randomConfig,
         maps: this.maps,
       }));
@@ -657,16 +781,91 @@ export class MapLibrary {
 
   list({ includeArchived = false, group = '', search = '' } = {}) {
     const q = search.trim().toLowerCase();
-    return this.maps.filter((m) => {
-      if (!includeArchived && m.archived) return false;
-      if (group && m.group !== group) return false;
+    return filterMapsByGroup(this.maps, group, { includeArchived }).filter((m) => {
       if (q && !m.name.toLowerCase().includes(q) && !m.group.toLowerCase().includes(q)) return false;
       return true;
     });
   }
 
   groups() {
-    return [...new Set(this.maps.map((m) => m.group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const ordered = [];
+    const seen = new Set();
+    for (const g of this.groupNames) {
+      const clean = String(g ?? '').trim();
+      if (clean && !seen.has(clean)) { seen.add(clean); ordered.push(clean); }
+    }
+    const extra = [];
+    for (const m of this.maps) {
+      if (m.group && !seen.has(m.group)) { seen.add(m.group); extra.push(m.group); }
+    }
+    extra.sort((a, b) => a.localeCompare(b));
+    return [...ordered, ...extra];
+  }
+
+  createGroupFolder(name) {
+    const clean = String(name ?? '').trim().slice(0, 40);
+    if (!clean || clean === '__all__' || clean === '__ungrouped__') return '';
+    if (!this.groupNames.includes(clean)) {
+      this.groupNames.push(clean);
+      this.save();
+    }
+    return clean;
+  }
+
+  renameGroupFolder(oldName, nextName) {
+    const from = String(oldName ?? '').trim();
+    const to = String(nextName ?? '').trim().slice(0, 40);
+    if (!from || !to || from === to || to === '__all__' || to === '__ungrouped__') return false;
+    this.groupNames = [...new Set(this.groupNames.map((g) => (g === from ? to : g)).concat(to))];
+    for (const m of this.maps) {
+      if (m.group === from) {
+        m.group = to;
+        m.updatedAt = Date.now();
+      }
+    }
+    if (this.genGroup === from) this.genGroup = to;
+    this.save();
+    return true;
+  }
+
+  removeGroupFolder(name) {
+    const target = String(name ?? '').trim();
+    if (!target) return false;
+    const beforeLen = this.groupNames.length;
+    this.groupNames = this.groupNames.filter((g) => g !== target);
+    let touched = this.groupNames.length !== beforeLen;
+    for (const m of this.maps) {
+      if (m.group === target) {
+        m.group = '';
+        m.updatedAt = Date.now();
+        touched = true;
+      }
+    }
+    if (this.genGroup === target) {
+      this.genGroup = '';
+      touched = true;
+    }
+    if (touched) this.save();
+    return touched;
+  }
+
+  setGroupForIds(ids, group) {
+    const clean = String(group ?? '').trim().slice(0, 40);
+    const set = new Set(ids);
+    let changed = false;
+    for (const m of this.maps) {
+      if (set.has(m.id) && m.group !== clean) {
+        m.group = clean;
+        m.updatedAt = Date.now();
+        changed = true;
+      }
+    }
+    if (clean && !this.groupNames.includes(clean)) {
+      this.groupNames.push(clean);
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
   }
 
   getById(id) {
@@ -677,6 +876,9 @@ export class MapLibrary {
   saveMap(raw, { upsertById = true } = {}) {
     const clean = sanitizeMapEntry(raw, { preserveId: upsertById });
     if (!clean) throw new Error('Invalid map data');
+    if (clean.group && !this.groupNames.includes(clean.group)) {
+      this.groupNames.push(clean.group);
+    }
     if (upsertById) {
       const idx = this.maps.findIndex((m) => m.id === clean.id);
       if (idx >= 0) {
@@ -705,6 +907,9 @@ export class MapLibrary {
     const entry = this.getById(id);
     if (!entry) return null;
     entry.group = String(group ?? '').trim().slice(0, 40);
+    if (entry.group && !this.groupNames.includes(entry.group)) {
+      this.groupNames.push(entry.group);
+    }
     entry.updatedAt = Date.now();
     this.save();
     return entry;
@@ -771,7 +976,34 @@ export class MapLibrary {
   setGenMode(next) {
     if (!MAP_GEN_MODES.includes(next)) return;
     this.genMode = next;
+    if (next === 'list-seq') this.genOrder = 'seq';
+    else if (next === 'list-rand') this.genOrder = 'rand';
     this.save();
+  }
+
+  setGenPlaylist({ source, order } = {}) {
+    if (order === 'seq' || order === 'rand') {
+      this.genOrder = order;
+      if (this.genMode !== 'seed') this.genMode = order === 'rand' ? 'list-rand' : 'list-seq';
+    }
+    if (typeof source === 'string') {
+      if (source === 'seed') {
+        this.genMode = 'seed';
+        this.genGroup = '';
+      } else if (source === 'group:__all__') {
+        this.genGroup = '';
+        this.genMode = this.genOrder === 'rand' ? 'list-rand' : 'list-seq';
+      } else if (source.startsWith('group:')) {
+        this.genGroup = source.slice(6);
+        this.genMode = this.genOrder === 'rand' ? 'list-rand' : 'list-seq';
+      }
+    }
+    this.save();
+  }
+
+  getGenSource() {
+    if (this.genMode === 'seed') return 'seed';
+    return this.genGroup ? `group:${this.genGroup}` : 'group:__all__';
   }
 
   setRandomConfig(patch) {
@@ -790,6 +1022,7 @@ export class MapLibrary {
       format: 'killfield-maps',
       version: MAP_LIBRARY_VERSION,
       exportedAt: new Date().toISOString(),
+      groupNames: this.groupNames,
       ...(includeRandom ? { randomConfig: this.randomConfig } : {}),
       maps: selected,
     }, null, 2);
@@ -804,9 +1037,16 @@ export class MapLibrary {
         : (parsed?.width && parsed?.height && parsed?.cells ? [parsed] : null);
     if (!list) throw new Error('Invalid map JSON');
     const added = [];
+    if (Array.isArray(parsed?.groupNames)) {
+      for (const g of parsed.groupNames) {
+        const clean = String(g ?? '').trim().slice(0, 40);
+        if (clean && !this.groupNames.includes(clean)) this.groupNames.push(clean);
+      }
+    }
     for (const raw of list) {
       const clean = sanitizeMapEntry(raw, { preserveId: false });
       if (clean) {
+        if (clean.group && !this.groupNames.includes(clean.group)) this.groupNames.push(clean.group);
         this.maps.unshift(clean);
         added.push(clean);
       }

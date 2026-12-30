@@ -21,6 +21,7 @@ VIEWER_EXCLUDE_TOP = {"tests", "build.sh", "package.json", "serve.sh"}
 ROOT_FILES = [
     "launch.py",
     "draft_store.py",
+    "local_bot_bridge.py",
     "app_updater.py",
     "app-version.json",
     "files.sha256.json",

@@ -8,7 +8,10 @@ import { HybridPolicy as PrismHybridPolicy } from '../src/prism-hybrid.js';
 import { HybridPolicy as OriginalHybridPolicy } from '../src/vendor/fable-hybrid.js';
 import { R21Controller, R21Instance, r21ActionToMask, r21MaskToAction } from '../src/r21.js';
 import { StatefulControllers } from '../src/stateful-controllers.js';
-import { TasProject, ACTION_CACHE_VERSION, mapSeed } from '../src/tas-project.js';
+import {
+  TasProject, ACTION_CACHE_VERSION, mapSeed,
+  countNonEmptyActionCacheMaps, isUsableActionCache, shouldBackfillActionCache,
+} from '../src/tas-project.js';
 import { TAS_OVERRIDE_BIT } from '../src/tas.js';
 import { DraftRepository } from '../src/tas-drafts.js';
 import { ProjectLibrary } from '../src/tas-project-library.js';
@@ -559,4 +562,35 @@ test('stepBack and replayStep cross T0.5 settle-plan transitions with 0 live dec
     h.close();
     ref.close();
   }
+});
+
+test('isUsableActionCache and shouldBackfillActionCache upgrade stale v2 and partial v3 disk caches without write loops', () => {
+  const built = {
+    version: ACTION_CACHE_VERSION,
+    maps: [
+      { key: 'a', frames: 120, data: 'AA==' },
+      null,
+      { key: 'b', frames: 80, data: 'AA==' },
+      { key: 'c', frames: 0, data: '' },
+    ],
+  };
+  assert.equal(countNonEmptyActionCacheMaps(built), 2);
+  assert.equal(isUsableActionCache(built), true);
+
+  const legacyV2 = { ...built, version: 2 };
+  assert.equal(isUsableActionCache(legacyV2), false, 'stale v2 disk cache must not block IDB fallback');
+  assert.equal(isUsableActionCache({ version: ACTION_CACHE_VERSION, maps: [null, { frames: 0 }] }), false);
+  assert.equal(isUsableActionCache(null), false);
+
+  // Backfill when disk cache is absent, stale v2, or missed at least one non-empty map (e.g. engine upgrade).
+  assert.equal(shouldBackfillActionCache({ diskActionCache: null, builtCache: built, hitCount: 0 }), true);
+  assert.equal(shouldBackfillActionCache({ diskActionCache: legacyV2, builtCache: built, hitCount: 2 }), true);
+  assert.equal(shouldBackfillActionCache({ diskActionCache: built, builtCache: built, hitCount: 0 }), true);
+  assert.equal(shouldBackfillActionCache({ diskActionCache: built, builtCache: built, hitCount: 1 }), true);
+
+  // Skip backfill when disk cache is already current version and matched every non-empty map (prevents write loops).
+  assert.equal(shouldBackfillActionCache({ diskActionCache: built, builtCache: built, hitCount: 2 }), false);
+
+  // Skip backfill for empty projects with zero cached frames.
+  assert.equal(shouldBackfillActionCache({ diskActionCache: legacyV2, builtCache: { version: ACTION_CACHE_VERSION, maps: [null] }, hitCount: 0 }), false);
 });

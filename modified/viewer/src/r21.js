@@ -552,6 +552,13 @@ export class R21Controller {
   act(_observation, _mask, _dodge, seat = this.seat) {
     if (seat !== this.seat) this.seat = seat;
     const ctx = this.ctx;
+    if (ctx.frozen || !ctx.tanks[this.seat].alive) {
+      // A dead tank or frozen settlement frame always outputs neutral (8) and can never
+      // revive before the next round, so never pay syncInstance() / WASM replay cost here.
+      this.observeOnly(this.seat, 2);
+      this.decidedFrame = ctx.frame;
+      return 8;
+    }
     if (!this.history || ctx.round !== this.lastRound ||
         (ctx.frame !== this.lastFrame && ctx.frame !== this.lastFrame + 1)) {
       this.resetInstance(ctx);

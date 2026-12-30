@@ -171,6 +171,32 @@ def run_tests() -> None:
                 assert check_sv["changedCount"] == 1
                 print("PASS 3b: Same-version manifest with changed SHA-256 detected as content-diff")
 
+                # 3c. Local dev workspace (portable=True, .git exists, no install-hashes.json) must NOT
+                #     flag a false same-version update when local files differ from release manifest!
+                dev_app_dir = tmp / "dev-repo"
+                dev_data_dir = tmp / "dev-data"
+                dev_viewer = dev_app_dir / "modified" / "viewer"
+                (dev_viewer / "src").mkdir(parents=True, exist_ok=True)
+                (dev_app_dir / ".git").mkdir(parents=True, exist_ok=True)
+                (dev_app_dir / "app-version.json").write_text(
+                    json.dumps({"version": "0.2.0", "shellVersion": "0.2.0", "channel": "experimental"}),
+                    encoding="utf-8",
+                )
+                (dev_viewer / "index.html").write_text("<html>v0.2.0</html>", encoding="utf-8")
+                (dev_viewer / "src" / "app.js").write_text("export const VER = '0.2.0-local-edit';", encoding="utf-8")
+                dev_mgr = AppManager(dev_app_dir, dev_data_dir, desktop=False, portable=True)
+                assert dev_mgr.is_dev_workspace is True
+                dev_mgr.update_settings({"updateMirror": "custom", "customManifestUrl": f"{cdn_base}/same-ver-diff.json"})
+                dev_check = dev_mgr.check_update()
+                assert dev_check["hasUpdate"] is False, dev_check
+                assert dev_check["updateKind"] == "dev-local", dev_check
+                assert dev_check["isDevWorkspace"] is True, dev_check
+                # Yet a genuinely newer remote version (0.2.1 > 0.2.0) is still detected!
+                dev_mgr.update_settings({"updateMirror": "custom", "customManifestUrl": f"{cdn_base}/release-manifest.json"})
+                dev_upgrade = dev_mgr.check_update()
+                assert dev_upgrade["hasUpdate"] is True and dev_upgrade["updateKind"] == "upgrade", dev_upgrade
+                print("PASS 3c: Local dev git workspace suppresses false same-version update while keeping real upgrades")
+
                 # 4. Verify tampered SHA-256 manifest is rejected safely without touching overlay
                 req_bad = urllib.request.Request(
                     f"{base_url}/api/app/update/apply",

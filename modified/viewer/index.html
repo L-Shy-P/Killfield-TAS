@@ -13,8 +13,8 @@
 <link rel="icon" type="image/png" sizes="192x192" href="assets/brand/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=tas-release-20261228e">
-<link rel="stylesheet" href="theme.css?v=tas-release-20261228e">
+<link rel="stylesheet" href="style.css?v=tas-release-20261230h">
+<link rel="stylesheet" href="theme.css?v=tas-release-20261229d">
 <script>(function(){try{var p=localStorage.getItem('killfield-theme-v1');var sys=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var t=(p==='light')?'light':(p==='dark'||p==='page-dark'||p==='full-dark')?'dark':(sys?'dark':'light');document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#131519':'#f3f1eb';}catch(e){}})();</script>
 </head>
 <body>
@@ -91,6 +91,7 @@
           <div class="controller-menu" role="listbox" aria-hidden="true"></div>
           <select id="watch-map" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="seed" selected>Random</option></select>
         </div>
+        <button id="watch-map-order" type="button" class="toggle map-order-toggle" aria-pressed="false" hidden></button>
         <input id="watch-fixed-seed" class="watch-fixed-seed" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="off" spellcheck="false" placeholder="Seed" hidden>
       </div>
     </div>
@@ -147,6 +148,7 @@
         <div class="controller-menu" role="listbox" aria-hidden="true"></div>
         <select id="play-map" class="native-controller-select" tabindex="-1" aria-hidden="true"><option value="seed" selected>Random</option></select>
       </div>
+      <button id="play-map-order" type="button" class="toggle map-order-toggle" aria-pressed="false" hidden></button>
       <button id="play-edit-map" type="button" class="toggle play-edit-map-btn">Edit</button>
     </div>
     <button id="play-fast-settle" type="button" aria-pressed="false" class="toggle play-settle-toggle" hidden>Fast settle: off</button>
@@ -225,6 +227,7 @@
           <div class="stage-loader-bar" id="stage-loader-bar"><i id="stage-loader-fill"></i></div>
           <p id="stage-loader-hint" class="stage-loader-hint"></p>
           <div class="stage-loader-actions" id="stage-loader-actions" hidden>
+            <button id="stage-loader-export" type="button" hidden></button>
             <button id="stage-loader-projects" type="button" hidden></button>
             <button id="stage-loader-cancel" type="button" hidden></button>
           </div>
@@ -388,6 +391,6 @@
   </div>
 </div>
 
-  <script type="module" src="viewer.js?v=tas-release-20261227a"></script>
+  <script type="module" src="viewer.js?v=tas-release-20261230i"></script>
 </body>
 </html>

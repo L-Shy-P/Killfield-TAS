@@ -2,7 +2,7 @@
  * Desktop App, Incremental Auto-Updater, and On-Demand Large Model Downloader UI controller.
  * Completely dormant when served statically (e.g. Hugging Face Spaces) where `/api/app/info` is absent.
  */
-import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261228c";
+import { pickerMarkup, mountPickers } from "./themed-picker.js?v=tas-release-20261230a";
 
 const APP_API = "/api/app";
 
@@ -598,9 +598,11 @@ export function createDesktopAppController({
           ${notes ? `<ul class="dt-update-notes">${notes}</ul>` : ""}
         </div>`;
     } else if (lastCheck) {
-      const okLabel = lastCheck.contentMatch
-        ? (zh ? "校验一致" : "Verified")
-        : (zh ? "已是最新" : "Up to date");
+      const okLabel = lastCheck.updateKind === "dev-local"
+        ? (zh ? "本地调试" : "Local dev")
+        : lastCheck.contentMatch
+          ? (zh ? "校验一致" : "Verified")
+          : (zh ? "已是最新" : "Up to date");
       statusBadge = `<span class="dt-pill dt-pill-ok">${okLabel}</span>`;
     }
 

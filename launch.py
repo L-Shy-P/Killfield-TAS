@@ -14,7 +14,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webbrowser
 
 from app_updater import AppManager, BUILTIN_REMOTE_MODELS, open_folder_in_os, pick_folder_in_os
-from draft_store import DraftStore, draft_handler
+from draft_store import DraftStore, ModelStore, draft_handler
+try:
+    from local_bot_bridge import LocalBotBridge
+except ImportError:
+    LocalBotBridge = None
 
 ROOT = Path(__file__).resolve().parent
 TARGET = "modified/viewer/?tas"
@@ -49,7 +53,7 @@ class LocalHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def _start_stdin_eof_watchdog(server: LocalHTTPServer) -> None:
+def _start_stdin_eof_watchdog(server: LocalHTTPServer, on_exit=None) -> None:
     """Exit cleanly the moment the desktop host closes stdin or terminates."""
     def _watch() -> None:
         try:
@@ -57,6 +61,11 @@ def _start_stdin_eof_watchdog(server: LocalHTTPServer) -> None:
                 pass
         except Exception:
             pass
+        if on_exit is not None:
+            try:
+                on_exit()
+            except Exception:
+                pass
         try:
             server.shutdown()
         except Exception:
@@ -87,9 +96,12 @@ def _unique_target_path(folder: Path, filename: str) -> Path:
     return folder / f"{stem}-{int(time.time())}{suffix}"
 
 
-def build_handler(app_dir: Path, data_dir: Path, app_manager: AppManager):
-    drafts_root = Path(app_manager.resolve_paths()["drafts"])
-    BaseHandler = draft_handler(SimpleHTTPRequestHandler, DraftStore(drafts_root))
+def build_handler(app_dir: Path, data_dir: Path, app_manager: AppManager, bridge: LocalBotBridge | None = None):
+    resolved_paths = app_manager.resolve_paths()
+    drafts_root = Path(resolved_paths["drafts"])
+    models_root = data_dir / "models"
+    model_store = ModelStore(models_root, assets_dir=app_dir / "modified" / "viewer" / "assets")
+    BaseHandler = draft_handler(SimpleHTTPRequestHandler, DraftStore(drafts_root), models=model_store, bridge=bridge)
 
     class DesktopOverlayHandler(BaseHandler):
         def _read_small_json(self, max_len: int = 32768) -> dict:
@@ -429,7 +441,9 @@ def main() -> None:
         portable=not args.installed,
         shell_version=args.shell_version or None,
     )
-    handler = build_handler(app_dir, data_dir, app_manager)
+    models_root = data_dir / "models"
+    bridge = LocalBotBridge(models_root) if LocalBotBridge is not None else None
+    handler = build_handler(app_dir, data_dir, app_manager, bridge=bridge)
     try:
         server = LocalHTTPServer(("127.0.0.1", args.port), handler)
     except OSError as error:
@@ -447,7 +461,7 @@ def main() -> None:
     print(f"KILLFIELD_READY_JSON {ready_payload}", flush=True)
     print(f"Killfield TAS: {url}\nKeep this window open. Ctrl+C stops this server.", flush=True)
     if args.exit_on_stdin_eof:
-        _start_stdin_eof_watchdog(server)
+        _start_stdin_eof_watchdog(server, on_exit=(bridge.close_all if bridge is not None else None))
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:
@@ -455,6 +469,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nKillfield server stopped.", flush=True)
     finally:
+        if bridge is not None:
+            bridge.close_all()
         server.server_close()
 
 

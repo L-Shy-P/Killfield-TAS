@@ -1,20 +1,20 @@
 /** Frame editor only. Physics, AI and snapshots stay in the original engine. */
-import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261228c';
-import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId, insertAlgorithmicSeparator } from './controllers.js?v=tas-release-20261228c';
-import { ACTION_CACHE_VERSION, mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261227a';
+import { pickerMarkup, mountPickers, syncPickers, closePickers } from './themed-picker.js?v=tas-release-20261230a';
+import { AI_CONTROLLERS, CONTROLLER_NAMES, DEFAULT_AUTO_LOAD_MODELS, hasEvalHeadController, normalizeControllerId, insertAlgorithmicSeparator } from './controllers.js?v=tas-release-20261229f';
+import { ACTION_CACHE_VERSION, mapSeed, projectVersion } from './tas-project.js?v=tas-release-20261229g';
 import {
   describeExportLegacyWarnings,
   formatCompatibilityCauseLabel,
   countEmbeddedCustomMaps,
   analyzeAndSalvageProject,
-} from './tas-compat.js?v=tas-release-20261227a';
-import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261227a';
+} from './tas-compat.js?v=tas-release-20261229f';
+import { TAS_ACTION_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT } from './tas.js?v=tas-release-20261229f';
 import { isRankedReplay, rankedExportAllowed } from './tas-ranked-replay.js?v=tas-release-20261227a';
 import {
   scoreAction, evaluateMovementAndFire, summarizeScores, adjacentIssueFrame,
   gradeMeta, winProbability, MOVE_COMBOS, MOVE_GRID_ORDER,
-} from './tas-scoring.js?v=tas-release-20261216a';
-import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261225a';
+} from './tas-scoring.js?v=tas-release-20261229b';
+import { r21ActionToMask, r21MaskToAction } from './r21.js?v=tas-release-20261229b';
 import {
   TasKeymap, keyAction, actionName, codeLabel, isBindableCode, isPhysicalCode, isReservedNumpadCode,
 } from './tas-keymap.js?v=tas-release-20261215a';
@@ -24,7 +24,7 @@ const SCORABLE_SOURCES = new Set([
   'anchor3', 'hybridnight2', 'hybrid_src', 'hybrid', 'hybridnight', 'anchor', 'anchor2',
 ]);
 const isScorableSource = (id) => SCORABLE_SOURCES.has(id) ||
-  AI_CONTROLLERS.some(c => c.id === id && c.imported && (c.stateful !== 'observer' || c.hasLogits !== false));
+  AI_CONTROLLERS.some(c => c.id === id && (c.stateful === 'local-bridge' ? !!c.hasLogits : (c.imported && (c.stateful !== 'observer' || c.hasLogits !== false))));
 const DEFAULT_ASSIST_SOURCE = 'follow';
 const ASSIST_STORAGE_KEY = 'killfield-tas-assist-v1';
 const AUTO_SETTLE_STORAGE_KEY = 'killfield-tas-auto-settle-v1';
@@ -142,7 +142,7 @@ function saveExportPrefs(prefs) {
   } catch {}
 }
 
-function sanitizeExportStem(raw, fallback = 'Killfield TAS') {
+export function sanitizeExportStem(raw, fallback = 'Killfield TAS') {
   const clean = String(raw ?? '').replace(/\.(json|webm)$/i, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 100);
   return clean || fallback;
 }
@@ -276,7 +276,7 @@ const CODE_SHORTCUT = {
 const VIDEO_RESOLUTIONS = { '720p': [1280, 720], '1080p': [1920, 1080] };
 const VIDEO_FRAME_RATES = [25, 30, 60];
 
-function downloadFile(blob, filename) {
+export function downloadFile(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -429,6 +429,9 @@ export class TasUI {
     this.message = '';
     this.error = false;
     this.language = hooks.language();
+    const rmq = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    this._reducedMotion = Boolean(rmq?.matches);
+    rmq?.addEventListener?.('change', (e) => { this._reducedMotion = Boolean(e?.matches); });
     this.build();
     this.$('tas-help').addEventListener('click', () => this.run(() => {
       this.stopRecording();
@@ -537,7 +540,7 @@ export class TasUI {
           ${tip(`<button id="tas-global-play" class="tas-play-button" type="button" aria-label="${projectPlayback}" aria-keyshortcuts="G Space NumpadSubtract">▶</button>`, projectPlayback, zh ? 'G / 小键盘 -' : 'G / Num -')}
           ${tip(`<button id="tas-map-next" type="button" aria-label="${nextMap}" aria-keyshortcuts="E">›</button>`, nextMap, 'E')}
         </div>
-        <div id="tas-global-track" class="tas-global-track tas-scrub-track"><div class="tas-global-rail" aria-hidden="true"><span class="tas-global-fill"></span></div><div class="tas-scrub-thumb-layer" aria-hidden="true"><span class="tas-scrub-thumb-pos"><span class="tas-scrub-thumb"></span></span></div><input id="tas-global-range" data-tas-zone="global" type="range" min="0" max="0" value="0" step="1"><div class="tas-global-ticks" id="tas-global-ticks" aria-hidden="true"></div></div>
+        <div id="tas-global-track" class="tas-global-track tas-scrub-track"><div class="tas-global-rail" aria-hidden="true"><span id="tas-global-loaded" class="tas-global-loaded"></span><span class="tas-global-fill"></span></div><div class="tas-scrub-thumb-layer" aria-hidden="true"><span class="tas-scrub-thumb-pos"><span class="tas-scrub-thumb"></span></span></div><input id="tas-global-range" data-tas-zone="global" type="range" min="0" max="0" value="0" step="1"><div class="tas-global-ticks" id="tas-global-ticks" aria-hidden="true"></div></div>
         <div id="tas-game-controls" class="tas-game-controls"></div></div>`;
     const shortcuts = [
       [zh ? '逐帧编辑' : 'Frame editing', [
@@ -899,7 +902,8 @@ export class TasUI {
             <button id="tas-random-seed" type="button" class="tas-seed-dice" aria-label="${zh ? '随机地图（自动应用）' : 'Random map (auto-apply)'}" data-tip-head="${zh ? '随机地图（自动应用）' : 'Random map (auto-apply)'}" data-tip-body="${zh ? '点击掷骰立即生成并应用新地图（遵循当前地图生成逻辑与地图色设置）' : 'Roll and immediately apply a new map using the active generation mode & map colour settings'}"><svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><polygon points="9,1.8 15.2,5.3 9,8.8 2.8,5.3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><polygon points="2.8,5.3 9,8.8 9,16.1 2.8,12.6" fill="currentColor" fill-opacity="0.34" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><polygon points="15.2,5.3 9,8.8 9,16.1 15.2,12.6" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="9" cy="5.3" r="1.05" fill="currentColor"/><circle cx="5.2" cy="9.3" r="0.82" fill="currentColor"/><circle cx="6.8" cy="12.2" r="0.82" fill="currentColor"/><circle cx="11.2" cy="10.0" r="0.78" fill="currentColor"/><circle cx="12.2" cy="11.3" r="0.78" fill="currentColor"/><circle cx="13.2" cy="12.6" r="0.78" fill="currentColor"/></svg></button>
             <button id="tas-edit-map" type="button" data-tip-head="${zh ? '编辑当前地图' : 'Edit current map'}" data-tip-body="${zh ? '打开轻量地图编辑器，直接修改当前地图墙体、地板、出生点与配色' : 'Open the compact editor to modify this map’s walls, tiles, spawns & colours'}">${zh ? '编辑' : 'Edit'}</button>
             <button id="tas-apply-seed" type="submit" hidden data-tip-head="${w.applySeed}" data-tip-body="${zh ? '按输入的种子重新生成本张地图，保留已录输入' : 'Regenerate this map with the entered seed while keeping inputs'}">${w.applySeed}</button>
-            <div id="tas-map-gen-wrap" class="tas-map-gen-wrap" data-tip-head="${zh ? '地图生成逻辑' : 'Map generation mode'}" data-tip-body="${zh ? '默认使用随机种子，也可按「地图」页的自制地图列表顺序或加权随机读取，或直接选择已保存地图应用' : 'Default random seed, sequential / weighted random from the Maps library, or apply a saved map directly'}">${pickerMarkup({ id: 'tas-map-gen-mode', label: zh ? '地图生成逻辑' : 'Map generation mode', compact: true, value: this.hooks.getMapGenMode?.() ?? 'seed', options: [{ value: 'seed', label: zh ? '随机种子' : 'Random seed' }, { value: 'list-seq', label: zh ? '列表 · 顺序' : 'List · Seq' }, { value: 'list-rand', label: zh ? '列表 · 随机' : 'List · Rand' }, { value: '__manage__', label: zh ? '配置地图列表…' : 'Manage map list…' }] })}</div>
+            <div id="tas-map-gen-wrap" class="tas-map-gen-wrap" data-tip-head="${zh ? '地图池 / 分组' : 'Map pool / group'}" data-tip-body="${zh ? '默认使用随机种子，也可直接选择「地图」页的分组按顺序或随机抽图，或一键应用单张自制地图' : 'Use random seeds, draw sequentially or randomly from a saved map group, or apply a single custom map'}">${pickerMarkup({ id: 'tas-map-gen-mode', label: zh ? '地图池' : 'Map pool', compact: true, value: this.hooks.getMapGenSource?.() ?? 'seed', options: [{ value: 'seed', label: zh ? '随机种子' : 'Random seed' }, { value: '__manage__', label: zh ? '管理地图与分组…' : 'Manage maps & groups…' }] })}</div>
+            <button id="tas-map-gen-order" type="button" class="tas-map-gen-order" aria-pressed="false" hidden></button>
           </form>
         </div>
       </div>
@@ -1607,7 +1611,14 @@ export class TasUI {
     click('tas-new', () => this.create());
     click('tas-auto-advance', () => { this.setAutoAdvance(this.autoAdvance === false); this.focusEditor('timeline'); });
     click('tas-auto-settle', () => { this.setAutoSettle(!this.autoSettle); this.focusEditor('timeline'); });
-    click('tas-library-toggle', () => this.openProjectDialog());
+    this.$('tas-library-toggle').addEventListener('click', () => {
+      if (this.seeking && this.cancelActiveSeek()) {
+        this.onSeekSettled(() => this.run(() => this.openProjectDialog()));
+        return;
+      }
+      if (this.busy && this.hooks?.switchProjectDuringLoad?.()) return;
+      this.run(() => this.openProjectDialog());
+    });
     const libraryDialog = this.$('tas-library');
     libraryDialog.addEventListener('click', event => {
       if (event.target === libraryDialog) libraryDialog.close();
@@ -1962,7 +1973,17 @@ export class TasUI {
         this.hooks.applyCustomMapById?.(id);
         return;
       }
-      this.hooks.setMapGenMode?.(val);
+      if (this.hooks.setMapGenPlaylist) {
+        this.hooks.setMapGenPlaylist({ source: val });
+      } else {
+        this.hooks.setMapGenMode?.(val);
+      }
+      this.syncMapGenPicker?.();
+    });
+    this.$('tas-map-gen-order')?.addEventListener?.('click', () => {
+      const nextOrder = this.hooks.getMapGenOrder?.() === 'rand' ? 'seq' : 'rand';
+      this.hooks.setMapGenPlaylist?.({ order: nextOrder });
+      this.syncMapGenPicker?.();
     });
     this.$('tas-seed')?.addEventListener?.('input', () => this.syncSeedApplyVisibility?.());
     this.$('tas-seed-controls').addEventListener('submit', event => {
@@ -2235,7 +2256,15 @@ export class TasUI {
         return;
       }
       const tab = event.target.closest('[data-map-index]');
-      if (tab) this.run(() => this.selectMap(Number(tab.dataset.mapIndex)));
+      if (!tab) return;
+      const targetIndex = Number(tab.dataset.mapIndex);
+      if (this.seeking && this._activeSeekController) {
+        // Clicking another map tab while switching supersedes the in-flight switch immediately!
+        this._queuedMapSwitch = targetIndex;
+        this.cancelActiveSeek();
+        return;
+      }
+      this.run(() => this.selectMap(targetIndex));
     });
     this.$('tas-map-picker').addEventListener('contextmenu', event => {
       const tab = event.target.closest('[data-map-index], [data-map-tab]');
@@ -2246,8 +2275,36 @@ export class TasUI {
       this.openMapContextMenu(event, index);
     });
     const mapStrip = this.$('tas-map-picker');
+    const onMapManualStart = () => {
+      this._mapStripUserScrolling = true;
+      this._mapStripManualAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.cancelMapStripScroll();
+      if ((this._mapAutoScrollingUntil ?? 0) > this._mapStripManualAt) {
+        this._mapAutoScrollingUntil = 0;
+        mapStrip.scrollLeft = mapStrip.scrollLeft;
+      }
+    };
+    const onMapManualEnd = () => {
+      if (!this._mapStripUserScrolling) return;
+      this._mapStripUserScrolling = false;
+      this._mapStripManualAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.rememberViewPosition('maps', mapStrip);
+    };
+    mapStrip.addEventListener('pointerdown', onMapManualStart, { passive: true });
+    mapStrip.addEventListener('mousedown', onMapManualStart, { passive: true });
+    mapStrip.addEventListener('touchstart', onMapManualStart, { passive: true });
+    window?.addEventListener?.('pointerup', onMapManualEnd, { passive: true });
+    window?.addEventListener?.('pointercancel', onMapManualEnd, { passive: true });
+    window?.addEventListener?.('mouseup', onMapManualEnd, { passive: true });
+    window?.addEventListener?.('touchend', onMapManualEnd, { passive: true });
     mapStrip.addEventListener('wheel', event => this.scrollMapStrip(event, true), { passive: false });
-    mapStrip.addEventListener('scroll', () => this.rememberViewPosition('maps', mapStrip), { passive: true });
+    mapStrip.addEventListener('scroll', () => {
+      if (!this._mapScrollRaf) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if ((this._mapAutoScrollingUntil ?? 0) <= now) this._mapStripManualAt = now;
+      }
+      this.rememberViewPosition('maps', mapStrip);
+    }, { passive: true });
     const timeline = this.panelRoot.querySelector('.tas-table-wrap');
     this._timelineWrap = timeline;
     this._cachedTimelineHeight = timeline.clientHeight || 0;
@@ -2633,6 +2690,7 @@ export class TasUI {
           }
         }
         this.afterSeek();
+        this.hooks.onMapSelected?.();
         this.status('');
         this.autoSave();
       });
@@ -3462,6 +3520,20 @@ export class TasUI {
     });
   }
 
+  cancelActiveSeek() {
+    if (!this._activeSeekController) return false;
+    try {
+      this._activeSeekController.abort(Object.assign(new Error('Seek cancelled'), { name: 'AbortError' }));
+    } catch {}
+    return true;
+  }
+
+  onSeekSettled(fn) {
+    if (typeof fn !== 'function') return;
+    if (!this.seeking && !this.busy) { fn(); return; }
+    (this._seekSettledQueue ??= []).push(fn);
+  }
+
   async withSeek(action) {
     this.busy = true;
     this.seeking = true;
@@ -3482,6 +3554,14 @@ export class TasUI {
       this.hooks?.paintNow?.();
       if (this._scrollMotion?.kind !== 'free-ease') {
         this.setFreeTimelineJumping?.(false);
+      }
+      if (this._seekSettledQueue?.length) {
+        const callbacks = this._seekSettledQueue.splice(0);
+        queueMicrotask(() => {
+          for (const cb of callbacks) {
+            try { cb(); } catch (err) { console.error(err); }
+          }
+        });
       }
     }
   }
@@ -3839,6 +3919,10 @@ export class TasUI {
     const zh = this.language === 'zh';
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const signal = controller?.signal;
+    const prevActiveController = this._activeSeekController;
+    this._activeSeekController = controller;
+    let openProjectsAfterAbort = false;
+    const isChainedForward = !this.session?.canAnchorIndependently && index > (this.session?.activeMapIndex ?? 0);
     const missing = this.unloadedControllersUpTo(index);
     if (missing) {
       await this.hooks.ensureControllers?.(missing, {
@@ -3850,12 +3934,16 @@ export class TasUI {
     const showLoader = this.hooks?.showStageLoader;
     const hideLoader = this.hooks?.hideStageLoader;
     const title = zh ? `正在切换至地图 ${index + 1}` : `Switching to Map ${index + 1}`;
-    const hint = zh
-      ? '首次访问未缓存的远端地图需演算前置帧，完成后即刻缓存、后续秒切；可随时取消。'
-      : 'Compiling uncached preceding maps once (cached afterward). You can cancel anytime.';
+    const hint = '';
     let loaderShown = false;
     let loaderTimer = null;
     const onCancel = () => {
+      this._queuedMapSwitch = null;
+      try { controller?.abort(Object.assign(new Error('Map switch cancelled'), { name: 'AbortError' })); } catch {}
+    };
+    const onProjects = () => {
+      this._queuedMapSwitch = null;
+      openProjectsAfterAbort = true;
       try { controller?.abort(Object.assign(new Error('Map switch cancelled'), { name: 'AbortError' })); } catch {}
     };
     const showMapLoader = (detail, progress) => {
@@ -3866,6 +3954,8 @@ export class TasUI {
         detail,
         hint,
         progress,
+        projectsLabel: zh ? '切换工程' : 'Switch project',
+        onProjects,
         cancelLabel: zh ? '取消切换' : 'Cancel',
         onCancel,
       });
@@ -3873,7 +3963,12 @@ export class TasUI {
     if (showLoader) {
       loaderTimer = setTimeout(() => {
         loaderTimer = null;
-        showMapLoader(zh ? '正在演算前置地图时间轴…' : 'Compiling preceding maps…', null);
+        showMapLoader(
+          isChainedForward
+            ? (zh ? `正在串联推演前置地图至地图 ${index + 1}…` : `Advancing chained maps to Map ${index + 1}…`)
+            : (zh ? `正在加载地图 ${index + 1}…` : `Loading Map ${index + 1}…`),
+          null,
+        );
       }, 240);
     }
     try {
@@ -3892,28 +3987,41 @@ export class TasUI {
             const denom = Math.max(1, goal || at || 1);
             const ratio = Math.min(1, at / denom);
             const pct = Math.min(100, Math.round(ratio * 100));
-            showMapLoader(
-              zh ? `正在演算时间轴 · 第 ${at} / ${denom} 帧 (${pct}%)` : `Compiling timeline · frame ${at} / ${denom} (${pct}%)`,
-              ratio,
-            );
+            const label = isChainedForward
+              ? (zh ? `正在串联推演前置地图 · 第 ${at} / ${denom} 帧 (${pct}%)` : `Advancing chained maps · frame ${at} / ${denom} (${pct}%)`)
+              : (zh ? `正在加载地图 ${index + 1} · 第 ${at} / ${denom} 帧 (${pct}%)` : `Loading Map ${index + 1} · frame ${at} / ${denom} (${pct}%)`);
+            showMapLoader(label, ratio);
             nextOverlay = now + 90;
           },
         };
         await runSwitch(seekOptions);
         if (hydrate) await hydrate;
         this.afterSeek();
+        this.hooks.onMapSelected?.();
         if (loaderShown) this.status('');
         this.autoSave();
       });
     } catch (error) {
       if (error?.name === 'AbortError') {
-        this.status(zh ? '已取消切换地图，保留当前位置。' : 'Map switch cancelled.');
+        if (!openProjectsAfterAbort && this._queuedMapSwitch == null) {
+          this.status(zh ? '已取消切换地图，保留当前位置。' : 'Map switch cancelled.');
+        }
         return;
       }
       throw error;
     } finally {
+      if (this._activeSeekController === controller) this._activeSeekController = prevActiveController;
       if (loaderTimer) clearTimeout(loaderTimer);
       if (loaderShown) hideLoader?.();
+      const queued = this._queuedMapSwitch;
+      if (queued != null && !openProjectsAfterAbort) {
+        this._queuedMapSwitch = null;
+        if (queued !== this.session?.activeMapIndex) {
+          queueMicrotask(() => this.run(() => this.selectMap(queued)));
+        }
+      } else if (openProjectsAfterAbort) {
+        queueMicrotask(() => this.run(() => this.openProjectDialog()));
+      }
     }
   }
 
@@ -4107,6 +4215,16 @@ export class TasUI {
     return true;
   }
 
+  cancelMapStripScroll() {
+    if (this._mapScrollRaf) {
+      cancelAnimationFrame(this._mapScrollRaf);
+      this._mapScrollRaf = 0;
+    }
+    this._mapScrollTarget = null;
+    this._mapScrollPos = null;
+    this._mapScrollLastWritten = null;
+  }
+
   scrollMapStrip(event, overStrip = false) {
     if (!this.active || this.dialogOpen || event.ctrlKey) return;
     const strip = this.$('tas-map-picker');
@@ -4114,22 +4232,52 @@ export class TasUI {
     if (!delta || strip.scrollWidth <= strip.clientWidth) return;
     const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
     const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? strip.clientWidth : 1;
-    const base = this._mapScrollRaf ? this._mapScrollTarget : strip.scrollLeft;
+    const base = this._mapScrollRaf && Number.isFinite(this._mapScrollTarget) ? this._mapScrollTarget : strip.scrollLeft;
     const nextTarget = Math.max(0, Math.min(maxScroll, base + delta * unit * 1.15));
     if (Math.abs(nextTarget - strip.scrollLeft) < 0.5 && !this._mapScrollRaf) return;
     event.preventDefault();
+    this._mapStripManualAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this._mapAutoScrollingUntil = 0;
     this._mapScrollTarget = nextTarget;
+    if (!this._mapScrollRaf) {
+      this._mapScrollPos = strip.scrollLeft;
+      this._mapScrollLastWritten = strip.scrollLeft;
+    }
     if (this._mapScrollRaf) return;
     const step = () => {
       const el = this.$?.('tas-map-picker');
-      if (!el) { this._mapScrollRaf = 0; return; }
-      const diff = this._mapScrollTarget - el.scrollLeft;
-      if (Math.abs(diff) <= 0.6) {
-        el.scrollLeft = this._mapScrollTarget;
-        this._mapScrollRaf = 0;
+      if (!el || this._mapStripUserScrolling || this._mapScrollTarget == null) {
+        this.cancelMapStripScroll();
         return;
       }
-      el.scrollLeft += diff * 0.24;
+      // If user dragged the scrollbar thumb or native scroll moved el.scrollLeft elsewhere, yield immediately!
+      if (this._mapScrollLastWritten != null && Math.abs(el.scrollLeft - this._mapScrollLastWritten) > 2.5) {
+        this.cancelMapStripScroll();
+        return;
+      }
+      const pos = Number.isFinite(this._mapScrollPos) ? this._mapScrollPos : el.scrollLeft;
+      const diff = this._mapScrollTarget - pos;
+      if (Math.abs(diff) <= 1) {
+        el.scrollLeft = this._mapScrollTarget;
+        this.cancelMapStripScroll();
+        return;
+      }
+      const rawMove = diff * 0.28;
+      const move = Math.abs(rawMove) < 1 ? Math.sign(diff) : rawMove;
+      const nextPos = Math.abs(move) >= Math.abs(diff) ? this._mapScrollTarget : (pos + move);
+      const before = el.scrollLeft;
+      this._mapScrollPos = nextPos;
+      el.scrollLeft = nextPos;
+      this._mapScrollLastWritten = el.scrollLeft;
+      if (Math.abs(nextPos - this._mapScrollTarget) <= 0.5) {
+        el.scrollLeft = Math.round(this._mapScrollTarget);
+        this.cancelMapStripScroll();
+        return;
+      }
+      if (Math.abs(nextPos - before) >= 1 && el.scrollLeft === before) {
+        this.cancelMapStripScroll();
+        return;
+      }
       this._mapScrollRaf = requestAnimationFrame(step);
     };
     this._mapScrollRaf = requestAnimationFrame(step);
@@ -4854,7 +5002,9 @@ export class TasUI {
     } catch (error) {
       if (error?.name === 'AbortError') {
         reopenLibrary = !!this.hooks.shouldOpenLibraryAfterAbort?.();
-        this.status(zh ? '已取消切换工程，保留原工程内容。' : 'Project switch cancelled; previous project kept.');
+        this.status(error.movedToBackground
+          ? (zh ? `已转入后台加载「${project.title}」，可在工程管理中查看进度。` : `Moved “${project.title}” to background loading.`)
+          : (zh ? '已取消切换工程，保留原工程内容。' : 'Project switch cancelled; previous project kept.'));
       } else {
         console.error('Failed to open TAS project', error);
         this.status(error?.message ?? String(error), true);
@@ -4983,12 +5133,53 @@ export class TasUI {
         when || project.folder || '',
       ].filter(Boolean).join(' · ');
       button.append(titleLine, summary);
+      if (typeof document.createElement === 'function') {
+        const bgWrap = document.createElement('span');
+        bgWrap.className = 'tas-project-bg-progress';
+        bgWrap.hidden = true;
+        const bgTrack = document.createElement('span');
+        bgTrack.className = 'tas-project-bg-track';
+        const bgFill = document.createElement('i');
+        bgFill.className = 'tas-project-bg-fill';
+        bgTrack.append(bgFill);
+        const bgText = document.createElement('span');
+        bgText.className = 'tas-project-bg-text';
+        bgWrap.append(bgTrack, bgText);
+        button.append(bgWrap);
+      }
       button.addEventListener('click', () => this.openProjectFromLibrary(project));
       row.append(button);
 
       if (canManage && typeof document.createElement === 'function') {
         const actions = document.createElement('div');
         actions.className = 'tas-project-row-actions';
+        if (this.hooks.cancelBackgroundLoad) {
+          const cancelBg = document.createElement('button');
+          cancelBg.type = 'button';
+          cancelBg.className = 'tas-project-bg-cancel';
+          cancelBg.hidden = true;
+          cancelBg.setAttribute('aria-label', zh ? '取消后台加载' : 'Cancel background load');
+          cancelBg.title = zh ? '取消后台加载' : 'Cancel background load';
+          cancelBg.textContent = '×';
+          cancelBg.addEventListener('click', ev => {
+            ev.stopPropagation();
+            this.hooks.cancelBackgroundLoad?.(project.id);
+          });
+          actions.append(cancelBg);
+        }
+        if (this.hooks.readProject || this.session) {
+          const exportBtn = document.createElement('button');
+          exportBtn.type = 'button';
+          exportBtn.className = 'tas-project-export';
+          exportBtn.setAttribute('aria-label', zh ? '下载工程' : 'Download project');
+          exportBtn.title = zh ? '下载工程（可选地图）…' : 'Download project (select maps)…';
+          exportBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5"/><path d="M4.8 7l3.2 3.2L11.2 7"/><path d="M3 13h10"/></svg>';
+          exportBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            this.run(() => this.openProjectRecordDownload(project));
+          });
+          actions.append(exportBtn);
+        }
         if (this.hooks.updateProjectMeta) {
           const star = document.createElement('button');
           star.type = 'button';
@@ -5025,6 +5216,8 @@ export class TasUI {
           this.openProjectContextMenu(ev, project, row, { isDiskMode });
         });
       }
+      const bgJob = this.hooks.getBackgroundLoad?.(project.id) ?? null;
+      if (bgJob) this.applyProjectBgState(row, bgJob);
       return row;
     });
     list.replaceChildren(...rows);
@@ -5045,9 +5238,80 @@ export class TasUI {
     }
   }
 
+  applyProjectBgState(row, job) {
+    if (!row || typeof row.querySelector !== 'function') return;
+    const wrap = row.querySelector('.tas-project-bg-progress');
+    const fill = row.querySelector('.tas-project-bg-fill');
+    const text = row.querySelector('.tas-project-bg-text');
+    const cancelBtn = row.querySelector('.tas-project-bg-cancel');
+    if (!job) {
+      delete row.dataset.bgState;
+      if (wrap) wrap.hidden = true;
+      if (cancelBtn) cancelBtn.hidden = true;
+      return;
+    }
+    const zh = this.language === 'zh';
+    const pct = Math.max(0, Math.min(100, Math.round((job.ratio ?? 0) * 100)));
+    row.dataset.bgState = job.status;
+    if (wrap) wrap.hidden = false;
+    if (fill) {
+      const scale = job.status === 'done' ? 1 : Math.max(0.03, Math.min(1, job.ratio ?? 0));
+      fill.style.transform = `scaleX(${scale.toFixed(4)})`;
+    }
+    if (text) {
+      if (job.status === 'done') {
+        text.textContent = zh ? '已就绪' : 'Ready';
+      } else if (job.status === 'error') {
+        text.textContent = zh ? '后台加载失败' : 'Background load failed';
+      } else if (job.phase === 'models') {
+        text.textContent = zh ? `载入模型 ${pct}%` : `Models ${pct}%`;
+      } else if (job.phase === 'saving') {
+        text.textContent = zh ? '写入缓存…' : 'Saving…';
+      } else if (job.totalFrames > 0) {
+        text.textContent = zh ? `后台加载 ${pct}% (${job.compiledMaps}/${job.totalMaps}图)` : `Loading ${pct}% (${job.compiledMaps}/${job.totalMaps})`;
+      } else {
+        text.textContent = zh ? `后台加载 ${pct}%` : `Loading ${pct}%`;
+      }
+    }
+    if (cancelBtn) cancelBtn.hidden = job.status !== 'loading';
+  }
+
+  syncBackgroundLoadRow(job, removedId = null) {
+    const library = this.$?.('tas-library');
+    if (!library?.open) return;
+    const list = this.$?.('tas-project-list');
+    if (!list || typeof list.querySelector !== 'function') return;
+    const targetId = job?.id || removedId;
+    if (!targetId) return;
+    const rows = list.querySelectorAll?.('.tas-project-row') ?? [];
+    for (const row of rows) {
+      if (row.dataset?.projectId === targetId) {
+        this.applyProjectBgState(row, job);
+        break;
+      }
+    }
+  }
+
   openProjectContextMenu(event, project, row, { isDiskMode = false } = {}) {
     const zh = this.language === 'zh';
     const items = [];
+    const bgJob = this.hooks.getBackgroundLoad?.(project.id) ?? null;
+    if (bgJob?.status === 'loading' && this.hooks.cancelBackgroundLoad) {
+      items.push({
+        label: zh ? '取消后台加载' : 'Cancel background load',
+        action: () => this.hooks.cancelBackgroundLoad(project.id),
+      });
+      items.push({ divider: true });
+    } else if (this.hooks.startBackgroundLoad) {
+      items.push({
+        label: zh ? '后台加载' : 'Load in background',
+        action: () => {
+          this.hooks.startBackgroundLoad(project.id, { title: project.title });
+          this.status(zh ? `已开始后台加载「${project.title}」` : `Started background load for “${project.title}”`);
+        },
+      });
+      items.push({ divider: true });
+    }
     if (this.hooks.updateProjectMeta) {
       items.push({
         label: zh ? '重命名' : 'Rename',
@@ -6842,8 +7106,8 @@ export class TasUI {
           }
           if (savedBar) savedBar.hidden = false;
           this.videoExportStatus(this.language === 'zh'
-            ? `已保存至：${saved.path}`
-            : `Saved to: ${saved.path}`);
+            ? '视频已渲染并保存到本地目录'
+            : 'Video rendered and saved locally');
           return;
         }
       }
@@ -7126,6 +7390,11 @@ export class TasUI {
   }
 
   onKey(event) {
+    if (event.key === 'Escape' && !event.repeat && this.active && this.seeking && this.cancelActiveSeek()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (this._middleScroll && !event.repeat) this.finishMiddleTimelineScroll(event.key === 'Escape');
     if (!this.active || !this.session || this.dialogOpen || this.$('tas-library')?.open ||
         this.$('tas-new-dialog')?.open || this.$('tas-video-dialog')?.open || this.$('tas-export-dialog')?.open ||
@@ -7421,25 +7690,55 @@ export class TasUI {
       const enteringSeek = this.seeking && !this._seekInertActive;
       if (enteringSeek) {
         let panelSurfaces = [this.panelRoot];
-        if (this.roundSeekTarget != null) {
-          const drawer = this.$('tas-transport-drawer');
+        if (this.panelRoot?.children) {
+          const heading = this.panelRoot.querySelector?.('.tas-heading');
+          const mapControls = heading?.querySelector?.('.tas-map-controls');
+          const mapPicker = this.$('tas-map-picker');
+          const keepMapStripLive = !!(this._activeSeekController && heading && mapControls && mapPicker);
+          const drawer = this.roundSeekTarget != null ? this.$('tas-transport-drawer') : null;
           const transport = drawer?.querySelector?.('.tas-transport');
           const scrubber = transport?.querySelector?.('.tas-round-scrubber');
-          if (drawer && transport && scrubber && this.panelRoot.children) {
-            panelSurfaces = [
-              ...[...this.panelRoot.children].filter(el => el !== drawer),
-              ...[...transport.children].filter(el => el !== scrubber),
-              ...[...scrubber.children].filter(el => el.id !== 'tas-round-track'),
-            ];
+          const keepScrubberLive = !!(drawer && transport && scrubber);
+          if (keepMapStripLive || keepScrubberLive) {
+            panelSurfaces = [];
+            for (const child of this.panelRoot.children) {
+              if (keepMapStripLive && child === heading) {
+                for (const hChild of heading.children) {
+                  if (hChild === mapControls) {
+                    for (const mcChild of mapControls.children) {
+                      if (mcChild !== mapPicker) panelSurfaces.push(mcChild);
+                    }
+                  } else {
+                    panelSurfaces.push(hChild);
+                  }
+                }
+              } else if (keepScrubberLive && child === drawer) {
+                for (const tChild of transport.children) {
+                  if (tChild !== scrubber) panelSurfaces.push(tChild);
+                }
+                for (const sChild of scrubber.children) {
+                  if (sChild.id !== 'tas-round-track') panelSurfaces.push(sChild);
+                }
+              } else {
+                panelSurfaces.push(child);
+              }
+            }
           }
         }
         if (this.globalSeekTarget != null && controls) {
           this.seekControls = [...controls.children].filter(child => child.id !== 'tas-global-track');
         }
-        this.seekSurfaces = [this.configRoot, this.toolsRoot, this.utilityRoot, ...panelSurfaces,
-          ...(this.seekControls ?? (controls ? [controls] : []))].filter(Boolean);
+        // Keep top utility bar (version, Model Library, shortcuts, language, theme)
+        // and project-manager pill clickable during seeks so the user is never trapped!
+        const keepToolsLive = !!this._activeSeekController;
+        this.seekSurfaces = [
+          this.configRoot,
+          ...(keepToolsLive ? [] : [this.toolsRoot]),
+          ...panelSurfaces,
+          ...(this.seekControls ?? (controls ? [controls] : [])),
+        ].filter(Boolean);
       }
-      const surfaces = this.seekSurfaces ?? [this.configRoot, this.toolsRoot, this.utilityRoot, this.panelRoot,
+      const surfaces = this.seekSurfaces ?? [this.configRoot, this.panelRoot,
         ...(this.seekControls ?? (controls ? [controls] : []))].filter(Boolean);
       if (enteringSeek) {
         const focused = document.activeElement;
@@ -7473,6 +7772,10 @@ export class TasUI {
     this.$('tas-play').textContent = this.hooks.paused() || this.playScope === 'global' || this.recording ? w.play : w.pauseRound;
     for (const root of [this.panelRoot, this.configRoot, this.toolsRoot]) {
       root.querySelectorAll('button:not([data-frame]):not(.tas-assist-badge), input, select').forEach(element => {
+        if (element.id === 'tas-library-toggle' && (this._activeSeekController || this.hooks?.canSwitchProjectDuringLoad?.())) {
+          element.disabled = false;
+          return;
+        }
         element.disabled = this.busy || !session;
       });
     }
@@ -8982,10 +9285,10 @@ export class TasUI {
       view.frame !== frame || view.start > visible.start || view.end < visible.end;
     if (!needsRefill && (this._middleScroll || this._timelineScrollRaf || (view.scrollSpeedRows ?? 0) >= 2)) {
       // Proactive lead-edge refill keeps pre-rendered rows ahead of Chromium's async compositor thread,
-      // eliminating white flashes even during high-speed middle-mouse autoscroll or long jump glides.
+      // while capping overscan so DOM size stays lean during rapid scrolling.
       const dir = top > (view.scrollTop ?? top) ? 1 : top < (view.scrollTop ?? top) ? -1 : (view.scrollDir ?? 0);
       const speedRows = Math.max(Math.abs(top - (view.scrollTop ?? top)) / TIMELINE_ROW_HEIGHT, view.scrollSpeedRows ?? 0);
-      const leadMargin = Math.min(64, Math.max(8, Math.ceil(speedRows * 2.4 + 6)));
+      const leadMargin = Math.min(22, Math.max(6, Math.ceil(speedRows * 1.3 + 4)));
       const needTop = dir <= 0 ? Math.max(0, visible.start - leadMargin) : visible.start;
       const needBot = dir >= 0 ? Math.min(visible.total, visible.end + leadMargin) : visible.end;
       if (view.start > needTop || view.end < needBot) needsRefill = true;
@@ -9218,7 +9521,7 @@ export class TasUI {
     );
     if (!programmatic) this.hooks?.noteTimelineInteraction?.();
     if (programmatic) {
-      if (!this.hooks?.paused?.()) return;
+      if (!this.hooks?.paused?.() || this._timelineScrollRaf) return;
       this.visibleTimelineRows(timeline);
       return;
     }
@@ -9279,6 +9582,7 @@ export class TasUI {
     }
     this._scrollSeeking = true;
     let settled = false;
+    let lastPaintAt = 0;
     const loop = (async () => {
       try {
         while (this._scrollSeekTarget != null && this.session && !this.session.disposed && !this.recording) {
@@ -9302,8 +9606,11 @@ export class TasUI {
             this.resetFrameOverwriteEdit?.();
             this.mousePad = null;
             this.clearKeyboard({ keepFrameQueue: true });
+            const now = typeof performance !== 'undefined' ? performance.now() : 0;
+            // Coalesce intermediate DOM/canvas paints when another wheel target is already queued within one display frame.
+            if (this._scrollSeekTarget != null && now - lastPaintAt < 16) continue;
+            lastPaintAt = now;
             this.syncGeneratorPickers();
-            this.hooks.resetClock?.();
             this.refreshFrameView(true);
             this.hooks?.paintNow?.();
           } catch (error) {
@@ -9320,12 +9627,25 @@ export class TasUI {
         this._scrollSeekStart = null;
         this._scrollSeekController = null;
         this._scrollSeekLoop = null;
-        if (this.session && !this.session.disposed) this.refreshFrameView(false);
+        const nowTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        this._suppressPreviewUntil = nowTs + 190;
+        if (this.session && !this.session.disposed) {
+          this.syncGeneratorPickers();
+          this.refreshFrameView(false);
+          this.hooks?.paintNow?.();
+        }
         if (this._scrollIntentWakeTimer) clearTimeout(this._scrollIntentWakeTimer);
         this._scrollIntentWakeTimer = setTimeout(() => {
           this._scrollIntentWakeTimer = 0;
-          if (this.active && this.session && !this._scrollSeeking) this.hooks?.intentWake?.();
-        }, 140);
+          this._suppressPreviewUntil = 0;
+          if (this.active && this.session && !this.session.disposed && !this._scrollSeeking && !this._timelineScrollRaf) {
+            const cur = this.session.frame;
+            const compiled = typeof this.session.mapCompiledFrames === 'function'
+              ? this.session.mapCompiledFrames(this.session.activeMapIndex) : Infinity;
+            if (cur >= compiled) this.refreshFrameView(false);
+            this.hooks?.intentWake?.();
+          }
+        }, 180);
         const wrap = this._timelineWrap?.isConnected ? this._timelineWrap : this.panelRoot?.querySelector?.('.tas-table-wrap');
         if (wrap && this._thumbDragDirty && !this._timelinePointerDown && !this._timelineTouchActive && this.centerFollow === true && this.session) {
           this._thumbDragDirty = false;
@@ -9617,7 +9937,8 @@ export class TasUI {
     const rawMask = session ? this.padInput()[seat] : 0;
     const ended = !!session?.roundEnded;
     const controller = session ? this.currentControllers()[seat] : '';
-    const mask = session ? (this.resolvedMask(rawMask, seat, session.frame, !playback && !ended && !this.busy) ?? 0) : 0;
+    const previewBlocked = this._scrollSeeking || ((this._suppressPreviewUntil ?? 0) > (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+    const mask = session ? (this.resolvedMask(rawMask, seat, session.frame, !playback && !previewBlocked && !ended && !this.busy) ?? 0) : 0;
     const showPadAssist = !!(this.assist?.render && this.assist.surfaces?.pad);
     const intent = showPadAssist && this.visibleIntent(session?.frame, seat, mask);
     const pending = !!session && session.frame === session.length && session.activeMapIndex === session.maps.length - 1 &&
@@ -9940,36 +10261,54 @@ export class TasUI {
     const wrap = this.$('tas-map-gen-wrap');
     if (!wrap) return;
     const zh = this.language === 'zh';
-    const gm = this.hooks.getMapGenMode?.() ?? 'seed';
-    const saved = Array.isArray(this.hooks.getCustomMaps?.()) ? this.hooks.getCustomMaps() : [];
-    const options = [
-      { value: 'seed', label: zh ? '随机种子' : 'Random seed' },
-      { value: 'list-seq', label: zh ? '列表 · 顺序' : 'List · Seq' },
-      { value: 'list-rand', label: zh ? '列表 · 随机' : 'List · Rand' },
-      ...saved.slice(0, 12).map(m => ({
-        value: `map:${m.id}`,
-        label: (zh ? '应用：' : 'Apply: ') + (m.name || (zh ? '未命名地图' : 'Untitled')),
-      })),
-      { value: '__manage__', label: zh ? '配置地图列表…' : 'Manage map list…' },
-    ];
-    const sig = `${zh ? 'zh' : 'en'}|${options.map(o => `${o.value}=${o.label}`).join('|')}`;
+    const order = this.hooks.getMapGenOrder?.() === 'rand' ? 'rand' : 'seq';
+    let source = this.hooks.getMapGenSource?.();
+    if (!source) {
+      const legacy = this.hooks.getMapGenMode?.() ?? 'seed';
+      source = legacy === 'seed' ? 'seed' : 'group:__all__';
+    }
+    const provided = this.hooks.getMapGenOptions?.(zh);
+    const options = Array.isArray(provided) && provided.length
+      ? provided
+      : [
+          { value: 'seed', label: zh ? '随机种子' : 'Random seed' },
+          { value: 'group:__all__', label: zh ? '全部自制地图' : 'All custom maps' },
+          { value: '__manage__', label: zh ? '管理地图与分组…' : 'Manage maps & groups…' },
+        ];
+    const valid = options.some(o => !o.separator && !o.disabled && o.value === source);
+    if (!valid) source = 'seed';
+    const sig = `${zh ? 'zh' : 'en'}|${options.map(o => (o.separator ? '---' : `${o.value}=${o.label}:${o.disabled ? 1 : 0}`)).join('|')}`;
     if (wrap.dataset?.sig !== sig) {
       const currentPicker = wrap.querySelector?.('[data-theme-picker]');
       if (currentPicker?.classList?.contains('open')) closePickers();
       wrap.innerHTML = pickerMarkup({
         id: 'tas-map-gen-mode',
-        label: zh ? '地图生成逻辑' : 'Map generation mode',
+        label: zh ? '地图池' : 'Map pool',
         compact: true,
-        value: gm,
+        value: source,
         options,
       });
       if (wrap.dataset) wrap.dataset.sig = sig;
       if (typeof document !== 'undefined') mountPickers(wrap);
-      return;
+    } else {
+      const sel = this.$('tas-map-gen-mode');
+      if (sel && sel.value !== source) sel.value = source;
+      if (typeof document !== 'undefined') syncPickers(wrap);
     }
-    const sel = this.$('tas-map-gen-mode');
-    if (sel && sel.value !== gm) sel.value = gm;
-    if (typeof document !== 'undefined') syncPickers(wrap);
+    const orderBtn = this.$('tas-map-gen-order');
+    if (orderBtn) {
+      const showOrder = source.startsWith('group:');
+      orderBtn.hidden = !showOrder;
+      if (showOrder) {
+        const isRand = order === 'rand';
+        orderBtn.textContent = isRand ? (zh ? '随机' : 'Rand') : (zh ? '顺序' : 'Seq');
+        orderBtn.setAttribute('aria-pressed', String(isRand));
+        orderBtn.dataset.tipHead = isRand ? (zh ? '当前：按权重随机' : 'Order: Weighted random') : (zh ? '当前：顺序轮换' : 'Order: Sequential');
+        orderBtn.dataset.tipBody = isRand
+          ? (zh ? '掷骰时从当前分组按权重随机抽取地图；点击切换为顺序轮换' : 'Rolls weighted random maps from the active group; click for sequential')
+          : (zh ? '掷骰时按当前分组顺序依次切换地图；点击切换为按权重随机' : 'Rolls sequentially through the active group; click for weighted random');
+      }
+    }
   }
 
   syncSeedApplyVisibility() {
@@ -9996,21 +10335,46 @@ export class TasUI {
     const signature = `${this.language}/${seeds.join(',')}${canDelete ? '/del' : ''}${readOnly ? '/ro' : ''}`;
     const firstLayout = this._restoreMapStrip || host.dataset.maps == null || this._startupViewportRestore;
     const masterSeed = this.session.config?.seed;
+    const prevActive = host.dataset.active;
+    const prevScrollLeft = host.scrollLeft;
+    let rebuiltTabs = false;
     if (host.dataset.maps !== signature) {
-      host.innerHTML = maps.map((_, index) => {
+      host.innerHTML = maps.map((m, index) => {
         const delBtn = canDelete
           ? `<button type="button" class="tas-map-del" data-delete-map="${index}" aria-label="${zh ? `删除地图 ${index + 1}` : `Delete Map ${index + 1}`}" data-tip-head="${zh ? `删除地图 ${index + 1}` : `Delete Map ${index + 1}`}" data-tip-body="${zh ? '移除该地图（空白地图直接删除，支持 Ctrl+Z 撤销）；右键地图可批量删除后续地图' : 'Remove this map (empty maps delete right away; undoable with Ctrl+Z); right-click for more'}">×</button>`
           : '';
-        const chainedTip = seeds[index] == null && index > 0
-          ? ` data-tip-head="${zh ? `地图 ${index + 1} · 沿用主种子序列` : `Map ${index + 1} · Chained RNG`}" data-tip-body="${zh ? `本局未设独立子种子，由地图 1 主种子${masterSeed != null ? ` (${masterSeed})` : ''} 连续演算生成` : `No standalone sub-seed; derived sequentially from Map 1 master seed${masterSeed != null ? ` (${masterSeed})` : ''}`}"`
-          : '';
-        return `<span class="tas-map-tab" data-map-tab="${index}"><button type="button" class="tas-map-btn" data-map-index="${index}"${chainedTip}>${this.words.map} ${index + 1}${seeds[index] == null ? '' : ` <small>${seeds[index]}</small>`}</button>${delBtn}</span>`;
+        const count = m?.inputs?.length ?? 0;
+        const seedLine = seeds[index] == null
+          ? (index > 0
+            ? (zh ? `沿用主种子序列${masterSeed != null ? ` (${masterSeed})` : ''}` : `Chained from master seed${masterSeed != null ? ` (${masterSeed})` : ''}`)
+            : '')
+          : (zh ? `种子 ${seeds[index]}` : `Seed ${seeds[index]}`);
+        const tipHead = `${this.words.map} ${index + 1} · ${count} ${this.words.frames}`;
+        const tipBody = seedLine;
+        const tipAttrs = ` data-tip-head="${tipHead}" data-tip-body="${tipBody}"`;
+        return `<span class="tas-map-tab" data-map-tab="${index}"><button type="button" class="tas-map-btn" data-map-index="${index}"${tipAttrs}>${this.words.map} ${index + 1}${seeds[index] == null ? '' : ` <small>${seeds[index]}</small>`}</button>${delBtn}</span>`;
       }).join('');
       host.dataset.maps = signature;
-      delete host.dataset.active;
+      rebuiltTabs = true;
+      if (!firstLayout && Number.isFinite(prevScrollLeft) && prevScrollLeft > 0) {
+        host.scrollLeft = prevScrollLeft;
+      }
     }
     const current = this.session.activeMapIndex ?? 0;
-    if (firstLayout || host.dataset.active !== String(current)) {
+    const hydratingIdx = this.hooks.hydratingMapIndex?.() ?? null;
+    if (typeof host.querySelectorAll === 'function') {
+      const canCheckCompiled = typeof this.session.isMapCompiled === 'function';
+      for (const tabWrap of host.querySelectorAll('.tas-map-tab')) {
+        const idx = Number(tabWrap.dataset?.mapTab);
+        if (!Number.isInteger(idx)) continue;
+        const loaded = !canCheckCompiled || this.session.isMapCompiled(idx);
+        const isHydrating = hydratingIdx === idx && !loaded;
+        tabWrap.classList?.toggle('is-unloaded', !loaded && idx !== current);
+        tabWrap.classList?.toggle('is-hydrating', isHydrating);
+      }
+    }
+    const activeChanged = prevActive !== String(current);
+    if (firstLayout || rebuiltTabs || activeChanged) {
       const previous = host.querySelector('[aria-current]');
       previous?.removeAttribute('aria-current');
       previous?.closest?.('.tas-map-tab')?.classList?.remove('is-active');
@@ -10019,25 +10383,38 @@ export class TasUI {
         tab.setAttribute('aria-current', 'true');
         const tabWrap = tab.closest?.('.tas-map-tab') ?? tab;
         tabWrap.classList?.add('is-active');
-        const start = tabWrap.offsetLeft;
-        const pad = 12;
-        let scrollTarget = null;
-        if (start < host.scrollLeft + pad) scrollTarget = Math.max(0, start - pad);
-        else if (start + tabWrap.offsetWidth > host.scrollLeft + host.clientWidth - pad) {
-          scrollTarget = Math.max(0, start + tabWrap.offsetWidth - host.clientWidth + pad);
-        }
-        const savedLeft = firstLayout ? this.viewLayout()?.maps : null;
-        const allowSmooth = (!firstLayout || this._startupAnimateEnter) &&
-          !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches &&
-          typeof host.scrollTo === 'function';
-        if (Number.isFinite(savedLeft) && savedLeft >= 0) {
-          if (this._mapScrollRaf) { cancelAnimationFrame(this._mapScrollRaf); this._mapScrollRaf = 0; }
-          if (allowSmooth && Math.abs(host.scrollLeft - savedLeft) >= 1) host.scrollTo({ left: savedLeft, behavior: 'smooth' });
-          else host.scrollLeft = savedLeft;
-        } else if (scrollTarget !== null) {
-          if (this._mapScrollRaf) { cancelAnimationFrame(this._mapScrollRaf); this._mapScrollRaf = 0; }
-          if (allowSmooth) host.scrollTo({ left: scrollTarget, behavior: 'smooth' });
-          else host.scrollLeft = scrollTarget;
+        const nowTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const userRecentlyScrolled = !!this._mapStripUserScrolling || (nowTs - (this._mapStripManualAt ?? 0)) < 600;
+        const shouldAutoScroll = (firstLayout && !userRecentlyScrolled) || (activeChanged && prevActive != null);
+        if (shouldAutoScroll && !this._mapStripUserScrolling) {
+          const start = tabWrap.offsetLeft;
+          const pad = 12;
+          let scrollTarget = null;
+          if (start < host.scrollLeft + pad) scrollTarget = Math.max(0, start - pad);
+          else if (start + tabWrap.offsetWidth > host.scrollLeft + host.clientWidth - pad) {
+            scrollTarget = Math.max(0, start + tabWrap.offsetWidth - host.clientWidth + pad);
+          }
+          const savedLeft = firstLayout ? this.viewLayout()?.maps : null;
+          const allowSmooth = (!firstLayout || this._startupAnimateEnter) &&
+            !this._reducedMotion &&
+            typeof host.scrollTo === 'function';
+          if (Number.isFinite(savedLeft) && savedLeft >= 0) {
+            this.cancelMapStripScroll();
+            if (allowSmooth && Math.abs(host.scrollLeft - savedLeft) >= 1) {
+              this._mapAutoScrollingUntil = nowTs + 420;
+              host.scrollTo({ left: savedLeft, behavior: 'smooth' });
+            } else {
+              host.scrollLeft = savedLeft;
+            }
+          } else if (scrollTarget !== null) {
+            this.cancelMapStripScroll();
+            if (allowSmooth) {
+              this._mapAutoScrollingUntil = nowTs + 420;
+              host.scrollTo({ left: scrollTarget, behavior: 'smooth' });
+            } else {
+              host.scrollLeft = scrollTarget;
+            }
+          }
         }
       }
       host.dataset.active = String(current);
@@ -10531,6 +10908,7 @@ export class TasUI {
         map, count: project.maps.length, localLength, prefixLength: timeline.length - localLength,
         frameOffset: timeline.frame - project.frame, provisional: timeline.provisional,
         boundaries, stamp: boundaries.join(','),
+        segments: timeline.segments,
       };
     }
     const length = layout.prefixLength + localLength, frame = layout.frameOffset + project.frame;
@@ -10553,14 +10931,55 @@ export class TasUI {
       ticks.style.setProperty('--tas-frame-width', length ? `${100 / length}%` : '0%');
       ticks.dataset.duration = String(length);
     }
-    this.refreshGlobalCache();
+    this.refreshGlobalCache({ segments: layout.segments });
   }
 
-  refreshGlobalCache() {
+  refreshGlobalCache({ segments = null } = {}) {
     const range = this.$('tas-global-range');
     const track = this.$('tas-global-track');
+    const loadedHost = this.$?.('tas-global-loaded');
     const length = Number(range.max);
-    const cached = Math.min(length, this.session?.cachedFrame ?? 0);
+    const session = this.session;
+    const segList = segments ?? (typeof session?.globalTimeline === 'function' ? session.globalTimeline().segments : null);
+    if (loadedHost && length > 0 && Array.isArray(segList) && segList.some(s => s.compiledFrames !== undefined)) {
+      const spans = [];
+      let totalCompiled = 0;
+      let loadedMaps = 0;
+      for (const seg of segList) {
+        if (seg.loaded) loadedMaps++;
+        const c = Math.max(0, Math.min(seg.length, seg.compiledFrames ?? 0));
+        totalCompiled += c;
+        if (c <= 0) continue;
+        const left = seg.start;
+        const right = seg.start + c;
+        const prev = spans[spans.length - 1];
+        if (prev && left <= prev.right + 1) {
+          prev.right = Math.max(prev.right, right);
+        } else {
+          spans.push({ left, right });
+        }
+      }
+      const percent = Math.floor(100 * Math.min(length, totalCompiled) / length);
+      const sig = `${length}/${loadedMaps}/${segList.length}/${spans.map(s => `${s.left}:${s.right}`).join(',')}`;
+      if (track.dataset.cached === sig) return;
+      track.dataset.cached = sig;
+      track.dataset.segmented = '1';
+      track.style.setProperty('--tas-cache-progress', `${percent}%`);
+      loadedHost.innerHTML = spans.map(({ left, right }) => {
+        const lPct = (100 * left / length).toFixed(3);
+        const wPct = Math.max(0.4, 100 * (right - left) / length).toFixed(3);
+        return `<i style="left:${lPct}%;width:${wPct}%"></i>`;
+      }).join('');
+      track.removeAttribute?.('title');
+      track.dataset.tipHead = this.language === 'zh'
+        ? (loadedMaps === segList.length ? `已全部加载 (${percent}%)` : `已加载 ${loadedMaps} / ${segList.length} 张地图 (${percent}%)`)
+        : (loadedMaps === segList.length ? `Fully loaded (${percent}%)` : `Loaded ${loadedMaps} / ${segList.length} maps (${percent}%)`);
+      track.dataset.tipBody = '';
+      return;
+    }
+    if (track?.dataset) delete track.dataset.segmented;
+    if (loadedHost) loadedHost.innerHTML = '';
+    const cached = Math.min(length, session?.cachedFrame ?? 0);
     const percent = length ? Math.floor(100 * cached / length) : 0;
     if (track.dataset.cached === String(percent)) return;
     track.dataset.cached = String(percent);
@@ -10964,7 +11383,7 @@ export class TasUI {
     return row;
   }
 
-  updateTimelineRow(row, frame, pending, markers, playable, { animate = false } = {}) {
+  updateTimelineRow(row, frame, pending, markers, playable, { animate = false, allowPreview = true } = {}) {
     const current = frame === this.session.frame;
     const liveLimit = Math.max(this.session.length ?? 0, playable);
     const isGhostRow = frame > liveLimit;
@@ -10995,7 +11414,7 @@ export class TasUI {
     const ghostAnim = this._ghostFadeAnim &&
       (((typeof performance !== 'undefined' ? performance.now() : Date.now()) - this._ghostFadeAnim.at) < 420)
       ? this._ghostFadeAnim : null;
-    const reducedMotion = !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotion = !!this._reducedMotion;
     // Animate only background wash & subtle inset edge on cut/restored cells
     // (never `transform` on `<td>`, which smears collapsed borders in Chromium).
     if (ghostAnim && animate && !reducedMotion && frame >= ghostAnim.from && (frame - ghostAnim.from) < 12) {
@@ -11245,7 +11664,7 @@ export class TasUI {
       return;
     }
     const input = this.frameInput(frame);
-    const preview = current && this.hooks.paused() && !this.busy && !this.stepHoldMoving;
+    const preview = allowPreview && !this._scrollSeeking && current && this.hooks.paused() && !this.busy && !this.stepHoldMoving;
     row.seats.forEach((seat, index) => {
       const controller = controllers[index];
       const raw = input[index];
@@ -11343,10 +11762,22 @@ export class TasUI {
       seat.description = description;
       seat.assistKey = assistKey;
     });
-    // Rows the engine has not simulated yet: neither seat has a known action.
-    // Marking them keeps "not computed" visually distinct from "computed, no
-    // key pressed" (which renders as a dot).
-    const unknown = !locked && row.seats.every((seat, i) => seat.mask === null && controllers[i] !== 'manual');
+    // Rows the engine has not simulated yet: only mark AI seats on frames strictly
+    // beyond the map's compiled frontier (never dead tanks on already-simulated
+    // frames and never manual player seats).
+    const activeSession = this.session;
+    const compiledFrames = typeof activeSession?.mapCompiledFrames === 'function'
+      ? activeSession.mapCompiledFrames(activeSession.activeMapIndex)
+      : (activeSession?.maps?.[activeSession.activeMapIndex]?.actions?.length ?? 0);
+    const frameCompiled = frame < compiledFrames;
+    let anySeatUnknown = false;
+    row.seats.forEach((seat, i) => {
+      const seatUnknown = !locked && !frameCompiled && seat.mask === null && controllers[i] !== 'manual';
+      if (seatUnknown) anySeatUnknown = true;
+      seat.cell?.classList?.toggle('tas-seat-unsimulated', seatUnknown);
+      for (const button of seat.buttons) button.classList?.toggle('tas-btn-unsimulated', seatUnknown);
+    });
+    const unknown = !locked && !frameCompiled && frame < playable && (anySeatUnknown || controllers.some(c => c !== 'manual'));
     row.node.classList.toggle('tas-unsimulated', unknown);
     const hasBlunder = !locked && row.seats.some(seat => seat.scoreGrade === 'blunder');
     const hasMistake = !locked && !hasBlunder && row.seats.some(seat => seat.scoreGrade === 'mistake');
@@ -11379,9 +11810,9 @@ export class TasUI {
       this.setTimelineFastScroll(true, { autoClearMs: 140 });
     }
     const leadOverscan = fastScroll
-      ? Math.min(48, Math.max(18, Math.ceil(scrollSpeedRows * 2.5 + 18)))
-      : Math.min(24, 10 + Math.ceil(absDeltaRows));
-    const trailOverscan = fastScroll ? 14 : 12;
+      ? Math.min(20, Math.max(10, Math.ceil(scrollSpeedRows * 1.4 + 8)))
+      : Math.min(12, 6 + Math.ceil(absDeltaRows));
+    const trailOverscan = fastScroll ? 8 : 6;
     const total = screen.total;
     const start = Math.max(0, screen.start - (scrollDir < 0 ? leadOverscan : scrollDir > 0 ? trailOverscan : trailOverscan));
     const end = Math.min(total, screen.end + (scrollDir > 0 ? leadOverscan : scrollDir < 0 ? trailOverscan : trailOverscan));
@@ -11425,7 +11856,10 @@ export class TasUI {
     view.scrollSpeedRows = scrollSpeedRows;
     view.scrollDir = scrollDir;
     view.scrollPaceTs = now;
-    const actionEnd = Math.min(end, map.actions?.length ?? 0);
+    const compiledLen = typeof session.mapCompiledFrames === 'function'
+      ? session.mapCompiledFrames(session.activeMapIndex)
+      : (map.actions?.length ?? 0);
+    const actionEnd = Math.min(end, compiledLen);
     const canAppend = !map.completed && session.markers?.settlement == null && session.activeMapIndex === session.maps.length - 1;
     const labels = new Map();
     const marks = this.roundMarkers();
@@ -11435,9 +11869,16 @@ export class TasUI {
     }
     const markKey = marks.map(mark => `${mark.kind}:${mark.frame}`).join(',');
     const ghostKey = `${session.length}/${session.ghostEnd ?? 0}/${this.inputSeat()}`;
-    const unchangedMap = playback && view.map === map && view.markKey === markKey && view.canAppend === canAppend && view.ghostKey === ghostKey;
+    const previewBlocked = this._scrollSeeking || ((this._suppressPreviewUntil ?? 0) > now);
+    const allowPreview = !playback && !fastScroll && !previewBlocked;
+    const assistSig = `${this.assist?.render ? 1 : 0}/${this.assist?.surfaces?.timeline ? 1 : 0}/${this.assist?.surfaces?.score !== false ? 1 : 0}/${this.assist?.scope ?? ''}/${this.assist?.mode ?? ''}/${session.intentVersion ?? 0}`;
+    const rowStateKey = `${markKey}|${canAppend ? 1 : 0}|${playable}|${ghostKey}|${session._mapCacheRevision ?? 0}|${this.busy ? 1 : 0}|${this.recording ? 1 : 0}|${this.isReadOnlyRecording() ? 1 : 0}|${this.collapsedSeats[0] ? 1 : 0}${this.collapsedSeats[1] ? 1 : 0}|${assistSig}`;
     const oldFrame = view.frame;
     const cursor = session.frame;
+    const unchangedMap = view.map === map && (
+      (playback && view.markKey === markKey && view.canAppend === canAppend && view.ghostKey === ghostKey) ||
+      (!playback && !this._ghostFadeAnim && oldFrame !== cursor && view.rowStateKey === rowStateKey && view.allowPreview === allowPreview)
+    );
     const visualCursor = this.centerFollow === true && Number.isFinite(this._visualFrame)
       ? Math.max(0, Math.min(total - 1, Math.round(this._visualFrame)))
       : cursor;
@@ -11484,6 +11925,7 @@ export class TasUI {
           (frame >= view.actionEnd && frame < actionEnd))
         this.updateTimelineRow(row, frame, canAppend && frame === session.length, labels.get(frame), playable, {
           animate: allowRowAnim && (!newRow || !!this._ghostFadeAnim),
+          allowPreview,
         });
       if (newRow || frame === oldVisual || frame === visualCursor || frame === oldFrame || frame === cursor) {
         row.node.classList.toggle('tas-playhead-row', this.centerFollow === true && frame === visualCursor);
@@ -11495,6 +11937,8 @@ export class TasUI {
     view.markKey = markKey;
     view.ghostKey = ghostKey;
     view.canAppend = canAppend;
+    view.rowStateKey = rowStateKey;
+    view.allowPreview = allowPreview;
     view.frame = cursor;
     view.visualFrame = visualCursor;
     view.actionEnd = actionEnd;
@@ -11502,7 +11946,10 @@ export class TasUI {
 
   refreshGeneratedRows() {
     const view = this.timelineView;
-    const length = this.session?.maps[this.session.activeMapIndex]?.actions?.length ?? 0;
+    const session = this.session;
+    const length = typeof session?.mapCompiledFrames === 'function'
+      ? session.mapCompiledFrames(session.activeMapIndex)
+      : (session?.maps[session.activeMapIndex]?.actions?.length ?? 0);
     if (view && length > view.start && Math.min(view.end, length) !== view.actionEnd) this.refreshRows();
   }
 }

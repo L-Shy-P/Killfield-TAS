@@ -2,11 +2,11 @@
  * The underlying TasSession remains the actual global-frame simulator.
  * No later map's input is ever used to finish an earlier map.
  */
-import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261227a';
+import { TasSession, TAS_FORMAT, TAS_FPS, TAS_MAX_FRAMES, TAS_INPUT_MASK, TAS_OVERRIDE_BIT, TAS_RANKED_EDIT_BIT, TAS_GENERATOR_INPUT_MASK, isTasSeed, inputValue, throwIfSeekCancelled, yieldToHost, DEFAULT_SEAT_ROLES } from './tas.js?v=tas-release-20261229f';
 import { mergeReplayDetails } from './tas-ranked-replay.js?v=tas-release-20261227a';
-import { TAS_CONTROLLER_IDS, isPolicyController, isStatefulController, isObserverController, normalizeControllerId } from './controllers.js?v=tas-release-20261228c';
-import { canonicalMapHash } from './map-library.js?v=tas-release-20261225a';
-import { attachCompatEnvelope, sanitizeEmbeddedCustomMap, analyzeAndSalvageProject, COMPAT_CAUSES } from './tas-compat.js?v=tas-release-20261227a';
+import { TAS_CONTROLLER_IDS, controllerSpec, isPolicyController, isStatefulController, isObserverController, isLocalBridgeController, isInfinityController, normalizeControllerId } from './controllers.js?v=tas-release-20261229f';
+import { canonicalMapHash } from './map-library.js?v=tas-release-20261230b';
+import { attachCompatEnvelope, sanitizeEmbeddedCustomMap, analyzeAndSalvageProject, COMPAT_CAUSES } from './tas-compat.js?v=tas-release-20261229f';
 
 const _customMapHashCache = new WeakMap();
 function customMapHash(cm) {
@@ -21,8 +21,10 @@ function customMapHash(cm) {
 
 const ADVISORY_CHECKPOINT_INTERVAL = 10;
 const ADVISORY_MAX_CHECKPOINTS = 32;
-const isScorablePolicy = (source) =>
-  isObserverController(source) || (isPolicyController(source) && !isStatefulController(source));
+const isScorablePolicy = (source) => {
+  if (isLocalBridgeController(source)) return !!controllerSpec(source)?.hasLogits;
+  return isObserverController(source) || (isPolicyController(source) && !isStatefulController(source));
+};
 const isStatefulAdvisorySource = (source, actor) =>
   (source !== actor || isObserverController(source)) && (isStatefulController(source) || source === 'fable');
 const normalizeIntentResult = (source, result) => {
@@ -110,7 +112,87 @@ function usedIdentityForProject(identity, config, maps) {
 }
 export const ACTION_CACHE_VERSION = 3;
 
-function mapActionCacheKeys(identity, config, maps, customMapSaltAt = null) {
+export function countNonEmptyActionCacheMaps(actionCache) {
+  if (!actionCache || !Array.isArray(actionCache.maps)) return 0;
+  let count = 0;
+  for (const entry of actionCache.maps) {
+    if (entry && entry.frames > 0) count++;
+  }
+  return count;
+}
+
+export function isUsableActionCache(actionCache) {
+  return Boolean(
+    actionCache &&
+    actionCache.version === ACTION_CACHE_VERSION &&
+    countNonEmptyActionCacheMaps(actionCache) > 0,
+  );
+}
+
+function sanitizeCachedMarkers(markers) {
+  if (!markers || typeof markers !== 'object') return null;
+  const deaths = Array.isArray(markers.deaths)
+    ? [0, 1].map((s) => (Number.isInteger(markers.deaths[s]) && markers.deaths[s] >= 0 ? markers.deaths[s] : null))
+    : [null, null];
+  const settlement = Number.isInteger(markers.settlement) && markers.settlement >= 0 ? markers.settlement : null;
+  const end = Number.isInteger(markers.end) && markers.end >= 0 ? markers.end : null;
+  if (deaths[0] === null && deaths[1] === null && settlement === null && end === null) return null;
+  return { deaths, settlement, end };
+}
+
+function sanitizeCachedMapMeta(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const out = {};
+  if (meta.winner === 0 || meta.winner === 1 || meta.winner === 2) out.winner = meta.winner;
+  if (meta.completed === true) out.completed = true;
+  if (Number.isInteger(meta.endFrame) && meta.endFrame >= 1 && meta.endFrame <= TAS_MAX_FRAMES) out.endFrame = meta.endFrame;
+  const cleanMarkers = sanitizeCachedMarkers(meta.markers);
+  if (cleanMarkers) out.markers = cleanMarkers;
+  return Object.keys(out).length ? out : null;
+}
+
+export function shouldBackfillActionCache({ diskActionCache = null, builtCache = null, hitCount = 0 } = {}) {
+  const builtNonEmpty = countNonEmptyActionCacheMaps(builtCache);
+  const builtHasSummary = Boolean(builtCache?.summary?.maps?.some(m => m && m.winner !== undefined));
+  const diskHasSummary = Boolean(diskActionCache?.summary?.maps?.some(m => m && m.winner !== undefined));
+  if (builtNonEmpty <= 0) return builtHasSummary && !diskHasSummary;
+  if (!isUsableActionCache(diskActionCache)) return true;
+  if (builtHasSummary && !diskHasSummary) return true;
+  return hitCount < builtNonEmpty;
+}
+
+/** True when each map in a project has its own deterministic seed and no
+ *  controller depends on cumulative cross-round counters, so any map can be
+ *  simulated bit-for-bit identically without simulating earlier maps first. */
+export function canCompileMapsIndependently(config, maps = []) {
+  if (!config || !Array.isArray(config.mapSeeds) || config.ranked) return false;
+  for (const ctrl of config.controllers ?? []) {
+    if (isInfinityController(normalizeControllerId(ctrl))) return false;
+  }
+  for (const item of maps ?? []) {
+    for (const track of item?.generators ?? []) {
+      for (const entry of track ?? []) {
+        if (Array.isArray(entry) && entry[1] && isInfinityController(normalizeControllerId(entry[1]))) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function mergeActionsToUint16(actions, cachedActions) {
+  const len = Math.max(actions?.length ?? 0, cachedActions?.length ?? 0);
+  if (!len) return null;
+  const out = new Uint16Array(len);
+  const directLen = actions?.length ?? 0;
+  for (let i = 0; i < len; i++) {
+    out[i] = i < directLen ? (actions[i] ?? 0xffff) : (cachedActions[i] ?? 0xffff);
+  }
+  return out;
+}
+
+export function mapActionCacheKeys(identity, config, maps, customMapSaltAt = null) {
   const lanes = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
   hashUpdate(lanes, JSON.stringify([
     canonicalObject(usedIdentityForProject(identity, config, maps)),
@@ -126,6 +208,24 @@ function mapActionCacheKeys(identity, config, maps, customMapSaltAt = null) {
       : [index, mapSeed(config, index), item.inputs, item.generators ?? null];
     return hashUpdate(lanes, JSON.stringify(payload));
   });
+}
+
+export function encodeActionCacheEntry(key, actions, syncMasks = null, meta = null) {
+  const encoded = encodeActionCache(actions, null);
+  if (!encoded) return null;
+  const sync = syncMasks
+    ? [...syncMasks.entries()]
+      .filter(([frame, mask]) => frame >= 0 && frame < encoded.frames && (mask & 3))
+      .sort((a, b) => a[0] - b[0])
+    : [];
+  const cleanMeta = sanitizeCachedMapMeta(meta);
+  return {
+    key,
+    frames: encoded.frames,
+    data: encoded.data,
+    ...(sync.length ? { sync } : {}),
+    ...(cleanMeta ?? {}),
+  };
 }
 function encodeActionCache(actions, cachedActions) {
   const len = Math.max(actions?.length ?? 0, cachedActions?.length ?? 0);
@@ -156,7 +256,7 @@ function decodeActionCache(data, frames) {
   }
   return out;
 }
-function applySyncMask(packed, syncMask) {
+export function applySyncMask(packed, syncMask) {
   if (packed === undefined || !syncMask) return packed;
   let value = packed;
   for (let seat = 0; seat < 2; seat++) {
@@ -183,12 +283,14 @@ export function projectVersion({ config, maps, slots = [] }) {
   return config.mapSeeds ? SEEDED_MAP_VERSION : LEGACY_MAP_VERSION;
 }
 const same = (a, b) => a?.[0] === b[0] && a?.[1] === b[1];
-const sizedMap = (value, actions = [], cachedActions = null, syncMasks = new Map()) => Object.defineProperties(value, {
+const sizedMap = (value, actions = [], cachedActions = null, syncMasks = new Map(), winner = undefined, cachedWinner = undefined) => Object.defineProperties(value, {
   length: { get() { return this.inputs.length; }, enumerable: true, configurable: true },
   markers: { value: { deaths: [null, null], settlement: null, end: null } },
   actions: { value: actions },
   _cachedActions: { value: cachedActions, writable: true },
   _syncMasks: { value: syncMasks },
+  winner: { value: winner, writable: true },
+  _cachedWinner: { value: cachedWinner, writable: true },
 });
 const map = index => sizedMap({ id: `map-${index + 1}`, inputs: [], frame: 0, completed: false, endFrame: null, paddingFrames: 0 });
 // NewRound belongs to frame zero of the following map.
@@ -203,24 +305,18 @@ export class TasProject {
   constructor(adapter, config, identity, options = {}) {
     this.adapter = adapter;
     this.options = { ...options, allowOverrides: true, allowStrengths: true, frameControllers: frame => {
-      const current = this.activeMapIndex;
-      const index = this._starts[current] <= frame && frame < (this._starts[current + 1] ?? Infinity)
-        ? current : this._starts.findLastIndex(start => start <= frame);
+      const index = this._mapIndexAtAbs(frame);
       return this.controllersAt(frame - this._starts[index], index);
     }, recordedActionsAt: frame => {
-      const current = this.activeMapIndex;
-      const index = this._starts[current] <= frame && frame < (this._starts[current + 1] ?? Infinity)
-        ? current : this._starts.findLastIndex(start => start <= frame);
+      const index = this._mapIndexAtAbs(frame);
       const item = this.maps[index];
       if (!item) return undefined;
       const local = frame - this._starts[index];
       const raw = item.actions[local] ?? (item._cachedActions && local < item._cachedActions.length ? item._cachedActions[local] : undefined);
       return applySyncMask(raw, item._syncMasks?.get(local) ?? 0);
     }, beforeRunFrame: (absFrame, controllers) => {
-      const current = this.activeMapIndex;
-      const index = this._starts[current] <= absFrame && absFrame < (this._starts[current + 1] ?? Infinity)
-        ? current : this._starts.findLastIndex(start => start <= absFrame);
-      if (index >= 0) {
+      const index = this._mapIndexAtAbs(absFrame);
+      if (index >= 0 && this._starts[index] !== undefined) {
         this._ensureStatefulPrimed(index, absFrame - this._starts[index], controllers);
         const nextItem = this.maps[index + 1];
         this.adapter.prepareNextCustomMap?.(nextItem?.customMap ?? null, mapSeed(this.config, index + 1));
@@ -232,6 +328,7 @@ export class TasProject {
     this.identity = copy(identity);
     this._core = new TasSession(adapter, config, identity, this.options);
     this.maps = [map(0)];
+    this._anchorMap = 0;
     this.activeMapIndex = 0;
     this._starts = [0];
     this._slots = new Map();
@@ -279,9 +376,135 @@ export class TasProject {
   isRedSeat(seat) { return this.roles[seat === 1 ? 1 : 0] === 'red'; }
   /** The seat wearing `role` ('red' | 'black'). */
   seatForRole(role) { return this.roles[1] === role ? 1 : 0; }
+  _mapIndexAtAbs(absFrame) {
+    const current = this.activeMapIndex;
+    const curStart = this._starts[current];
+    if (curStart !== undefined && curStart <= absFrame && absFrame < (this._starts[current + 1] ?? Infinity)) {
+      return current;
+    }
+    const minIndex = this._anchorMap ?? 0;
+    for (let i = this._starts.length - 1; i >= minIndex; i--) {
+      const s = this._starts[i];
+      if (s !== undefined && s <= absFrame) return i;
+    }
+    return minIndex;
+  }
+
+  get canAnchorIndependently() {
+    return Boolean(this.adapter?.supportsAnchoredMap) && canCompileMapsIndependently(this.config, this.maps);
+  }
+
+  mapCompiledFrames(index = this.activeMapIndex) {
+    const item = this.maps?.[index];
+    if (!item) return 0;
+    return Math.max(item.actions?.length ?? 0, item._cachedActions?.length ?? 0);
+  }
+
+  isMapCompiled(index = this.activeMapIndex) {
+    const item = this.maps?.[index];
+    if (!item) return false;
+    const hasNext = index < this.maps.length - 1;
+    const target = item.completed && item.endFrame !== null
+      ? item.endFrame
+      : (hasNext
+        ? Math.max(1, lastLocalFrame(item, this._recordedTail(index)))
+        : Math.max(item.inputs.length + item.paddingFrames, item.frame));
+    if (target <= 0) return this._starts[index] !== undefined || index === this.activeMapIndex;
+    return this.mapCompiledFrames(index) >= target;
+  }
+
+  projectCompiledStats() {
+    let compiledMaps = 0;
+    let compiledFrames = 0;
+    let totalFrames = 0;
+    const mapStates = this.maps.map((m, i) => {
+      const hasNext = i < this.maps.length - 1;
+      const total = m.completed && m.endFrame !== null
+        ? m.endFrame
+        : (hasNext ? Math.max(1, lastLocalFrame(m, this._recordedTail(i))) : Math.max(m.inputs.length + m.paddingFrames, m.frame));
+      const compiled = Math.min(total, this.mapCompiledFrames(i));
+      const loaded = this.isMapCompiled(i);
+      if (loaded) compiledMaps++;
+      compiledFrames += compiled;
+      totalFrames += total;
+      return { index: i, compiled, total, loaded };
+    });
+    return {
+      compiledMaps,
+      totalMaps: this.maps.length,
+      compiledFrames,
+      totalFrames,
+      allLoaded: compiledMaps === this.maps.length,
+      mapStates,
+    };
+  }
+
+  effectiveWinner(index = this.activeMapIndex) {
+    const item = this.maps?.[index];
+    if (!item) return undefined;
+    return item.winner !== undefined ? item.winner : item._cachedWinner;
+  }
+
+  prefixScores(upToMapIndex = this.activeMapIndex) {
+    const anchor = this._anchorMap ?? 0;
+    if (anchor === 0) return { ready: true, provisional: false, fromEngine: true, scores: null };
+    const limit = Math.min(anchor, upToMapIndex);
+    const scores = [0, 0];
+    let provisional = false;
+    for (let i = 0; i < limit; i++) {
+      const item = this.maps[i];
+      if (!item) return { ready: false, provisional: false, fromEngine: false, scores: null };
+      const w = item.winner !== undefined ? item.winner : item._cachedWinner;
+      if (w === undefined || w === null) return { ready: false, provisional: false, fromEngine: false, scores: null };
+      if (item.winner === undefined) provisional = true;
+      if (w === 0 || w === 1) scores[w]++;
+    }
+    return { ready: true, provisional, fromEngine: false, scores };
+  }
+
+  /** Atomically attach actions & metadata compiled off-anchor by the foreground
+   *  progressive hydrator. Verifies the 128-bit map key so concurrent user edits
+   *  are never overwritten. Live simulation results always override cached winners. */
+  attachMapCacheResult(mapIndex, expectedKey, compiled) {
+    if (this.disposed || this.busy || this._transaction) return false;
+    const item = this.maps?.[mapIndex];
+    if (!item || !compiled?.actions?.length) return false;
+    if (expectedKey && this.mapCacheKey(mapIndex) !== expectedKey) return false;
+    const incoming = compiled.actions instanceof Uint16Array ? compiled.actions : Uint16Array.from(compiled.actions);
+    if (!item._cachedActions || incoming.length > item._cachedActions.length) {
+      item._cachedActions = incoming;
+    }
+    if (compiled.syncMasks) {
+      for (const [f, mask] of compiled.syncMasks) {
+        item._syncMasks.set(f, (item._syncMasks.get(f) ?? 0) | (mask & 63));
+      }
+    }
+    if (compiled.winner === 0 || compiled.winner === 1 || compiled.winner === 2) {
+      item.winner = compiled.winner;
+      item._cachedWinner = compiled.winner;
+    }
+    const isLiveInCore = this._starts[mapIndex] !== undefined;
+    if (!isLiveInCore) {
+      if (compiled.markers) {
+        if (Array.isArray(compiled.markers.deaths)) item.markers.deaths = [...compiled.markers.deaths];
+        if (compiled.markers.settlement !== undefined) item.markers.settlement = compiled.markers.settlement;
+        if (compiled.markers.end !== undefined) item.markers.end = compiled.markers.end;
+      }
+      if (compiled.completed) {
+        item.completed = true;
+        if (Number.isInteger(compiled.endFrame)) item.endFrame = compiled.endFrame;
+        if (Number.isInteger(compiled.paddingFrames)) item.paddingFrames = compiled.paddingFrames;
+      }
+    }
+    return true;
+  }
+
   get frame() { return this.maps[this.activeMapIndex].frame; }
   get length() { return this.inputs.length; }
-  get cachedFrame() { return this._core.length; }
+  get cachedFrame() {
+    if ((this._anchorMap ?? 0) > 0) return this.projectCompiledStats().compiledFrames;
+    return this._core.length;
+  }
   get inputs() { return this.maps[this.activeMapIndex].inputs; }
   get canUndo() { return this._undo.length > 0; }
   get canRedo() { return this._redo.length > 0; }
@@ -1395,10 +1618,14 @@ export class TasProject {
           duration = Math.max(1, duration); // Even empty tapes need a real transition to the next map.
         }
       }
+      const compiledFrames = Math.min(duration, this.mapCompiledFrames(mapIndex));
+      const loaded = this.isMapCompiled(mapIndex);
       length += duration;
-      return { mapIndex, start, length: duration };
+      return { mapIndex, start, length: duration, compiledFrames, loaded };
     });
-    return { segments, length, frame: this._core.frame, provisional };
+    const activeSeg = segments[this.activeMapIndex];
+    const frame = activeSeg ? (activeSeg.start + this.maps[this.activeMapIndex].frame) : this._core.frame;
+    return { segments, length, frame, provisional };
   }
 
   async seekGlobalAsync(frame, options) {
@@ -1446,15 +1673,19 @@ export class TasProject {
     let any = false;
     const maps = this.maps.map((item) => {
       const len = Math.max(item.actions?.length ?? 0, item._cachedActions?.length ?? 0);
-      if (!len) return null;
+      const hasMeta = item.winner !== undefined || item._cachedWinner !== undefined;
+      if (!len && !hasMeta) return null;
       any = true;
-      const buf = new Uint16Array(len);
-      const directLen = item.actions?.length ?? 0;
-      for (let i = 0; i < len; i++) {
-        buf[i] = i < directLen ? (item.actions[i] ?? 0xffff) : (item._cachedActions[i] ?? 0xffff);
+      let buf = null;
+      if (len) {
+        buf = new Uint16Array(len);
+        const directLen = item.actions?.length ?? 0;
+        for (let i = 0; i < len; i++) {
+          buf[i] = i < directLen ? (item.actions[i] ?? 0xffff) : (item._cachedActions[i] ?? 0xffff);
+        }
       }
       const sync = item._syncMasks?.size ? new Map(item._syncMasks) : null;
-      return { id: item.id, actions: buf, sync };
+      return { id: item.id, actions: buf, sync, winner: item.winner, cachedWinner: item._cachedWinner };
     });
     return any ? { _fast: true, maps } : null;
   }
@@ -1531,7 +1762,20 @@ export class TasProject {
     if (!this.maps?.length) return null;
     const keys = mapActionCacheKeys(this.identity, this.config, this.maps, this.options?.customMapSaltAt ?? null);
     let any = false;
+    let anySummary = false;
+    const summaryMaps = new Array(this.maps.length).fill(null);
     const maps = this.maps.map((item, index) => {
+      const winner = item.winner !== undefined ? item.winner : item._cachedWinner;
+      const meta = sanitizeCachedMapMeta({
+        winner,
+        completed: item.completed,
+        endFrame: item.endFrame,
+        markers: item.markers,
+      });
+      if (meta) {
+        summaryMaps[index] = meta;
+        anySummary = true;
+      }
       const encoded = encodeActionCache(item.actions, item._cachedActions);
       if (!encoded) return null;
       any = true;
@@ -1541,9 +1785,15 @@ export class TasProject {
       return {
         key: keys[index], frames: encoded.frames, data: encoded.data,
         ...(sync.length ? { sync } : {}),
+        ...(meta ?? {}),
       };
     });
-    return any ? { version: ACTION_CACHE_VERSION, maps } : null;
+    if (!any && !anySummary) return null;
+    return {
+      version: ACTION_CACHE_VERSION,
+      maps,
+      ...(anySummary ? { summary: { maps: summaryMaps } } : {}),
+    };
   }
 
   _attachActionCache(maps, config, actionCache) {
@@ -1554,7 +1804,12 @@ export class TasProject {
       const limit = Math.min(maps.length, actionCache.maps.length);
       for (let i = 0; i < limit; i++) {
         const entry = actionCache.maps[i];
-        if (!entry || entry.id !== maps[i].id || !(entry.actions instanceof Uint16Array)) continue;
+        if (!entry || entry.id !== maps[i].id) continue;
+        if (entry.winner === 0 || entry.winner === 1 || entry.winner === 2) maps[i].winner = entry.winner;
+        if (entry.cachedWinner === 0 || entry.cachedWinner === 1 || entry.cachedWinner === 2) {
+          maps[i]._cachedWinner = entry.cachedWinner;
+        }
+        if (!(entry.actions instanceof Uint16Array)) continue;
         maps[i]._cachedActions = entry.actions;
         this.actionCacheHitCount++;
         if (entry.sync) {
@@ -1564,6 +1819,14 @@ export class TasProject {
       return;
     }
     if (actionCache.version !== ACTION_CACHE_VERSION) return;
+    // Provisional basic metadata (winners/scores) from summary: always subordinate to live simulation.
+    if (Array.isArray(actionCache.summary?.maps)) {
+      const sLimit = Math.min(maps.length, actionCache.summary.maps.length);
+      for (let i = 0; i < sLimit; i++) {
+        const meta = sanitizeCachedMapMeta(actionCache.summary.maps[i]);
+        if (meta?.winner !== undefined) maps[i]._cachedWinner = meta.winner;
+      }
+    }
     const saltFn = this.options?.customMapSaltAt ?? null;
     const primaryKeys = mapActionCacheKeys(this.identity, config, maps, saltFn);
     let compatKeySets = null;
@@ -1584,6 +1847,10 @@ export class TasProject {
     for (let i = 0; i < limit; i++) {
       const entry = actionCache.maps[i];
       if (!entry) continue;
+      const entryMeta = sanitizeCachedMapMeta(entry);
+      if (entryMeta?.winner !== undefined && maps[i]._cachedWinner === undefined) {
+        maps[i]._cachedWinner = entryMeta.winner;
+      }
       if (entry.key !== primaryKeys[i] && !getCompatKeySets().some((keys) => entry.key === keys[i])) continue;
       const decoded = decodeActionCache(entry.data, entry.frames);
       if (!decoded) continue;
@@ -1594,6 +1861,19 @@ export class TasProject {
           if (Array.isArray(pairEntry) && Number.isInteger(pairEntry[0]) && Number.isInteger(pairEntry[1])) {
             maps[i]._syncMasks.set(pairEntry[0], pairEntry[1] & 63);
           }
+        }
+      }
+      if (entryMeta) {
+        if (entryMeta.winner !== undefined) maps[i]._cachedWinner = entryMeta.winner;
+        if (entryMeta.markers) {
+          if (maps[i].markers.deaths[0] === null && entryMeta.markers.deaths[0] !== null) maps[i].markers.deaths[0] = entryMeta.markers.deaths[0];
+          if (maps[i].markers.deaths[1] === null && entryMeta.markers.deaths[1] !== null) maps[i].markers.deaths[1] = entryMeta.markers.deaths[1];
+          if (maps[i].markers.settlement === null && entryMeta.markers.settlement !== null) maps[i].markers.settlement = entryMeta.markers.settlement;
+          if (maps[i].markers.end === null && entryMeta.markers.end !== null) maps[i].markers.end = entryMeta.markers.end;
+        }
+        if (entryMeta.completed && !maps[i].completed) {
+          maps[i].completed = true;
+          if (entryMeta.endFrame !== undefined && maps[i].endFrame === null) maps[i].endFrame = entryMeta.endFrame;
         }
       }
     }
@@ -1828,10 +2108,13 @@ export class TasProject {
     const restore = own ? {
       snapshot: this.adapter.capture(), data: this._transaction.before, isTas: this.isTas,
       inputs: this._core.inputs.map(v => [...v]), frame: this._core.frame, starts: [...this._starts],
+      anchorMap: this._anchorMap,
       markers: this.maps.map(m => copy(m.markers)),
       actions: this.maps.map(m => m.actions.slice()),
       cachedActions: this.maps.map(m => m._cachedActions),
       syncMasks: this.maps.map(m => new Map(m._syncMasks)),
+      winners: this.maps.map(m => m.winner),
+      cachedWinners: this.maps.map(m => m._cachedWinner),
       ghosts: this._transaction.beforeGhosts,
     } : null;
     try { const result = fn(); if (own) this.endTransaction(); return result; }
@@ -1842,12 +2125,13 @@ export class TasProject {
         this._core.inputs = restore.inputs;
         this._core.frame = restore.frame;
         this.maps = copy(restore.data.maps).map((entry, i) => {
-          const restored = sizedMap(entry, restore.actions[i], restore.cachedActions[i], restore.syncMasks[i]);
+          const restored = sizedMap(entry, restore.actions[i], restore.cachedActions[i], restore.syncMasks[i], restore.winners[i], restore.cachedWinners[i]);
           Object.assign(restored.markers, restore.markers[i]);
           return restored;
         });
         this._restoreGhosts(restore.ghosts);
         this.activeMapIndex = restore.data.activeMapIndex;
+        this._anchorMap = restore.anchorMap;
         this.isTas = restore.isTas;
         this._starts = restore.starts;
         this._slots = new Map(restore.data.slots.map(s => [s.name, s.project]));
@@ -1901,6 +2185,12 @@ export class TasProject {
       if (marks.settlement !== null && marks.settlement > boundary) {
         marks.settlement = null;
         marks.end = null;
+        this.maps[i].winner = undefined;
+        this.maps[i]._cachedWinner = undefined;
+      }
+      if (i > index) {
+        this.maps[i].winner = undefined;
+        this.maps[i]._cachedWinner = undefined;
       }
     }
     this.maps[index].frame = Math.min(this.maps[index].frame, localFrame);
@@ -1932,12 +2222,12 @@ export class TasProject {
         this._core.checkpoints.delete(f);
       }
     }
-    this._core.checkpoints.set(mapStart, { snapshot: this.adapter.capture(), bookmark: index > 0 });
-    if (index > 0) this._core.pinMapStart?.(mapStart);
+    this._core.checkpoints.set(mapStart, { snapshot: this.adapter.capture(), bookmark: index > this._anchorMap });
+    if (index > this._anchorMap) this._core.pinMapStart?.(mapStart);
     this._core.frame = mapStart;
     this._core.inputs.length = mapStart;
     this._core.warmCheckpointFrame = null;
-    if (index === 0) this._core.pinnedMapStart = null;
+    if (index === this._anchorMap) this._core.pinnedMapStart = null;
     this.rolloutManualAnchor = null;
     this._starts.length = index + 1;
     for (let i = index; i < this.maps.length; i++) {
@@ -1945,6 +2235,8 @@ export class TasProject {
       this.maps[i].actions.length = 0;
       this.maps[i]._cachedActions = null;
       this.maps[i]._syncMasks.clear();
+      this.maps[i].winner = undefined;
+      this.maps[i]._cachedWinner = undefined;
       this.maps[i].completed = false;
       this.maps[i].endFrame = null;
       this.maps[i].paddingFrames = 0;
@@ -1980,6 +2272,13 @@ export class TasProject {
       current.markers.settlement = local + 1;
       const tail = this.adapter.roundTail?.();
       if (tail > 0) current.markers.end = local + tail;
+      if (typeof this.adapter.roundWinner === 'function') {
+        const w = this.adapter.roundWinner();
+        if (w === 0 || w === 1 || w === 2) {
+          current.winner = w;
+          current._cachedWinner = w;
+        }
+      }
     }
     if (padding) current.paddingFrames = Math.max(current.paddingFrames, local - current.inputs.length + 1);
     if (flags & 1) {
@@ -2020,6 +2319,7 @@ export class TasProject {
     const core = this._core;
     const frontier = core.length;
     const index = this._starts.length - 1;
+    if (index < this._anchorMap || this._starts[index] === undefined) return { worked: 0, done: true };
     if (!this._canWarm(index, frontier - this._starts[index])) return { worked: 0, done: true };
     const previousFrame = core.frame, previousIndex = this.activeMapIndex, previousStarts = this._starts.length;
     const deadline = performance.now() + budgetMs;
@@ -2031,6 +2331,8 @@ export class TasProject {
       if (item && !journal.has(item)) journal.set(item, {
         frame: item.frame, completed: item.completed, endFrame: item.endFrame, paddingFrames: item.paddingFrames,
         actionsLength: item.actions.length,
+        winner: item.winner,
+        cachedWinner: item._cachedWinner,
         markers: { ...item.markers, deaths: [...item.markers.deaths] },
       });
     };
@@ -2077,6 +2379,8 @@ export class TasProject {
           item.endFrame = saved.endFrame;
           item.paddingFrames = saved.paddingFrames;
           item.actions.length = saved.actionsLength;
+          item.winner = saved.winner;
+          item._cachedWinner = saved.cachedWinner;
           Object.assign(item.markers, saved.markers);
         }
       }
@@ -2354,8 +2658,7 @@ export class TasProject {
   }
 
   _absolutePosition(absolute) {
-    let index = 0;
-    for (let i = 1; i < this._starts.length; i++) if (this._starts[i] <= absolute) index = i;
+    const index = this._mapIndexAtAbs(absolute);
     this.activeMapIndex = index;
     this.maps[index].frame = absolute - this._starts[index];
   }
@@ -2390,25 +2693,64 @@ export class TasProject {
       this.cursorClamped = { mapIndex: index, requested: target, actual };
       target = actual;
     }
-    const absolute = this._starts[index] === undefined ? Infinity : this._starts[index] + target;
-    if (absolute === this._core.frame) {
+    const needReanchor = this.canAnchorIndependently && (
+      index < this._anchorMap ||
+      (index > this.activeMapIndex && this._starts[index] === undefined)
+    );
+    const absolute = (needReanchor || this._starts[index] === undefined) ? Infinity : this._starts[index] + target;
+    if (!needReanchor && absolute === this._core.frame) {
       this._absolutePosition(absolute);
       return this.frame;
     }
 
     const frontier = this._core.length;
     const oldFrame = this._core.frame;
-    const extending = absolute > frontier;
-    const old = { maps: this.maps, starts: this._starts, active: this.activeMapIndex };
+    const extending = !needReanchor && absolute > frontier;
+    const old = {
+      core: this._core, anchor: this._anchorMap,
+      maps: this.maps, starts: this._starts, active: this.activeMapIndex,
+    };
     const snapshot = this.adapter.capture();
     this.busy = true;
     try {
-      if (extending) {
+      if (needReanchor) {
+        this.cursorClamped = null;
+        this._clearPrimeCache();
+        this.maps = old.maps.map((m) => {
+          // Preserve all live actions calculated on previously active maps inside _cachedActions
+          // so switching away and back hits cache instantly.
+          const merged = mergeActionsToUint16(m.actions, m._cachedActions);
+          const compiled = sizedMap({ ...m }, [], merged, new Map(m._syncMasks), m.winner, m._cachedWinner);
+          Object.assign(compiled.markers, copy(m.markers));
+          return compiled;
+        });
+        const targetMap = this.maps[index];
+        if (targetMap.markers.end !== null && target <= targetMap.markers.end) {
+          targetMap.paddingFrames = Math.max(targetMap.paddingFrames, target - targetMap.inputs.length);
+        }
+        const initOpts = {
+          ...this.options,
+          ...(targetMap?.customMap ? { initialCustomMap: targetMap.customMap } : {}),
+          ...(index > 0 ? { startMapIndex: index } : {}),
+        };
+        this._core = new TasSession(this.adapter, this.config, this.identity, initOpts);
+        this._anchorMap = index;
+        this._starts = [];
+        this._starts[index] = 0;
+        this.activeMapIndex = index;
+        targetMap.frame = 0;
+        await this._compileTo(index, target, options);
+        throwIfSeekCancelled(signal);
+        this.maps.forEach((m, i) => {
+          if (i !== this.activeMapIndex) m.frame = Math.min(old.maps[i]?.frame ?? 0, lastLocalFrame(m, this._recordedTail(i)));
+        });
+        old.core.dispose();
+      } else if (extending) {
         // Only metadata changes during replay. Keep the original metadata for
         // rollback and share the immutable input tapes while navigation is busy.
         this.cursorClamped = null;
         this.maps = old.maps.map(item => {
-          const compiled = sizedMap({ ...item }, item.actions.slice(), item._cachedActions, new Map(item._syncMasks));
+          const compiled = sizedMap({ ...item }, item.actions.slice(), item._cachedActions, new Map(item._syncMasks), item.winner, item._cachedWinner);
           Object.assign(compiled.markers, copy(item.markers));
           return compiled;
         });
@@ -2432,7 +2774,7 @@ export class TasProject {
         // If this map's start checkpoint was evicted and our rewind starts
         // before it, pause at mapStart along the exact same forward replay pass
         // to pin it — every subsequent upward scroll stays strictly inside this map.
-        if (index > 0 && mapStart > 0 && seekStart <= mapStart && mapStart <= absolute &&
+        if (index > this._anchorMap && mapStart > 0 && seekStart <= mapStart && mapStart <= absolute &&
             !this._core.checkpoints.has(mapStart)) {
           await this._core.seekAsync(mapStart, { signal });
           throwIfSeekCancelled(signal);
@@ -2441,7 +2783,7 @@ export class TasProject {
         const cacheRewind = absolute < oldFrame && (oldFrame - absolute) <= 48;
         await this._core.seekAsync(absolute, { ...options, cacheRewind });
         throwIfSeekCancelled(signal);
-        if (index > 0 && absolute === mapStart) this._core.pinMapStart?.(mapStart);
+        if (index > this._anchorMap && absolute === mapStart) this._core.pinMapStart?.(mapStart);
         // A small change to the global slider may still rewind to a distant
         // checkpoint. Preserve such destinations based on replay work too.
         if (Math.abs(absolute - oldFrame) >= this._core.checkpointInterval * 2 ||
@@ -2449,7 +2791,14 @@ export class TasProject {
         this._absolutePosition(absolute);
       }
     } catch (error) {
-      if (extending) {
+      if (needReanchor) {
+        if (this._core !== old.core) this._core.dispose();
+        this._core = old.core;
+        this._anchorMap = old.anchor;
+        this.maps = old.maps;
+        this._starts = old.starts;
+        this.activeMapIndex = old.active;
+      } else if (extending) {
         this._core._invalidate(frontier);
         this._core.inputs.length = frontier;
         this.maps = old.maps;
@@ -2548,7 +2897,11 @@ export class TasProject {
   async _compileTo(index, target, { onProgress, signal, estimatedTarget } = {}) {
     throwIfSeekCancelled(signal);
     const startingFrame = this._core.frame;
-    const estimate = onProgress && (estimatedTarget ?? (this.globalTimeline().segments[index].start + target));
+    const estimate = onProgress && (estimatedTarget ?? (() => {
+      const segs = this.globalTimeline().segments;
+      const base = segs[this._anchorMap ?? 0]?.start ?? 0;
+      return Math.max(0, (segs[index]?.start ?? base) - base) + target;
+    })());
     let batchStart = performance.now();
     while (this.activeMapIndex < index || this.frame < target) {
       const current = this.maps[this.activeMapIndex];
@@ -2584,16 +2937,33 @@ export class TasProject {
   _computeCommonPrefix(normalized) {
     if (!this._core || this._core.disposed) return null;
     if (canonicalObject(normalized.config) !== canonicalObject(this.config)) return null;
-    let commonMap = 0;
+    const anchor = this._anchorMap ?? 0;
+    if (normalized.activeMapIndex < anchor) return null;
+    if (anchor >= this.maps.length || anchor >= normalized.maps.length) return null;
+    // Verify pre-anchor maps match so undo/redo after editing/deleting an earlier map re-anchors cleanly.
+    for (let i = 0; i < anchor; i++) {
+      const oldM = this.maps[i], newM = normalized.maps[i];
+      if (!oldM || !newM || oldM.id !== newM.id) return null;
+      if (customMapHash(oldM.customMap) !== customMapHash(newM.customMap)) return null;
+      if (oldM.inputs.length !== newM.inputs.length) return null;
+      if (firstGeneratorDiff(oldM, newM) !== Infinity) return null;
+      for (let f = 0; f < oldM.inputs.length; f++) {
+        if (!sameFullInput(oldM.inputs[f], newM.inputs[f])) return null;
+      }
+    }
+    let commonMap = anchor;
     let commonLocal = 0;
     let commonAbs = 0;
     const compiledTotal = this._core.length;
-    for (let i = 0; i < this.maps.length && i < normalized.maps.length && this._starts[i] !== undefined; i++) {
+    for (let i = anchor; i < this.maps.length && i < normalized.maps.length && this._starts[i] !== undefined; i++) {
       const oldM = this.maps[i];
       const newM = normalized.maps[i];
-      if (oldM.id !== newM.id) break;
+      if (oldM.id !== newM.id) {
+        if (i === anchor) return null;
+        break;
+      }
       if (customMapHash(oldM.customMap) !== customMapHash(newM.customMap)) {
-        if (i === 0) return null;
+        if (i === anchor) return null;
         // Rewind to the final frame of map i-1 right before NewRound so
         // prepareNextCustomMap() installs (or clears) map i's custom maze.
         const prevStart = this._starts[i - 1] ?? 0;
@@ -2651,7 +3021,7 @@ export class TasProject {
 
   async _stage(fn) {
     const old = {
-      core: this._core, maps: this.maps, active: this.activeMapIndex, isTas: this.isTas,
+      core: this._core, anchorMap: this._anchorMap, maps: this.maps, active: this.activeMapIndex, isTas: this.isTas,
       starts: this._starts, slots: this._slots, slotCaches: new Map(this._slotCaches),
       clamp: this.cursorClamped,
     };
@@ -2678,6 +3048,7 @@ export class TasProject {
       if (this._core !== old.core) this._core.dispose();
       else if (state.prefixStage) this._core._rollbackPrefixStage(state.prefixStage);
       this._core = old.core;
+      this._anchorMap = old.anchorMap;
       this.maps = old.maps;
       this.activeMapIndex = old.active;
       this.isTas = old.isTas;
@@ -2693,26 +3064,44 @@ export class TasProject {
   async _applyData(data, options) {
     const normalized = this._validate(data, { trusted: !!options?.trusted });
     this._attachActionCache(normalized.maps, normalized.config, options?.actionCache);
-    const prefix = options?.forceRebuild ? null : this._computeCommonPrefix(normalized);
+    const index = normalized.activeMapIndex;
+    const canDirectAnchor = Boolean(this.adapter?.supportsAnchoredMap)
+      && canCompileMapsIndependently(normalized.config, normalized.maps);
+    const wantDirectAnchor = Boolean(options?.anchorAtActive) && index > 0 && this._starts[index] === undefined && canDirectAnchor;
+    const prefix = (options?.forceRebuild || wantDirectAnchor) ? null : this._computeCommonPrefix(normalized);
     await this._stage(async (stage) => {
       this.cursorClamped = null;
       this.isTas = normalized.tas === true;
-      const index = normalized.activeMapIndex;
       const target = normalized.maps[index].frame;
       const cursors = normalized.maps.map(m => m.frame);
       if (prefix) {
         const oldMaps = this.maps;
         const oldStarts = this._starts;
+        const anchor = this._anchorMap ?? 0;
         stage.prefixStage = this._core._beginPrefixStage(prefix.abs);
         stage.intentCut = { map: prefix.map, frame: prefix.local };
         this.maps = normalized.maps;
         this.maps.forEach(m => { m.frame = 0; });
         this._starts = oldStarts.slice(0, prefix.map + 1);
-        for (let i = 0; i < prefix.map; i++) {
+        for (let i = 0; i < anchor; i++) {
+          const src = oldMaps[i], dst = this.maps[i];
+          if (!src || !dst) continue;
+          dst.completed = src.completed;
+          dst.endFrame = src.endFrame;
+          dst.paddingFrames = src.paddingFrames;
+          dst.winner = src.winner;
+          if (dst._cachedWinner === undefined) dst._cachedWinner = src._cachedWinner;
+          if (!dst._cachedActions && src._cachedActions) dst._cachedActions = src._cachedActions;
+          for (const [f, mask] of src._syncMasks) dst._syncMasks.set(f, mask);
+          Object.assign(dst.markers, copy(src.markers));
+        }
+        for (let i = anchor; i < prefix.map; i++) {
           const src = oldMaps[i], dst = this.maps[i];
           dst.completed = src.completed;
           dst.endFrame = src.endFrame;
           dst.paddingFrames = src.paddingFrames;
+          dst.winner = src.winner;
+          if (dst._cachedWinner === undefined) dst._cachedWinner = src._cachedWinner;
           dst.actions.push(...src.actions);
           for (const [f, mask] of src._syncMasks) dst._syncMasks.set(f, mask);
           Object.assign(dst.markers, copy(src.markers));
@@ -2725,10 +3114,14 @@ export class TasProject {
           }
           dst.completed = false;
           dst.endFrame = null;
+          dst.winner = undefined;
+          dst._cachedWinner = undefined;
           dst.paddingFrames = Math.max(dst.paddingFrames, Math.max(0, prefix.local - dst.inputs.length));
           dst.markers.deaths = src.markers.deaths.map(frame => frame !== null && frame <= prefix.local ? frame : null);
           if (src.markers.settlement !== null && src.markers.settlement <= prefix.local) {
             dst.markers.settlement = src.markers.settlement;
+            dst.winner = src.winner;
+            dst._cachedWinner = src.winner !== undefined ? src.winner : src._cachedWinner;
             if (src.markers.end !== null && (this.adapter.roundTail || src.markers.end < prefix.local)) {
               dst.markers.end = src.markers.end;
             }
@@ -2750,14 +3143,23 @@ export class TasProject {
           await this._compileTo(index, target, options);
         }
       } else {
-        const initOpts = normalized.maps[0]?.customMap
-          ? { ...this.options, initialCustomMap: normalized.maps[0].customMap }
-          : this.options;
+        const shouldAnchor = options?.anchorAtActive !== false
+          && (options?.anchorAtActive || (this._anchorMap ?? 0) > 0)
+          && index > 0
+          && canDirectAnchor;
+        const anchorIndex = shouldAnchor ? index : 0;
+        const initOpts = {
+          ...this.options,
+          ...(normalized.maps[anchorIndex]?.customMap ? { initialCustomMap: normalized.maps[anchorIndex].customMap } : {}),
+          ...(anchorIndex > 0 ? { startMapIndex: anchorIndex } : {}),
+        };
         this._core = new TasSession(this.adapter, normalized.config, this.identity, initOpts);
         this.maps = normalized.maps;
         this.maps.forEach(m => { m.frame = 0; });
-        this.activeMapIndex = 0;
-        this._starts = [0];
+        this._anchorMap = anchorIndex;
+        this.activeMapIndex = anchorIndex;
+        this._starts = [];
+        this._starts[anchorIndex] = 0;
         this._slots = new Map(normalized.slots.map(s => [s.name, s.project]));
         await this._compileTo(index, target, options);
       }
@@ -2806,7 +3208,7 @@ export class TasProject {
       await this._stage(async () => {
         this.isTas = data?.tas === true;
         this._core = new TasSession(this.adapter, legacy.config, this.identity, this.options);
-        this.maps = [map(0)]; this.activeMapIndex = 0; this._starts = [0]; this._slots = new Map();
+        this.maps = [map(0)]; this._anchorMap = 0; this.activeMapIndex = 0; this._starts = [0]; this._slots = new Map();
         let batchStart = performance.now();
         for (let i = 0; i < legacy.inputs.length; i++) {
           throwIfSeekCancelled(options?.signal);
